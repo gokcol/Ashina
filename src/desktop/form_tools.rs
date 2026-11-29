@@ -1289,6 +1289,11 @@ impl Viewer {
     /// list of fields.
     pub(super) fn form_panel(&mut self, ctx: &egui::Context) {
         let editable = self.form_editable();
+        let protected_tab = self
+            .tabs
+            .get(self.active)
+            .filter(|tab| tab.signed && tab.signed_original.is_none())
+            .map(|tab| tab.id);
         let revision = self
             .tabs
             .get(self.active)
@@ -1334,6 +1339,14 @@ impl Viewer {
                         return;
                     }
                 };
+                if let Some(tab) = protected_tab
+                    && ui
+                        .add(ActionButton::new(Icon::Lock, "Enable editing…"))
+                        .on_hover_text("Unlock form editing and save changes as a new revision")
+                        .clicked()
+                {
+                    self.signature_prompt = Some(signatures::Prompt::Unlock(tab));
+                }
                 if let Some(tab) = self.tabs.get(self.active).map(|t| t.id)
                     && let Some(pending) = self.forms.pending_field(tab)
                     && self
@@ -1361,7 +1374,7 @@ impl Viewer {
                             Some((field.clone(), widget.clone()))
                         });
                         let Some((field, widget)) = selected else {
-                            self.form_overview(ui, &fields, page, editable, &mut jump);
+                            edit = self.form_overview(ui, &fields, page, editable, &mut jump);
                             return;
                         };
                         ui.horizontal(|ui| {
@@ -1493,7 +1506,7 @@ impl Viewer {
         page: usize,
         editable: bool,
         jump: &mut Option<usize>,
-    ) {
+    ) -> Option<Edit> {
         if fields.is_empty() {
             ui::tip(
                 ui,
@@ -1509,7 +1522,7 @@ impl Viewer {
             {
                 self.forms.pending_edit = Some(Edit::DetectFields);
             }
-            return;
+            return None;
         }
         ui.label(
             RichText::new(format!(
@@ -1521,6 +1534,7 @@ impl Viewer {
             .color(theme::muted()),
         );
         let mut current = None;
+        let mut edit = None;
         ui.spacing_mut().item_spacing.y = 2.;
         for field in fields {
             let first = &field.widgets[0];
@@ -1529,27 +1543,50 @@ impl Viewer {
                 ui.add_space(6.);
                 ui::caption(ui, &format!("Page {}", first.page + 1));
             }
-            let response = ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(22., 22.), egui::Sense::hover());
-                ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{}", first.tab + 1),
-                    FontId::proportional(10.5),
-                    theme::muted(),
-                );
-                let (i, _) = ui.allocate_exact_size(vec2(16., 16.), egui::Sense::hover());
-                ui::draw_icon(ui.painter(), i, icon(field.kind), theme::accent());
-                ui.selectable_label(false, &field.name)
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !field.signed {
+                        let label = if field.widgets.len() > 1 {
+                            format!("Delete group “{}”", field.name)
+                        } else {
+                            format!("Delete field “{}”", field.name)
+                        };
+                        if ui
+                            .add_enabled(editable, ActionButton::new(Icon::Trash, &label).compact())
+                            .clicked()
+                        {
+                            edit = Some(Edit::RemoveField {
+                                field: field.id,
+                                widget: None,
+                            });
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(22., 22.), egui::Sense::hover());
+                        ui.painter().text(
+                            r.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{}", first.tab + 1),
+                            FontId::proportional(10.5),
+                            theme::muted(),
+                        );
+                        let (i, _) = ui.allocate_exact_size(vec2(16., 16.), egui::Sense::hover());
+                        ui::draw_icon(ui.painter(), i, icon(field.kind), theme::accent());
+                        if ui
+                            .add(egui::Button::selectable(false, field.name.as_str()).truncate())
+                            .clicked()
+                        {
+                            self.forms.selected = Some((field.id, first.id));
+                            if first.page != page {
+                                *jump = Some(first.page);
+                            }
+                        }
+                    });
+                });
             });
-            if response.inner.clicked() {
-                self.forms.selected = Some((field.id, first.id));
-                if first.page != page {
-                    *jump = Some(first.page);
-                }
-            }
         }
         ui.spacing_mut().item_spacing.y = 10.;
+        edit
     }
 
     /// The field's value: typed, chosen, ticked, a picture, or a signature.
@@ -2487,6 +2524,129 @@ impl Viewer {
 mod tests {
     use super::*;
     use eframe::App;
+
+    #[test]
+    fn forms_list_unlocks_editing_and_deletes_a_leftover_signature_field() {
+        let blank = convert::blank(595., 842.).unwrap();
+        let (form, _) = form_design::add(
+            &blank,
+            0,
+            [72., 100., 200., 128.],
+            FieldType::Text,
+            &Properties::new(FieldType::Text, "Name"),
+        )
+        .unwrap();
+        let signed = signatures::signed_fixture(&form, "Forms Test Signer");
+        let signature = mypdf_milestone0::forms::fields(&signed)
+            .unwrap()
+            .into_iter()
+            .find(|field| field.name == "Approval")
+            .unwrap();
+        // An older removal cleared the signature value and left the box and signature history.
+        let mut legacy = lopdf::Document::load_mem(&signed).unwrap();
+        let widget = legacy.get_dictionary_mut(signature.id).unwrap();
+        widget.remove(b"V");
+        widget.remove(b"AP");
+        let legacy = mypdf_milestone0::signature_edit::incremental_update(
+            &signed,
+            &mypdf_milestone0::content::serialize(&mut legacy).unwrap(),
+        )
+        .unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.open_memory(PathBuf::from("Old signature box.pdf"), legacy.clone(), &ctx);
+        app.editor.mode = editing::Mode::Forms;
+        app.inspector = true;
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            )
+        };
+        let wait_for = |app: &mut Viewer, ready: &dyn Fn(&Viewer) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready(app) {
+                assert!(std::time::Instant::now() < deadline, "{:?}", app.status);
+                frame(app, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let button = |app: &mut Viewer, label: &str| {
+            frame(app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    (node.label() == Some(label)).then(|| {
+                        let pos = pos2(
+                            ((bounds.x0 + bounds.x1) / 2.) as f32,
+                            ((bounds.y0 + bounds.y1) / 2.) as f32,
+                        );
+                        (pos, node.is_disabled())
+                    })
+                })
+                .unwrap_or_else(|| panic!("Button {label} is missing"))
+        };
+        let click = |app: &mut Viewer, label: &str| {
+            let (pos, disabled) = button(app, label);
+            assert!(!disabled, "Button {label} is disabled");
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+
+        wait_for(&mut app, &|app| {
+            app.fresh_inspection().is_some() && app.tabs[0].signatures.no_active_signatures()
+        });
+        let delete_label = "Delete field “Approval”";
+        assert!(button(&mut app, delete_label).1);
+        click(&mut app, "Enable editing…");
+        click(&mut app, "Enable Editing");
+        wait_for(&mut app, &Viewer::form_editable);
+        assert!(app.forms.selected.is_none());
+        click(&mut app, delete_label);
+        wait_for(&mut app, &|app| {
+            !app.content.busy
+                && app.fresh_inspection().is_some_and(|inspection| {
+                    inspection
+                        .designed
+                        .as_ref()
+                        .is_ok_and(|fields| fields.len() == 1 && fields[0].name == "Name")
+                })
+        });
+        let tab = &app.tabs[0];
+        let saved = mypdf_milestone0::signature_edit::incremental_update(
+            tab.signed_original.as_deref().unwrap(),
+            &tab.session.as_ref().unwrap().source,
+        )
+        .unwrap();
+        assert!(saved.starts_with(&legacy));
+        assert!(
+            mypdf_milestone0::signature_edit::signature_fields(&saved)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn pending_form_values_and_properties_survive_field_and_document_switches() {
