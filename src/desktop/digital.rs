@@ -299,6 +299,7 @@ pub(super) struct DigitalState {
     pub open: bool,
     pub panel: Panel,
     pub busy: bool,
+    pub(super) signing_tab: Option<u64>,
     entries: Vec<Entry>,
     selected: Option<String>,
     default_identity: Option<DefaultIdentity>,
@@ -473,6 +474,7 @@ impl DigitalState {
             open: false,
             panel: Panel::Signatures,
             busy: false,
+            signing_tab: None,
             entries,
             selected: None,
             default_identity,
@@ -978,6 +980,20 @@ fn sign_using(
     }
 }
 
+pub(super) fn signing_limitation(tab: &Tab) -> Option<&'static str> {
+    match &tab.capabilities {
+        Some(c) if c.certified => {
+            Some("Certification restrictions are unsupported; this PDF cannot be extended here.")
+        }
+        Some(c) if c.encrypted => Some("Encrypted PDFs cannot be signed here."),
+        Some(c) if c.signed && c.needs_signing_preparation => Some(
+            "Ashina cannot add another digital signature to this already-signed PDF format yet. This is a document-format limitation, not a certificate error. Use the unsigned original, or an editor that can append a signature to this file; rewriting it would invalidate its existing signatures.",
+        ),
+        None => Some("The document is still loading."),
+        _ => None,
+    }
+}
+
 impl Viewer {
     pub(super) fn use_transparent_signature_image(
         &mut self,
@@ -1060,6 +1076,7 @@ impl Viewer {
         }
         for event in self.digital.rx.try_iter().collect::<Vec<_>>() {
             self.digital.busy = false;
+            self.digital.signing_tab = None;
             match event {
                 Event::Imported(entries) => {
                     for entry in entries {
@@ -1306,6 +1323,17 @@ impl Viewer {
                 .get(self.active)
                 .is_some_and(|t| Some(t.id) == self.digital.document)
             && self.digital.request.rect.is_some()
+    }
+
+    pub(super) fn signature_preview_region(&self) -> Option<(u64, usize, [f32; 4])> {
+        if !self.digital_docked() {
+            return None;
+        }
+        Some((
+            self.digital.document?,
+            self.digital.request.page,
+            self.digital.request.rect?,
+        ))
     }
 
     pub(super) fn live_signature_preview(
@@ -2303,7 +2331,6 @@ impl Viewer {
                     } else {
                         "Digital signature"
                     });
-                    ui.weak("Live preview on the page · not applied until signing");
                     ui.separator();
                     body(ui);
                 });
@@ -2465,6 +2492,7 @@ impl Viewer {
         self.digital.look.apply(&mut request);
         let password = std::mem::take(&mut self.digital.sign_password);
         self.status = Some(("Signing…".into(), false));
+        self.digital.signing_tab = Some(tab_id);
         self.digital.spawn(ctx, move || {
             let mut input = if revision == 0 {
                 bytes.to_vec()
@@ -2503,28 +2531,39 @@ impl Viewer {
         }
         true
     }
-    /// Quick Sign: check the default ID and document, then wait for a box on the page.
     /// Why the active document cannot be signed here, if it cannot.
     fn signing_problem(&mut self) -> bool {
         let Some(tab) = self.tabs.get(self.active).filter(|t| t.bytes.is_some()) else {
             self.status = Some(("Open a PDF to sign it.".into(), false));
             return true;
         };
-        let problem = match &tab.capabilities {
-            Some(c) if c.certified => Some(
-                "Certification restrictions are unsupported; this PDF cannot be extended here.",
-            ),
-            Some(c) if c.encrypted => Some("Encrypted PDFs cannot be signed here."),
-            Some(c) if c.signed && c.needs_signing_preparation => Some(
-                "Ashina cannot add another digital signature to this already-signed PDF format yet. This is a document-format limitation, not a certificate error. Use the unsigned original, or an editor that can append a signature to this file; rewriting it would invalidate its existing signatures.",
-            ),
-            None => Some("The document is still loading."),
-            _ => None,
-        };
+        let problem = signing_limitation(tab);
         if let Some(problem) = problem {
             self.status = Some((problem.into(), true));
         }
         problem.is_some()
+    }
+    pub(super) fn place_in_signature_field(
+        &mut self,
+        id: u64,
+        field: mypdf_milestone0::signature_edit::SignatureField,
+    ) {
+        let (Some(page), Some(rect)) = (field.page, field.rect) else {
+            return;
+        };
+        if self.digital.busy
+            || self.tabs.get(self.active).is_none_or(|tab| tab.id != id)
+            || self.signing_problem()
+            || !self.signing_source_ready()
+            || !self.apply_pending_annotation()
+        {
+            return;
+        }
+        self.digital.use_document(self.tabs.get(self.active));
+        self.digital.request.field = field.name;
+        self.digital.exact = true;
+        self.editor.select_tool(editing::Tool::Select);
+        self.editor.pending_sign_rect = Some((id, page, rect));
     }
     /// Digital Signature: first pick the area on the page, then choose the ID and details.
     pub(super) fn sign_in_area(&mut self) {
@@ -2534,6 +2573,8 @@ impl Viewer {
         let tab = &self.tabs[self.active];
         self.digital.use_document(Some(tab));
         self.digital.document = Some(tab.id);
+        self.digital.request.field = DesktopSigningRequest::default().field;
+        self.digital.exact = false;
         self.digital.prepare = tab
             .capabilities
             .as_ref()
@@ -2542,10 +2583,7 @@ impl Viewer {
         self.digital.quick = false;
         self.editor.mode = editing::Mode::Sign;
         self.editor.start_signature_rectangle();
-        self.status = Some((
-            "Drag a box where the signature goes, or click to place it · Esc cancels".into(),
-            false,
-        ));
+        self.status = None;
     }
     pub(super) fn quick_sign(&mut self) {
         let target = self.digital.target_field.take();
@@ -2614,11 +2652,13 @@ impl Viewer {
                 self.editor.pending_sign_rect = Some((self.tabs[self.active].id, page, rect));
             }
             None => {
+                self.digital.request.field = DesktopSigningRequest::default().field;
+                self.digital.exact = false;
                 self.editor.mode = editing::Mode::Sign;
                 self.editor.start_signature_rectangle();
             }
         }
-        self.status = Some(("Drag a box, or click anywhere on the page, to use your default digital signature · Esc cancels".into(), false));
+        self.status = None;
     }
     /// Ribbon Quick Sign always asks for a region, even after using a form field.
     pub(super) fn quick_sign_in_area(&mut self) {
@@ -2970,16 +3010,7 @@ impl Viewer {
                     Ok(Event::SystemTrust { der, trusted })
                 });
             }
-            Action::Place => {
-                self.digital.open = false;
-                self.editor.mode = editing::Mode::Sign;
-                self.editor.start_signature_rectangle();
-                self.status = Some((
-                    "Drag a visible signature rectangle on the page, at least 120 × 48 points."
-                        .into(),
-                    false,
-                ));
-            }
+            Action::Place => self.sign_in_area(),
             Action::Sign => {
                 if !self.signing_source_ready() {
                     return;

@@ -217,6 +217,22 @@ impl Inputs {
 }
 
 impl Tab {
+    pub(super) fn empty_signature_fields(&self) -> impl Iterator<Item = &SignatureField> {
+        self.signatures
+            .views
+            .as_ref()
+            .and_then(|views| views.as_ref().ok())
+            .filter(|_| {
+                self.signatures.job.is_none()
+                    && self.signatures.key.map(|key| key.0)
+                        == self.session.as_ref().map(|s| s.revision())
+            })
+            .into_iter()
+            .flatten()
+            .map(|view| &view.field)
+            .filter(|field| !field.signed)
+    }
+
     /// Signing creates a separate file, but it is the same page geometry and
     /// reading position. Share the old textures only until the new PDF renders.
     pub(super) fn continue_signed_view(&mut self, source: &Tab) {
@@ -302,16 +318,20 @@ impl Viewer {
                 tab.signatures.panel_context = None;
             }
         }
-        if !(tab.signed || tab.signed_original.is_some()) || tab.signatures.job.is_some() {
+        let signed = tab.signed || tab.signed_original.is_some();
+        if (!signed && self.editor.mode != editing::Mode::Sign) || tab.signatures.job.is_some() {
+            return;
+        }
+        let Some(session) = &tab.session else {
+            return;
+        };
+        let key = (session.revision(), generation as usize);
+        if tab.signatures.key == Some(key) {
             return;
         }
         let Some(inputs) = Inputs::of(tab) else {
             return;
         };
-        let key = (inputs.revision, generation as usize);
-        if tab.signatures.key == Some(key) {
-            return;
-        }
         tab.signatures.key = Some(key);
         let (tx, rx) = mpsc::channel();
         tab.signatures.job = Some(rx);
@@ -319,16 +339,29 @@ impl Viewer {
         std::thread::spawn(move || {
             let overview = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let effective = inputs.effective()?;
-                let fields = signature_edit::signature_fields(&effective)?;
+                let fields = if signed {
+                    signature_edit::signature_fields(&effective)?
+                } else {
+                    vec![]
+                };
                 let trusted: Vec<&[u8]> = trusted.iter().map(Vec::as_slice).collect();
-                let mut evidence: HashMap<String, SignatureEvidence> =
+                let mut evidence: HashMap<String, SignatureEvidence> = if signed {
                     signing::verify_trusting(&effective, &trusted)?
                         .into_iter()
                         .map(|e| (e.field.clone(), e))
-                        .collect();
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
+                let empty = if !signed || fields.iter().any(|field| !field.signed) {
+                    mypdf_milestone0::forms::fields(&effective).unwrap_or_default()
+                } else {
+                    vec![]
+                };
                 // Signatures in the order they were applied, numbered like Acrobat.
                 let mut views: Vec<(usize, SignatureView)> = fields
                     .into_iter()
+                    .filter(|field| field.signed)
                     .map(|field| {
                         let end = signature_edit::signed_revision(&effective, &field.name)
                             .map_or(usize::MAX, |bytes| bytes.len());
@@ -342,18 +375,32 @@ impl Viewer {
                     .collect();
                 views.sort_by_key(|(end, _)| *end);
                 let mut revision = 0;
-                Ok::<_, anyhow::Error>(
-                    views
-                        .into_iter()
-                        .map(|(_, mut view)| {
-                            if view.field.signed {
-                                revision += 1;
-                                view.revision = revision;
-                            }
-                            view
+                let mut views: Vec<_> = views
+                    .into_iter()
+                    .map(|(_, mut view)| {
+                        revision += 1;
+                        view.revision = revision;
+                        view
+                    })
+                    .collect();
+                views.extend(empty.into_iter().filter_map(|field| {
+                    let widget = field.signable_widget()?;
+                    let (page, rect) = (widget.page, widget.rect);
+                    (rect.iter().all(|coordinate| coordinate.is_finite())
+                        && rect[0] < rect[2]
+                        && rect[1] < rect[3])
+                        .then_some(SignatureView {
+                            field: SignatureField {
+                                name: field.name,
+                                page: Some(page),
+                                rect: Some(rect),
+                                signed: false,
+                            },
+                            evidence: None,
+                            revision: 0,
                         })
-                        .collect(),
-                )
+                }));
+                Ok::<_, anyhow::Error>(views)
             }))
             .map_err(|_| "Signatures could not be checked".to_owned())
             .and_then(|r| r.map_err(|e| format!("{e:#}")));

@@ -45,6 +45,20 @@ pub struct Field {
     pub reason: Option<String>,
     pub required: bool,
 }
+impl Field {
+    /// The signing writer can fill an empty field merged with its single widget.
+    pub fn signable_widget(&self) -> Option<&Widget> {
+        match self.widgets.as_slice() {
+            [widget]
+                if widget.id == self.id
+                    && matches!(self.kind, FieldKind::Signature { signed: false }) =>
+            {
+                Some(widget)
+            }
+            _ => None,
+        }
+    }
+}
 fn inherited(doc: &Document, id: ObjectId, key: &[u8]) -> Option<Object> {
     content::inherited(doc, id, key).ok().flatten()
 }
