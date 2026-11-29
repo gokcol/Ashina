@@ -2169,6 +2169,12 @@ impl Viewer {
     }
     fn document(&mut self, ctx: &egui::Context) {
         let preview = self.live_signature_preview(ctx);
+        let preview_region = preview
+            .as_ref()
+            .map(|(tab, page, bounds, _)| (*tab, *page, *bounds))
+            .or_else(|| self.signature_preview_region());
+        let offer_signature_fields = self.signature_fields_visible();
+        let mut signature_field = None;
         let mut error_action = None;
         egui::CentralPanel::default()
             // Keep scrollbars and canvas hit testing clear of side-panel resize handles.
@@ -2465,6 +2471,11 @@ impl Viewer {
                         {
                             signatures::page_overlay(tab, ui, page, page_rect, scale);
                         }
+                        if offer_signature_fields
+                            && let Some(field) = sign_tools::empty_fields_overlay(tab, ui, page, page_rect, scale)
+                        {
+                            signature_field = Some((tab.id, field));
+                        }
                         if let Some((target, target_page, [l, t, r, b], texture)) = &preview
                             && *target == tab.id && *target_page == page {
                             let rect = Rect::from_min_max(
@@ -2472,7 +2483,12 @@ impl Viewer {
                                 page_rect.min + vec2(*r, *b) * scale);
                             ui.painter().with_clip_rect(ui.clip_rect().intersect(page_rect)).image(
                                 texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
-                            ui.painter().rect_stroke(rect, 0., Stroke::new(1., theme::accent()), egui::StrokeKind::Outside);
+                        }
+                        if let Some((target, target_page, [l, t, r, b])) = preview_region
+                            && target == tab.id && target_page == page
+                        {
+                            let rect = Rect::from_min_max(page_rect.min + vec2(l, t) * scale, page_rect.min + vec2(r, b) * scale);
+                            sign_tools::paint_signature_region(ui, page_rect, rect, "Signature preview");
                         }
                         workbench::reveal_overlay(&self.workbench,tab,ui,page,page_rect,scale);
                         if let Some(target) = navigate::link_overlay(tab, self.editor.mode, ui, page, page_rect, scale) {
@@ -2507,6 +2523,9 @@ impl Viewer {
                     tab.page_input = (visible_page + 1).to_string();
                 }
             });
+        if let Some((tab, field)) = signature_field {
+            self.place_in_signature_field(tab, field);
+        }
         match error_action {
             Some("retry") => self.retry_document(ctx),
             Some(action) => self.action(action, ctx),

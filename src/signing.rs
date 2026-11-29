@@ -155,12 +155,7 @@ pub fn empty_signature_field(bytes: &[u8], name: &str) -> Option<lopdf::ObjectId
     crate::forms::fields(bytes)
         .ok()?
         .into_iter()
-        .find(|f| {
-            f.name == name
-                && matches!(f.kind, crate::forms::FieldKind::Signature { signed: false })
-                && f.widgets.len() == 1
-                && f.widgets[0].id == f.id
-        })
+        .find(|f| f.name == name && f.signable_widget().is_some())
         .map(|f| f.id)
 }
 

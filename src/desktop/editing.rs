@@ -1692,6 +1692,9 @@ pub(super) fn page_object_interaction(
         egui::Id::new((tab.id, page, "page_actions")),
         egui::Sense::click_and_drag(),
     );
+    if editor.mode == Mode::Sign && editor.tool == Tool::SignArea {
+        response = response.on_hover_cursor(egui::CursorIcon::Crosshair);
+    }
     // A fitted image reaches the sheet edge, so its visible handles extend
     // onto the canvas. Give those handles their own hit areas; the rest of the
     // surrounding canvas must remain available for navigation and deselection.
@@ -2129,7 +2132,7 @@ pub(super) fn page_object_interaction(
             {
                 gesture.points.push(p);
             }
-            let mut preview = if let Some(original) = &gesture.original {
+            let preview = if let Some(original) = &gesture.original {
                 let mut next = original.clone();
                 if gesture.rotate {
                     next = manipulation::rotated_drag(
@@ -2217,9 +2220,6 @@ pub(super) fn page_object_interaction(
                 };
                 editor.base_annotation(tab, page, r, gesture.start, p, &points)
             };
-            if editor.tool == Tool::SignArea {
-                preview.style.color = [0.16, 0.41, 0.96];
-            }
             gesture.preview = Some(preview);
         }
         if gesture.tab == tab.id
@@ -2307,7 +2307,17 @@ pub(super) fn page_object_interaction(
         .filter(|g| g.tab == tab.id && g.page == page && (g.original.is_none() || g.duplicate))
         .and_then(|g| g.preview.clone())
     {
-        paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, &a);
+        if editor.tool == Tool::SignArea {
+            let [l, t, r, b] = a.rect;
+            let rect = Rect::from_min_max(
+                page_rect.min + vec2(l, t) * scale,
+                page_rect.min + vec2(r, b) * scale,
+            );
+            painter.rect_filled(rect, 3., theme::accent().gamma_multiply(0.12));
+            sign_tools::paint_signature_region(ui, page_rect, rect, "Digital signature");
+        } else {
+            paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, &a);
+        }
     }
     if let Some(g) = &editor.gesture
         && g.tab == tab.id
@@ -3327,8 +3337,8 @@ impl Viewer {
                         ctx.data_mut(|d| d.insert_temp(measured, used));
                         ctx.request_repaint();
                     }
-                    if self.editor.tool == Tool::SignArea {
-                        ui.label(RichText::new("Drag a box where your signature goes, or click to place it · Esc cancels").small().color(theme::muted()));
+                    if self.editor.mode == Mode::Sign {
+                        self.signing_workflow(ui);
                     }
                     if matches!(self.editor.tool, Tool::Polyline | Tool::Polygon) && self.editor.mode == Mode::Draw {
                         ui.label(RichText::new("Click to add points · Double-click or Return to finish · Backspace removes a point · Esc cancels").small().color(theme::muted()));
