@@ -1,3 +1,5 @@
-Ashina 3.1.10
+Ashina 3.2.0
 
-Editing does less work on the interface thread while you type or drag. Saving checks existing files in the background and shows which PDF is being written. Signing a copy keeps your unsaved edits and recovery data in the original tab.
+• Read, Forms and Annotate keep the current zoom and page position when you switch between them.
+• Reset, Print and Website form buttons work in Read mode. Forms lists include a trash button beside each deletable field.
+• Digital signing guides you through choosing a location, reviewing the signature and saving. Empty signature fields are marked on the page.

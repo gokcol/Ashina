@@ -138,6 +138,7 @@ struct Tab {
     document_view: Option<(Rect, egui::Vec2, f32)>,
     document_layout: Option<Arc<reading::Layout>>,
     document_layout_key: Option<reading::LayoutKey>,
+    workspace_view: Option<reading::WorkspaceView>,
     last_pinch: Option<std::time::Instant>,
     page_layout: reading::PageLayout,
     view_preferences: mypdf_milestone0::home::ReadingState,
@@ -498,6 +499,7 @@ impl Viewer {
             document_view: None,
             document_layout: None,
             document_layout_key: None,
+            workspace_view: None,
             last_pinch: None,
             page_layout: reading::PageLayout::from_code(view_preferences.layout),
             restore_view,
@@ -1048,13 +1050,14 @@ impl Viewer {
             "page_text" => self.accessible_text = !self.accessible_text,
             "zoom_in" | "zoom_out" | "actual" | "fit_width" | "fit_page" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.zoom = match action {
+                    let zoom = match action {
                         "actual" => Zoom::Scale(1.0),
                         "fit_width" => Zoom::Width,
                         "fit_page" => Zoom::Page,
                         "zoom_in" => Zoom::Scale((tab.scale * 1.2).min(6.0)),
                         _ => Zoom::Scale((tab.scale / 1.2).max(0.1)),
                     };
+                    tab.set_zoom(zoom);
                     tab.jump = Some((tab.page, None));
                 }
             }
@@ -1091,6 +1094,7 @@ impl Viewer {
                             tab.document_layout.is_some() && tab.pages.len() == pages.len();
                         if tab.pages != pages {
                             tab.document_layout_key = None;
+                            tab.workspace_view = None;
                         }
                         tab.text.resize_with(pages.len(), || None);
                         tab.pages = pages;
@@ -1109,7 +1113,7 @@ impl Viewer {
                         }
                         if std::mem::take(&mut tab.restore_view) {
                             let v = &tab.view_preferences;
-                            tab.zoom = v
+                            let zoom = v
                                 .scale
                                 .filter(|v| v.is_finite())
                                 .map(|v| Zoom::Scale(v.clamp(0.1, 6.)))
@@ -1120,6 +1124,7 @@ impl Viewer {
                                 tab.page,
                                 Some(v.top.max(0.).min(tab.pages[tab.page].height)),
                             ));
+                            tab.set_zoom(zoom);
                         } else if !continuing_view {
                             tab.jump(tab.page.min(tab.pages.len().saturating_sub(1)));
                         }
@@ -1862,7 +1867,8 @@ impl Viewer {
                                     ("200%", Zoom::Scale(2.0)),
                                     ("400%", Zoom::Scale(4.0)),
                                 ] {
-                                    if ui.selectable_value(&mut tab.zoom, mode, label).clicked() {
+                                    if ui.selectable_label(tab.zoom == mode, label).clicked() {
+                                        tab.set_zoom(mode);
                                         tab.jump = Some((tab.page, None));
                                         ui.close();
                                     }
@@ -1877,6 +1883,7 @@ impl Viewer {
                         ui.menu_button(tab.page_layout.label(), |ui| {
                             for mode in [reading::PageLayout::Continuous, reading::PageLayout::Single, reading::PageLayout::Facing] {
                                 if ui.selectable_value(&mut tab.page_layout, mode, mode.label()).changed() {
+                                    tab.workspace_view = None;
                                     tab.jump = Some((tab.page, None)); ui.close();
                                 }
                             }
@@ -2245,7 +2252,11 @@ impl Viewer {
                 // Reserve only the scrollbar's actual layout width. The old
                 // canvas was wider than the viewport even in Fit Width.
                 let available = ui.available_size() - vec2(ui.spacing().scroll.allocated_width(), 0.);
-                let (mut layout_key, mut layout) = tab.layout_for(available);
+                let mut kept_view = tab.keep_workspace_view(
+                    self.editor.mode, ctx.content_rect().size(), (self.sidebar, self.inspector),
+                );
+                let zoom = kept_view.map_or(tab.zoom, |kept| Zoom::Scale(kept.scale));
+                let (mut layout_key, mut layout) = tab.layout_for(available, zoom);
                 let touch = touch_navigation::update(
                     ctx, tab.id, self.editor.mode,
                     tab.document_view.map_or(ui.available_rect_before_wrap(), |(view, _, _)| view), ui.layer_id(), tab.jump.is_some(),
@@ -2265,10 +2276,11 @@ impl Viewer {
                     && view.contains(pointer) && ctx.layer_id_at(pointer) == Some(ui.layer_id())
                 {
                     let pointer = pointer - view.min - touch.delta;
-                    let next = (old.scale * delta).clamp(0.1, 6.);
-                    tab.zoom = Zoom::Scale(next);
-                    (layout_key, layout) = tab.layout_for(available);
+                    let zoom = Zoom::Scale((old.scale * delta).clamp(0.1, 6.));
+                    (layout_key, layout) = tab.layout_for(available, zoom);
                     anchor_offset = Some(old.anchored_offset(&layout, offset, pointer));
+                    tab.set_zoom(zoom);
+                    kept_view = None;
                     tab.last_pinch=Some(std::time::Instant::now());
                     tab.jump = None;
                 }
@@ -2290,6 +2302,11 @@ impl Viewer {
                     tab.jump = None;
                 }
                 let max_width = layout.size.x;
+                let mut canvas_size = layout.size;
+                if let Some(kept) = kept_view {
+                    // A taller viewport can otherwise clamp the last page's scroll offset.
+                    canvas_size.y = canvas_size.y.max(kept.top + available.y);
+                }
                 let mut scroll = egui::ScrollArea::both()
                     .scroll_source(egui::scroll_area::ScrollSource {
                         drag: self.editor.mode == editing::Mode::Read && !touch.tracking,
@@ -2316,7 +2333,7 @@ impl Viewer {
                 tab.navigation(ctx);
                 let output = scroll.show_viewport(ui, |ui, viewport| {
                     let (canvas, canvas_response) =
-                        ui.allocate_exact_size(layout.size, egui::Sense::click());
+                        ui.allocate_exact_size(canvas_size, egui::Sense::click());
                     if canvas_response.clicked()
                         && matches!(self.editor.mode, editing::Mode::Read | editing::Mode::Draw | editing::Mode::Annotate)
                         && let Some(pointer) = canvas_response.interact_pointer_pos()

@@ -41,11 +41,74 @@ pub(super) struct LayoutKey {
     single_page: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct WorkspaceView {
+    mode: editing::Mode,
+    window: egui::Vec2,
+    panels: (bool, bool),
+    kept: Option<KeptView>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct KeptView {
+    pub scale: f32,
+    pub top: f32,
+}
+
 impl Tab {
-    pub(super) fn layout_for(&self, viewport: egui::Vec2) -> (LayoutKey, Arc<Layout>) {
+    pub(super) fn set_zoom(&mut self, zoom: Zoom) {
+        self.zoom = zoom;
+        self.workspace_view = None;
+    }
+
+    /// Changes in editing chrome retain the scale at which the page was viewed.
+    /// A window resize or an explicit panel toggle resumes normal fitting.
+    pub(super) fn keep_workspace_view(
+        &mut self,
+        mode: editing::Mode,
+        window: egui::Vec2,
+        panels: (bool, bool),
+    ) -> Option<KeptView> {
+        let shares_view = |mode| {
+            matches!(
+                mode,
+                editing::Mode::Read | editing::Mode::Forms | editing::Mode::Annotate
+            )
+        };
+        let kept = self
+            .workspace_view
+            .filter(|old| old.window == window)
+            .and_then(|old| {
+                if old.mode != mode && shares_view(old.mode) && shares_view(mode) {
+                    self.document_view.map(|(_, offset, _)| KeptView {
+                        scale: self.scale,
+                        top: offset.y,
+                    })
+                } else if old.mode == mode && old.panels == panels {
+                    old.kept
+                } else {
+                    None
+                }
+            })
+            .map(|mut kept| {
+                if self.jump.is_some() {
+                    kept.top = 0.;
+                }
+                kept
+            });
+        self.workspace_view = Some(WorkspaceView {
+            mode,
+            window,
+            panels,
+            kept,
+        });
+        kept
+    }
+
+    pub(super) fn layout_for(&self, viewport: egui::Vec2, zoom: Zoom) -> (LayoutKey, Arc<Layout>) {
         let key = LayoutKey {
             viewport,
-            zoom: self.zoom,
+            zoom,
             mode: self.page_layout,
             single_page: if self.page_layout == PageLayout::Single {
                 self.page
@@ -370,6 +433,81 @@ mod tests {
         let (view, _, _) = tab.document_view.unwrap();
         assert!(layout.rects[0].height() <= view.height() - 2. * GAP + 1.);
         assert!((layout.rects[1].width() / tab.pages[1].width - tab.scale).abs() < 0.001);
+    }
+
+    #[test]
+    fn read_forms_and_annotate_keep_zoom_and_position_until_an_explicit_refit() {
+        use editing::Mode;
+        let (_dir, mut app, ctx) = loaded();
+        let size = vec2(1420., 900.);
+        let render = |app: &mut Viewer, size| {
+            for _ in 0..4 {
+                frame(app, &ctx, size, vec![]);
+            }
+        };
+        app.sidebar = false;
+        app.inspector = true;
+        let source = app.tabs[0].bytes.as_ref().unwrap().clone();
+        for zoom in ["fit_width", "fit_page", "actual"] {
+            app.editor.mode = Mode::Read;
+            app.action(zoom, &ctx);
+            render(&mut app, size);
+            app.tabs[0].jump = Some((1, Some(117.)));
+            render(&mut app, size);
+            let tab = &app.tabs[0];
+            let start = tab.canvas_anchor();
+            let scale = tab.scale;
+            let selected_zoom = tab.zoom;
+            assert_eq!(start.0, 1);
+            for mode in [
+                Mode::Forms,
+                Mode::Annotate,
+                Mode::Read,
+                Mode::Annotate,
+                Mode::Forms,
+            ] {
+                app.editor.mode = mode;
+                render(&mut app, size);
+                let tab = &app.tabs[0];
+                assert_eq!(tab.scale, scale, "{zoom}, {mode:?}");
+                assert!(
+                    tab.zoom == selected_zoom,
+                    "the zoom control keeps the selected mode"
+                );
+                tab.assert_canvas_anchor(start);
+                assert!(Arc::ptr_eq(&source, tab.bytes.as_ref().unwrap()));
+            }
+            app.action(zoom, &ctx);
+            render(&mut app, size);
+            if zoom != "actual" {
+                assert!(
+                    app.tabs[0].scale < scale,
+                    "{zoom} refits to the Forms viewport"
+                );
+            }
+        }
+
+        // Leaving Forms for the taller Read view can otherwise clamp the scroll
+        // offset near the end, even when the magnification is already fixed.
+        let last = app.tabs[0].pages.len() - 1;
+        app.tabs[0].jump = Some((last, Some(app.tabs[0].pages[last].height)));
+        render(&mut app, size);
+        let end = app.tabs[0].canvas_anchor();
+        assert_eq!(end.0, last);
+        app.editor.mode = Mode::Read;
+        render(&mut app, size);
+        app.tabs[0].assert_canvas_anchor(end);
+
+        app.action("fit_width", &ctx);
+        render(&mut app, size);
+        app.editor.mode = Mode::Forms;
+        render(&mut app, size);
+        let held = app.tabs[0].scale;
+        render(&mut app, vec2(1850., 960.));
+        assert!(
+            app.tabs[0].scale > held,
+            "resizing the window resumes fitting"
+        );
     }
 
     #[test]
