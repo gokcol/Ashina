@@ -6,6 +6,8 @@
 
 [Ashina 3.2.0 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.0) · [Feature guide](FEATURES.md)
 
+**Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
+
 Version **3.1.1**, Mac build **244**, is [available for macOS and Windows](https://github.com/gokcol/Ashina/releases/tag/v3.1.1). It adds threaded review comments, voice notes, revision tools, sharing cleanup and smoother editing, with fixes that keep the note inspector open and position popovers beside their markers. See the [complete feature guide](FEATURES.md) for workflows, platform support and compatibility limits; the guide is also attached to the release. The 3.1 line now enters a feature freeze focused on reliability and performance.
 
 Version **3.1.0**, Mac build **235**, adds reliable annotation manipulation, font controls for annotation text, and a visual stamp designer with border templates, colors and transparency. It includes configurable touch controls, customizable Home, polished Settings and About, A4 page sizing, image fitting, OCR, table editing, metadata and saving improvements. [Downloads and full release notes](https://github.com/gokcol/Ashina/releases/tag/v3.1.0).

@@ -579,6 +579,12 @@ pub fn fixture(font_path: &Path) -> Result<Vec<u8>> {
 
 pub fn default_font() -> Result<std::path::PathBuf> {
     for path in [
+        #[cfg(target_os = "android")]
+        "/system/fonts/Roboto-Regular.ttf",
+        #[cfg(target_os = "android")]
+        "/system/fonts/RobotoFlex-Regular.ttf",
+        #[cfg(target_os = "android")]
+        "/system/fonts/NotoSans-Regular.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "C:\\Windows\\Fonts\\arial.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",

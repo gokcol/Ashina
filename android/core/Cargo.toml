@@ -1,0 +1,30 @@
+[package]
+name = "ashina-android-core"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1"
+hayro = "0.8"
+lopdf = "0.45"
+mypdf-milestone0 = { path = "../.." }
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
+[patch.crates-io]
+underskrift = { path = "../../vendor/underskrift" }
+hayro-interpret = { path = "../../vendor/hayro-interpret" }
+
+[profile.release]
+strip = "symbols"
+debug = false
+
+[profile.test]
+debug = 0
+incremental = false

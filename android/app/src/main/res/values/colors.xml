@@ -1,0 +1,20 @@
+<resources>
+    <color name="ashina_background">#F7F9FC</color>
+    <color name="ashina_surface">#FFFFFF</color>
+    <color name="ashina_reader">#E7EDF5</color>
+    <color name="ashina_line">#DFE6F0</color>
+    <color name="ashina_outline">#C8D4E5</color>
+    <color name="ashina_ink">#18263C</color>
+    <color name="ashina_muted">#52647D</color>
+    <color name="ashina_disabled">#78889D</color>
+    <color name="ashina_accent">#1A54A5</color>
+    <color name="ashina_accent_ink">#FFFFFF</color>
+    <color name="ashina_selected">#E1EDFF</color>
+    <color name="ashina_pressed">#221A54A5</color>
+    <color name="ashina_home_top">#F1F7FF</color>
+    <color name="ashina_home_bottom">#FDFEFF</color>
+    <color name="ashina_art_sheet">#FFFFFF</color>
+    <color name="ashina_art_line">#A7C3EA</color>
+    <color name="ashina_art_detail">#BED3F1</color>
+    <color name="ashina_paper_shadow">#2E141F30</color>
+</resources>

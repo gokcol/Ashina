@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application' version '9.2.0'
+}
+
+android {
+    namespace 'io.github.gokcol.ashina'
+    compileSdk 36
+    testBuildType "release"
+    ndkVersion '30.0.16248370'
+    if (System.getenv('ANDROID_NDK_HOME')) ndkPath = System.getenv('ANDROID_NDK_HOME')
+
+    defaultConfig {
+        applicationId 'io.github.gokcol.ashina'
+        minSdk 28
+        targetSdk 36
+        versionCode 4
+        versionName '1.1.1'
+        testInstrumentationRunner 'io.github.gokcol.ashina.AndroidSmoke'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    sourceSets.main {
+        jniLibs.srcDir layout.buildDirectory.dir('generated/rust').get().asFile
+    }
+    sourceSets.androidTest.assets.srcDir layout.buildDirectory.dir('generated/smokeAssets').get().asFile
+    packaging.jniLibs.keepDebugSymbols += '**/libashina_android_core.so'
+}
+
+def repository = rootProject.projectDir.parentFile
+def rustLibrary = layout.buildDirectory.file('generated/rust/arm64-v8a/libashina_android_core.so')
+
+tasks.register('buildRust', Exec) {
+    workingDir repository
+    commandLine 'sh', 'android/build-rust.sh', rustLibrary.get().asFile
+    inputs.files(fileTree("${repository}/src"), fileTree("${repository}/vendor"), fileTree("${repository}/native"))
+    inputs.files("${repository}/Cargo.toml", "${repository}/build.rs", '../core/Cargo.toml', '../core/Cargo.lock', '../core/build.rs', '../build-rust.sh')
+    inputs.dir '../core/src'
+    outputs.file rustLibrary
+}
+tasks.named('preBuild').configure { dependsOn 'buildRust' }

@@ -128,6 +128,9 @@ fn system_fonts() -> &'static SystemFonts {
     static FONTS: OnceLock<SystemFonts> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut database = fontdb::Database::new();
+        #[cfg(target_os = "android")]
+        database.load_fonts_dir("/system/fonts");
+        #[cfg(not(target_os = "android"))]
         database.load_system_fonts();
         SystemFonts {
             database,
