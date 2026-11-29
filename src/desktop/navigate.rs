@@ -1,12 +1,15 @@
 //! Getting around: the outline in the sidebar, links on the page, and opening
 //! web links after asking.
 use super::*;
-use mypdf_milestone0::navigation::{self, Link, OutlineItem, Target};
+use mypdf_milestone0::{
+    form_design::Action,
+    navigation::{self, OutlineItem, PageActions, Target},
+};
 
 pub(super) struct NavData {
     labels: Vec<String>,
     pub outline: Result<Vec<OutlineItem>, String>,
-    pub links: Vec<Link>,
+    actions: PageActions,
 }
 /// The outline and links of one version of a document.
 pub(super) struct Nav {
@@ -39,12 +42,12 @@ impl Tab {
                     labels: mypdf_milestone0::navigation_edit::labels(&bytes, count)
                         .unwrap_or_default(),
                     outline: navigation::outline(&bytes).map_err(|e| format!("{e:#}")),
-                    links: navigation::links(&bytes).unwrap_or_default(),
+                    actions: navigation::page_actions(&bytes).unwrap_or_default(),
                 })
                 .unwrap_or_else(|_| NavData {
                     labels: vec![],
                     outline: Err("The outline could not be read".into()),
-                    links: vec![],
+                    actions: PageActions::default(),
                 });
                 let _ = tx.send(data);
                 wake.request_repaint();
@@ -185,6 +188,7 @@ pub(super) fn link_overlay(
     }
     let mut follow = None;
     for (i, link) in data
+        .actions
         .links
         .iter()
         .enumerate()
@@ -218,6 +222,71 @@ pub(super) fn link_overlay(
         }
     }
     follow
+}
+
+/// Push buttons are active in Read. In the designer they remain selectable fields.
+pub(super) fn form_button_overlay(
+    tab: &Tab,
+    ui: &mut egui::Ui,
+    page: usize,
+    page_rect: Rect,
+    scale: f32,
+) -> Option<Action> {
+    let nav = tab.nav.as_ref()?;
+    if nav.rx.is_some() {
+        return None;
+    }
+    let mut action = None;
+    for button in nav
+        .data
+        .as_ref()?
+        .actions
+        .buttons
+        .iter()
+        .filter(|b| b.page == page)
+    {
+        let [l, t, r, b] = button.rect;
+        let rect = Rect::from_min_max(
+            page_rect.min + vec2(l, t) * scale,
+            page_rect.min + vec2(r, b) * scale,
+        )
+        .intersect(page_rect);
+        if !rect.is_positive() || !ui.is_rect_visible(rect) {
+            continue;
+        }
+        let hint = match &button.action {
+            Action::ResetForm => "Reset the form",
+            Action::Print => "Print the document",
+            Action::OpenLink(uri) => uri,
+            Action::None => continue,
+        };
+        let label = if button.caption.is_empty() {
+            hint
+        } else {
+            &button.caption
+        };
+        let response = ui
+            .interact(
+                rect,
+                egui::Id::new((tab.id, page, "form_button", button.id)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(hint);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_stroke(
+                rect,
+                2.,
+                Stroke::new(1., theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if response.clicked() {
+            action = Some(button.action.clone());
+        }
+    }
+    action
 }
 
 /// Open a web or mail address in the system's browser or mail app.
@@ -468,5 +537,132 @@ mod tests {
             .rect;
         click(&mut app, web.center());
         assert_eq!(app.link_confirm.as_deref(), Some("https://example.com/"));
+    }
+
+    #[test]
+    fn read_mode_activates_form_buttons_and_reset_is_undoable() {
+        use form_design::{FieldType, Properties};
+        use mypdf_milestone0::{convert, form_design, forms};
+
+        let mut name = Properties::new(FieldType::Text, "Name");
+        name.default_value = "Default".into();
+        let choices = [
+            ("Reset form", Action::ResetForm),
+            ("Print form", Action::Print),
+            ("Website", Action::OpenLink("https://example.com/".into())),
+            ("Hidden Reset", Action::ResetForm),
+            ("Other named action", Action::Print),
+            ("Script action", Action::Print),
+        ];
+        let mut fields = vec![(0, [42., 90., 240., 118.], FieldType::Text, name)];
+        for (i, (label, action)) in choices.into_iter().enumerate() {
+            let x = 42. + 165. * (i % 3) as f32;
+            let y = 330. + 38. * (i / 3) as f32;
+            let mut props = Properties::new(FieldType::Button, label);
+            props.caption = label.into();
+            props.action = action;
+            fields.push((0, [x, y, x + 135., y + 28.], FieldType::Button, props));
+        }
+        let (bytes, ids) =
+            form_design::add_many(&convert::blank(595., 842.).unwrap(), &fields).unwrap();
+        let mut pdf = Document::load_mem(&forms::fill(&bytes, ids[0], "Edited").unwrap()).unwrap();
+        pdf.get_dictionary_mut(ids[4]).unwrap().set("F", 2);
+        pdf.get_dictionary_mut(ids[5])
+            .unwrap()
+            .set("A", dictionary! { "S" => "Named", "N" => "FirstPage" });
+        pdf.get_dictionary_mut(ids[6]).unwrap().set(
+            "A",
+            dictionary! { "S" => "JavaScript", "JS" => Object::string_literal("this.print()") },
+        );
+        let source = mypdf_milestone0::content::serialize(&mut pdf).unwrap();
+        let actions = navigation::page_actions(&source).unwrap();
+        assert_eq!(actions.buttons.len(), 3);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.open_memory(PathBuf::from("Read form buttons.pdf"), source, &ctx);
+        app.editor.mode = editing::Mode::Read;
+        app.tabs[0].zoom = Zoom::Page;
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            )
+        };
+        let wait_for = |app: &mut Viewer, ready: &dyn Fn(&Viewer) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready(app) {
+                assert!(std::time::Instant::now() < deadline, "{:?}", app.status);
+                frame(app, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let center = |app: &mut Viewer, label: &str| {
+            let bounds = frame(app, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing button {label}"))
+                .1
+                .bounds()
+                .unwrap();
+            pos2(
+                ((bounds.x0 + bounds.x1) / 2.) as f32,
+                ((bounds.y0 + bounds.y1) / 2.) as f32,
+            )
+        };
+        let click = |app: &mut Viewer, label: &str| {
+            let pos = center(app, label);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        wait_for(&mut app, &|app| {
+            app.tabs[0]
+                .nav
+                .as_ref()
+                .is_some_and(|nav| nav.data.is_some())
+        });
+        assert!(center(&mut app, "Print form").x > center(&mut app, "Reset form").x);
+        click(&mut app, "Website");
+        assert_eq!(app.link_confirm.as_deref(), Some("https://example.com/"));
+        click(&mut app, "Cancel");
+        assert!(app.link_confirm.is_none());
+        click(&mut app, "Reset form");
+        click(&mut app, "Clear");
+        wait_for(&mut app, &|app| {
+            !app.content.busy && app.tabs[0].session.as_ref().unwrap().revision() > 0
+        });
+        let value = |app: &Viewer| {
+            forms::fields(&app.tabs[0].session.as_ref().unwrap().source)
+                .unwrap()
+                .into_iter()
+                .find(|field| field.name == "Name")
+                .unwrap()
+                .value
+        };
+        assert_eq!(value(&app), "Default");
+        assert_eq!(app.editor.mode, editing::Mode::Read);
+        app.editor_undo(false);
+        assert_eq!(value(&app), "Edited");
     }
 }
