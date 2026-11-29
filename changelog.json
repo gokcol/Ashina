@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.2.0",
+      "changes": [
+        "Read, Forms and Annotate keep the current zoom and page position when you switch between them.",
+        "Reset, Print and Website form buttons work in Read mode. Forms lists include a trash button beside each deletable field.",
+        "Digital signing guides you through choosing a location, reviewing the signature and saving. Empty signature fields are marked on the page."
+      ]
+    },
+    {
       "version": "3.1.10",
       "changes": [
         "Ashina reuses page layout while you edit and prepares page images in the background, reducing work on the interface thread.",
