@@ -2875,6 +2875,15 @@ pub fn appearance(
 }
 
 pub fn export(bytes: &[u8], annotations: &[Annotation]) -> Result<Vec<u8>> {
+    write_annotations(bytes, annotations, true)
+}
+
+/// Add a newly created annotation while retaining existing appearance streams.
+pub fn append(bytes: &[u8], annotation: &Annotation) -> Result<Vec<u8>> {
+    write_annotations(bytes, std::slice::from_ref(annotation), false)
+}
+
+fn write_annotations(bytes: &[u8], annotations: &[Annotation], replace: bool) -> Result<Vec<u8>> {
     ensure!(annotations.len() <= 5000, "Too many annotations");
     let mut doc = Document::load_mem(bytes)?;
     ensure!(
@@ -2887,7 +2896,21 @@ pub fn export(bytes: &[u8], annotations: &[Annotation]) -> Result<Vec<u8>> {
         a.validate()?;
         ensure!(a.page < geometry.len(), "Annotation page is missing");
     }
-    remove_managed(&mut doc)?;
+    let expected_count = if replace {
+        remove_managed(&mut doc)?;
+        annotations.len()
+    } else {
+        let existing = load(&doc);
+        let count = existing.len() + annotations.len();
+        ensure!(count <= 5000, "Too many annotations");
+        ensure!(
+            annotations
+                .iter()
+                .all(|new| existing.iter().all(|old| old.id != new.id)),
+            "Annotation already exists"
+        );
+        count
+    };
     if annotations
         .iter()
         .any(|a| !a.object.review.replies.is_empty() || a.object.review.resolved)
@@ -3264,13 +3287,10 @@ pub fn export(bytes: &[u8], annotations: &[Annotation]) -> Result<Vec<u8>> {
         let digest = crate::identity::fingerprint(&doc.get_object(ap)?.as_stream()?.content);
         d.set("MyPDFApDigest", Object::string_literal(digest));
         let id = doc.add_object(d);
-        let mut list = doc
-            .get_dictionary(page_id)?
-            .get(b"Annots")
-            .ok()
-            .and_then(|v| v.as_array().ok())
-            .cloned()
-            .unwrap_or_default();
+        let mut list = match doc.get_dictionary(page_id)?.get(b"Annots") {
+            Ok(value) => doc.dereference(value)?.1.as_array()?.clone(),
+            Err(_) => Vec::new(),
+        };
         list.push(Object::Reference(id));
         list.extend(crate::review_pdf::append(
             &mut doc,
@@ -3293,8 +3313,9 @@ pub fn export(bytes: &[u8], annotations: &[Annotation]) -> Result<Vec<u8>> {
         out.len() <= crate::viewer::MAX_FILE_BYTES as usize,
         "Annotated PDF exceeds the 256 MB limit"
     );
+    let saved = load(&Document::load_mem(&out)?);
     ensure!(
-        load(&Document::load_mem(&out)?).len() == annotations.len(),
+        saved.len() == expected_count,
         "Saved annotations failed the reopen check"
     );
     Ok(out)
