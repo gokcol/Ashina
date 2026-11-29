@@ -2175,6 +2175,7 @@ impl Viewer {
             .or_else(|| self.signature_preview_region());
         let offer_signature_fields = self.signature_fields_visible();
         let mut signature_field = None;
+        let mut form_button = None;
         let mut error_action = None;
         egui::CentralPanel::default()
             // Keep scrollbars and canvas hit testing clear of side-panel resize handles.
@@ -2494,6 +2495,12 @@ impl Viewer {
                         if let Some(target) = navigate::link_overlay(tab, self.editor.mode, ui, page, page_rect, scale) {
                             follow = Some(target);
                         }
+                        if self.editor.mode == editing::Mode::Read
+                            && !self.content.paused
+                            && let Some(action) = navigate::form_button_overlay(tab, ui, page, page_rect, scale)
+                        {
+                            form_button = Some(action);
+                        }
                         ui.painter().rect_stroke(
                             page_rect,
                             0.0,
@@ -2525,6 +2532,9 @@ impl Viewer {
             });
         if let Some((tab, field)) = signature_field {
             self.place_in_signature_field(tab, field);
+        }
+        if let Some(action) = form_button {
+            self.activate_form_button(action, ctx);
         }
         match error_action {
             Some("retry") => self.retry_document(ctx),

@@ -937,6 +937,51 @@ pub fn kind_of(doc: &Document, field: ObjectId) -> Option<FieldType> {
         _ => return None,
     })
 }
+
+fn valid_button_uri(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
+        && uri.len() <= 2000
+        && uri.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn read_button_action(doc: &Document, widget: &Dictionary) -> Option<Action> {
+    let action = dict_of(doc, widget, b"A")?;
+    match action.get(b"S").and_then(Object::as_name).ok()? {
+        // Ashina's reset buttons reset the entire form. A targeted reset must
+        // not be interpreted as permission to clear the other fields.
+        b"ResetForm" if !action.has(b"Fields") => Some(Action::ResetForm),
+        b"Named" if action.get(b"N").and_then(Object::as_name).ok() == Some(b"Print") => {
+            Some(Action::Print)
+        }
+        b"URI" => {
+            let uri = text_of(resolve(doc, action.get(b"URI").ok()?));
+            let uri = uri.trim();
+            valid_button_uri(uri).then(|| Action::OpenLink(uri.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// Read the authored action for a visible, enabled push button on a page.
+pub(crate) fn page_button(doc: &Document, id: ObjectId) -> Option<(String, Action)> {
+    let widget = doc.get_dictionary(id).ok()?;
+    let annotation_flags = widget.get(b"F").and_then(Object::as_i64).unwrap_or(0);
+    const INVISIBLE_HIDDEN_OR_NO_VIEW: i64 = 1 | 2 | 32;
+    if annotation_flags & INVISIBLE_HIDDEN_OR_NO_VIEW != 0 {
+        return None;
+    }
+    let action = read_button_action(doc, widget)?;
+    if kind_of(doc, id) != Some(FieldType::Button) || flags(doc, id) & READ_ONLY != 0 {
+        return None;
+    }
+    let caption = dict_of(doc, widget, b"MK")
+        .and_then(|appearance| appearance.get(b"CA").ok())
+        .map(|caption| text_of(resolve(doc, caption)))
+        .unwrap_or_default();
+    Some((caption.trim().chars().take(200).collect(), action))
+}
+
 fn value_of(doc: &Document, field: ObjectId) -> String {
     inherited(doc, field, b"V")
         .as_ref()
@@ -1388,17 +1433,7 @@ fn read_properties(
             _ => String::new(),
         },
         action: wd
-            .and_then(|w| w.get(b"A").ok())
-            .map(|a| resolve(doc, a))
-            .and_then(|a| a.as_dict().ok())
-            .map(
-                |a| match a.get(b"S").and_then(Object::as_name).unwrap_or_default() {
-                    b"ResetForm" => Action::ResetForm,
-                    b"Named" => Action::Print,
-                    b"URI" => Action::OpenLink(a.get(b"URI").map(text_of).unwrap_or_default()),
-                    _ => Action::None,
-                },
-            )
+            .and_then(|w| read_button_action(doc, w))
             .unwrap_or_default(),
         date_format: date_format(doc, field).unwrap_or_else(|| DATE_FORMATS[0].into()),
     }
@@ -1668,12 +1703,7 @@ fn write_properties(
                 Action::OpenLink(url) => {
                     let url = url.trim();
                     ensure!(
-                        (url.starts_with("https://")
-                            || url.starts_with("http://")
-                            || url.starts_with("mailto:"))
-                            && url.len() <= 2000
-                            && url.is_ascii()
-                            && !url.contains(char::is_whitespace),
+                        valid_button_uri(url),
                         "Enter a web address starting with https://, http:// or mailto:"
                     );
                     wd.set(

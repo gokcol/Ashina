@@ -1,4 +1,5 @@
-//! Moving around a PDF: its outline (bookmarks) and the links on its pages.
+//! Moving around a PDF: its outline, page links and push-button actions.
+use crate::form_design::{self, Action};
 use anyhow::Result;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,21 @@ pub struct Link {
     /// Displayed page coordinates: left, top, right, bottom.
     pub rect: [f32; 4],
     pub target: Target,
+}
+
+/// A PDF push button and its rectangle in displayed page coordinates.
+pub struct FormButton {
+    pub id: ObjectId,
+    pub page: usize,
+    pub rect: [f32; 4],
+    pub caption: String,
+    pub action: Action,
+}
+
+#[derive(Default)]
+pub struct PageActions {
+    pub links: Vec<Link>,
+    pub buttons: Vec<FormButton>,
 }
 
 fn resolve<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
@@ -225,10 +241,15 @@ pub fn outline(bytes: &[u8]) -> Result<Vec<OutlineItem>> {
 
 /// Every link on every page that goes to a page or a web or mail address.
 pub fn links(bytes: &[u8]) -> Result<Vec<Link>> {
+    Ok(page_actions(bytes)?.links)
+}
+
+/// Clickable links and supported push buttons share one annotation scan.
+pub fn page_actions(bytes: &[u8]) -> Result<PageActions> {
     let doc = Document::load_mem(bytes)?;
     let geometry = crate::annotations::page_geometry(bytes)?;
     let pages = pages(&doc);
-    let mut out = vec![];
+    let mut actions = PageActions::default();
     for (index, page) in doc.get_pages().into_values().enumerate() {
         let Some((_, inverse)) = geometry.get(index) else {
             break;
@@ -238,50 +259,68 @@ pub fn links(bytes: &[u8]) -> Result<Vec<Link>> {
             .get(b"Annots")
             .ok()
             .map(|o| resolve(&doc, o))
-            .and_then(|o| o.as_array().ok().cloned())
+            .and_then(|o| o.as_array().ok())
+            .map(Vec::as_slice)
             .unwrap_or_default();
-        for a in &annots {
+        for a in annots {
             let Ok(d) = resolve(&doc, a).as_dict() else {
                 continue;
             };
-            if d.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Link".as_slice()) {
-                continue;
-            }
-            let Ok(r) = d.get(b"Rect").and_then(Object::as_array) else {
+            let Ok(subtype @ (b"Link" | b"Widget")) = d.get(b"Subtype").and_then(Object::as_name)
+            else {
                 continue;
             };
-            let r: Vec<f32> = r
-                .iter()
-                .filter_map(|v| resolve(&doc, v).as_float().ok())
-                .collect();
-            if r.len() != 4 {
+            if subtype == b"Widget" && !d.has(b"A") {
                 continue;
             }
-            let target = d
-                .get(b"A")
-                .ok()
-                .and_then(|a| resolve(&doc, a).as_dict().ok())
-                .and_then(|a| action(&doc, a, index, &pages))
-                .or_else(|| destination(&doc, d.get(b"Dest").ok()?, &pages, 0).map(Target::Page));
-            let Some(target) = target else { continue };
-            let rect = crate::content::displayed_rect(
-                [
-                    r[0].min(r[2]),
-                    r[1].min(r[3]),
-                    r[0].max(r[2]),
-                    r[1].max(r[3]),
-                ],
-                *inverse,
-            );
-            out.push(Link {
-                page: index,
-                rect,
-                target,
-            });
-            if out.len() >= 20_000 {
-                return Ok(out);
+            let Ok(r) = d
+                .get(b"Rect")
+                .map(|o| resolve(&doc, o))
+                .and_then(Object::as_array)
+            else {
+                continue;
+            };
+            let [l, t, r, b] = r.as_slice() else { continue };
+            let [Ok(l), Ok(t), Ok(r), Ok(b)] = [l, t, r, b].map(|v| resolve(&doc, v).as_float())
+            else {
+                continue;
+            };
+            let rect =
+                crate::content::displayed_rect([l.min(r), t.min(b), l.max(r), t.max(b)], *inverse);
+            if subtype == b"Widget" {
+                if actions.buttons.len() < 20_000
+                    && rect.iter().all(|v| v.is_finite())
+                    && rect[0] < rect[2]
+                    && rect[1] < rect[3]
+                    && let Ok(id) = a.as_reference()
+                    && let Some((caption, action)) = form_design::page_button(&doc, id)
+                {
+                    actions.buttons.push(FormButton {
+                        id,
+                        page: index,
+                        rect,
+                        caption,
+                        action,
+                    });
+                }
+            } else if actions.links.len() < 20_000 {
+                let target = d
+                    .get(b"A")
+                    .ok()
+                    .and_then(|a| resolve(&doc, a).as_dict().ok())
+                    .and_then(|a| action(&doc, a, index, &pages))
+                    .or_else(|| {
+                        destination(&doc, d.get(b"Dest").ok()?, &pages, 0).map(Target::Page)
+                    });
+                if let Some(target) = target {
+                    actions.links.push(Link {
+                        page: index,
+                        rect,
+                        target,
+                    });
+                }
             }
         }
     }
-    Ok(out)
+    Ok(actions)
 }

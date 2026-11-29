@@ -261,7 +261,7 @@ pub(super) struct FormState {
     saved_values: HashMap<(u64, lopdf::ObjectId), ValueDraft>,
     saved_properties: HashMap<(u64, lopdf::ObjectId, lopdf::ObjectId), Draft>,
     pub show_order: bool,
-    confirm: Option<Confirm>,
+    confirm: Option<(u64, Confirm)>,
 }
 impl FormState {
     fn stash_value(&mut self) {
@@ -945,8 +945,8 @@ impl Viewer {
             "form_detect" => self.content_change(ctx, Edit::DetectFields),
             "form_tab_rows" => self.content_change(ctx, Edit::TabOrder(TabOrder::Rows)),
             "form_tab_columns" => self.content_change(ctx, Edit::TabOrder(TabOrder::Columns)),
-            "form_clear" => self.forms.confirm = Some(Confirm::Clear),
-            "form_flatten" => self.forms.confirm = Some(Confirm::Flatten),
+            "form_clear" => self.confirm_form_change(Confirm::Clear),
+            "form_flatten" => self.confirm_form_change(Confirm::Flatten),
             "form_import" => self.import_form_data(ctx),
             "form_export" => self.export_form_data(),
             _ => {}
@@ -1240,11 +1240,33 @@ impl Viewer {
         }
     }
 
+    fn confirm_form_change(&mut self, confirm: Confirm) {
+        self.forms.confirm = self.tabs.get(self.active).map(|tab| (tab.id, confirm));
+    }
+
+    pub(super) fn activate_form_button(&mut self, action: ButtonAction, ctx: &egui::Context) {
+        match action {
+            ButtonAction::ResetForm if self.form_editable() => {
+                self.confirm_form_change(Confirm::Clear)
+            }
+            ButtonAction::ResetForm => {
+                self.status = Some(("This form cannot be changed right now.".into(), true));
+            }
+            ButtonAction::Print => self.print_document(ctx),
+            ButtonAction::OpenLink(uri) => self.link_confirm = Some(uri),
+            ButtonAction::None => {}
+        }
+    }
+
     pub(super) fn form_dialogs(&mut self, ctx: &egui::Context) {
         self.layout_dialog(ctx);
-        let Some(confirm) = &self.forms.confirm else {
+        let Some((id, confirm)) = &self.forms.confirm else {
             return;
         };
+        if self.tabs.get(self.active).is_none_or(|tab| tab.id != *id) {
+            self.forms.confirm = None;
+            return;
+        }
         let (title, body, label, edit) = match confirm {
             Confirm::Clear => (
                 "Clear the form?",
