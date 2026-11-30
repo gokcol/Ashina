@@ -375,6 +375,41 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn title_bar_reclaims_window_button_space_in_fullscreen() {
+        let (mut app, ctx, windowed_title, _) = fixture();
+        for fullscreen in [true, false] {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1400., 800.))),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .fullscreen = Some(fullscreen);
+            let output = ctx.run(input, |ctx| {
+                let _ = app.toolbar(ctx);
+            });
+            let title_left = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label().or_else(|| node.value()) == Some("Ashina"))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap()
+                .x0 as f32;
+            if fullscreen {
+                assert!(windowed_title.left() - title_left >= 70.);
+            } else {
+                assert_eq!(title_left, windowed_title.left());
+            }
+        }
+    }
+
     #[test]
     fn window_drag_native_completion_clears_consumed_release_and_keeps_hover() {
         let (mut app, ctx, title, _) = fixture();
