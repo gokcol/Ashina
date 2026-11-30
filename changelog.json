@@ -2,6 +2,12 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.2.1",
+      "changes": [
+        "On macOS, the Ashina logo sits at the left margin in full screen. The space for the window controls returns when you exit full screen."
+      ]
+    },
+    {
       "version": "3.2.0",
       "changes": [
         "Read, Forms and Annotate keep the current zoom and page position when you switch between them.",
