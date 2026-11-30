@@ -1583,7 +1583,9 @@ impl Viewer {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
                         #[cfg(target_os = "macos")]
-                        ui.add_space(70.);
+                        if !ctx.input(|input| input.viewport().fullscreen.unwrap_or(false)) {
+                            ui.add_space(70.);
+                        }
                         let (mark, move_handle) =
                             ui.allocate_exact_size(vec2(22., 22.), egui::Sense::click_and_drag());
                         ui::logo(ui.painter(), mark);
