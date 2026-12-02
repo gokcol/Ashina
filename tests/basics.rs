@@ -200,3 +200,51 @@ fn reducing_file_size_shrinks_photos_and_keeps_pages() {
     let size = |level| compress::reduce(&with_photo, level).unwrap().0.len();
     assert!(size(compress::Level::Small) < size(compress::Level::High));
 }
+
+#[test]
+fn reducing_file_size_shrinks_scans_with_indirect_image_dimensions() {
+    let image = image::GrayImage::from_fn(960, 1360, |x, y| {
+        let pattern = x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503);
+        image::Luma([(pattern >> 19) as u8])
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+        .encode_image(&image)
+        .unwrap();
+    let mut doc = Document::load_mem(&convert::blank(595., 842.).unwrap()).unwrap();
+    let page = doc.get_pages()[&1];
+    let width = doc.add_object(i64::from(image.width()));
+    let height = doc.add_object(i64::from(image.height()));
+    let scan = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+            "Filter" => "DCTDecode",
+            "Width" => width,
+            "Height" => height,
+        },
+        jpeg,
+    ));
+    let contents = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 595 0 0 842 0 0 cm /Scan Do Q".to_vec(),
+    ));
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set(
+        "Resources",
+        dictionary! { "XObject" => dictionary! { "Scan" => scan } },
+    );
+    page.set("Contents", contents);
+    let original = content::serialize(&mut doc).unwrap();
+
+    let (reduced, report) = compress::reduce(&original, compress::Level::Small).unwrap();
+    assert_eq!(report.images, 1);
+    assert!(report.after < report.before);
+    let images = content::images(&reduced, 1).unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].pixels[1], 1170);
+    assert_eq!(images[0].rect, [0., 0., 595., 842.]);
+    viewer::render_page(&reduced, 0, 0.5).unwrap();
+}

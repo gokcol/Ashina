@@ -1,3 +1,3 @@
-Ashina 3.2.1
+Ashina 3.2.2
 
-Maintenance release for Windows. Read, Forms and Annotate keep your zoom and page position when switching tools.
+Reduce File Size now compresses JPEG scans whose image dimensions are stored in separate PDF objects.
