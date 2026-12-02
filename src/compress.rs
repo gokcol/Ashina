@@ -89,8 +89,9 @@ fn smaller(doc: &Document, id: ObjectId, level: Level) -> Option<(Vec<u8>, u32, 
         return None;
     }
     let n = components(doc, d)?;
-    let w = u32::try_from(d.get(b"Width").and_then(Object::as_i64).ok()?).ok()?;
-    let h = u32::try_from(d.get(b"Height").and_then(Object::as_i64).ok()?).ok()?;
+    // Some scanners write the JPEG dimensions as indirect PDF objects.
+    let w = u32::try_from(d.get_deref(b"Width", doc).ok()?.as_i64().ok()?).ok()?;
+    let h = u32::try_from(d.get_deref(b"Height", doc).ok()?.as_i64().ok()?).ok()?;
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 100_000_000 {
         return None;
     }
