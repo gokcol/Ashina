@@ -334,7 +334,8 @@ fn hover_tool_group(
     if !response.hovered() {
         *blocked = false;
     }
-    if response.clicked() {
+    let tapped = ui::touch_tapped(&response);
+    if response.clicked() && !tapped {
         *blocked = true;
         egui::Popup::close_id(ui.ctx(), id);
         return Some(ToolGroupAction::Toggle);
@@ -342,18 +343,10 @@ fn hover_tool_group(
     let popup_rect = ui
         .ctx()
         .data(|data| data.get_temp::<Rect>(id.with("bounds")));
-    if egui::Popup::is_id_open(ui.ctx(), id)
-        && ui
-            .ctx()
-            .input(|input| input.pointer.latest_pos())
-            .is_none_or(|point| {
-                !response.rect.expand(5.).contains(point)
-                    && popup_rect.is_none_or(|rect| !rect.expand(5.).contains(point))
-            })
-    {
-        egui::Popup::close_id(ui.ctx(), id);
-    }
-    let open = (response.hovered() && !*blocked).then_some(egui::SetOpenCommand::Bool(true));
+    let open = ui::hover_or_tap_menu(&response, id, *blocked, tapped, |point| {
+        response.rect.expand(5.).contains(point)
+            || popup_rect.is_some_and(|rect| rect.expand(5.).contains(point))
+    });
     let mut chosen = None;
     let popup = egui::Popup::new(id, ui.ctx().clone(), &response, ui.layer_id())
         .kind(egui::PopupKind::Menu)
