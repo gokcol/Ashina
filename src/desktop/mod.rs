@@ -306,7 +306,7 @@ pub struct Viewer {
     about_open: bool,
     updates: updates::State,
     #[cfg(target_os = "macos")]
-    mac_taps: Option<mac_touch::TapBridge>,
+    mac_touch: Option<mac_touch::TouchBridge>,
     /// The file name the next Save suggests.
     save_name: Option<String>,
     save_intent: save::Intent,
@@ -370,7 +370,7 @@ impl Viewer {
         let (signature_tx, signature_rx) = mpsc::channel();
         let mut app = Self {
             #[cfg(target_os = "macos")]
-            mac_taps: mac_touch::TapBridge::install(&cc.egui_ctx, cc),
+            mac_touch: mac_touch::TouchBridge::install(&cc.egui_ctx, cc),
             productivity: productivity::State::default(),
             workbench: workbench::State::default(),
             home: home::Home::new(&cc.egui_ctx),
@@ -2935,8 +2935,8 @@ impl eframe::App for Viewer {
     }
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if let Some(taps) = &self.mac_taps {
-            taps.append_input(ctx, raw_input);
+        if let Some(touch) = &mut self.mac_touch {
+            touch.append_input(ctx, raw_input);
         }
     }
 }
@@ -4129,7 +4129,7 @@ mod tests {
         };
         let draw = test_button_center(&draw_frame(&mut app, vec![]), "Draw");
         #[cfg(target_os = "macos")]
-        draw_frame(&mut app, mac_touch::tap_events(draw, egui::Modifiers::NONE).to_vec());
+        draw_frame(&mut app, mac_touch::tap_events(draw, egui::Modifiers::NONE));
         #[cfg(not(target_os = "macos"))]
         tap(draw, |events| {
             draw_frame(&mut app, events);

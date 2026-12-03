@@ -1196,6 +1196,29 @@ mod tests {
     }
 
     #[test]
+    fn read_touch_hold_selects_a_word_and_keeps_it_selected_on_release() {
+        let (mut app, ctx, mut time) = document_fixture();
+        let word = page_origin(&app, &ctx) + vec2(55., 108.);
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(1, TouchPhase::Start, word),
+        );
+        assert!(app.page_text_selection(&ctx).is_none());
+        time += 0.6;
+        document_frame(&mut app, &ctx, &mut time, vec![]);
+        assert_eq!(app.page_text_selection(&ctx).as_deref(), Some("abcd"));
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(1, TouchPhase::End, word),
+        );
+        assert_eq!(app.page_text_selection(&ctx).as_deref(), Some("abcd"));
+    }
+
+    #[test]
     fn long_press_opens_page_menu_without_ink_and_release_keeps_it_open() {
         for mode in [
             editing::Mode::Read,
