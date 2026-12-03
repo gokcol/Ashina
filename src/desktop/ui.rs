@@ -3541,7 +3541,53 @@ fn style_for(style: &mut egui::Style, p: &theme::Palette, dark: bool) {
     }
 }
 
-/// Hover opens a menu; accessibility/keyboard clicks work without pointer hover.
+pub(super) fn touch_tapped(response: &egui::Response) -> bool {
+    response.clicked_by(egui::PointerButton::Primary)
+        && response.ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Touch { phase: egui::TouchPhase::End, pos, .. }
+                    if response.interact_rect.contains(*pos))
+            })
+        })
+}
+
+fn mouse_hovered(response: &egui::Response) -> bool {
+    response.hovered()
+        && response
+            .ctx
+            .input(|input| !input.any_touches() && input.pointer.has_pointer())
+}
+
+/// Mouse hover follows the pointer. A tap keeps the menu open between touches.
+pub(super) fn hover_or_tap_menu(
+    response: &egui::Response,
+    id: egui::Id,
+    hover_blocked: bool,
+    tapped: bool,
+    in_menu: impl FnOnce(egui::Pos2) -> bool,
+) -> Option<egui::SetOpenCommand> {
+    let ctx = &response.ctx;
+    let pinned_key = id.with("opened_by_touch");
+    let open = egui::Popup::is_id_open(ctx, id);
+    let pinned = open && ctx.data(|d| d.get_temp::<bool>(pinned_key).unwrap_or(false));
+    if tapped {
+        ctx.data_mut(|d| d.insert_temp(pinned_key, !pinned));
+        return Some(egui::SetOpenCommand::Bool(!pinned));
+    }
+    if pinned {
+        return None;
+    }
+    if open && ctx.pointer_latest_pos().is_none_or(|pos| !in_menu(pos)) {
+        return Some(egui::SetOpenCommand::Bool(false));
+    }
+    if mouse_hovered(response) && !hover_blocked {
+        ctx.data_mut(|d| d.remove::<bool>(pinned_key));
+        return Some(egui::SetOpenCommand::Bool(true));
+    }
+    None
+}
+
+/// Hover opens a menu; touch and accessibility clicks work without pointer hover.
 /// Remember a chosen action until the pointer leaves the trigger, so it cannot
 /// reopen immediately after an accessibility press on a menu item.
 pub(super) fn menu_hover_open(response: &egui::Response) -> Option<egui::SetOpenCommand> {
@@ -3553,7 +3599,7 @@ pub(super) fn menu_hover_open(response: &egui::Response) -> Option<egui::SetOpen
         .ctx
         .data(|d| d.get_temp::<bool>(key))
         .unwrap_or(false);
-    (response.clicked() || response.hovered() && !blocked)
+    (response.clicked() || mouse_hovered(response) && !blocked)
         .then_some(egui::SetOpenCommand::Bool(true))
 }
 pub(super) fn menu_hover_chosen(response: &egui::Response) {

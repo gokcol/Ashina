@@ -19,6 +19,8 @@ pub mod icon;
 mod insert_files;
 mod interface;
 #[cfg(target_os = "macos")]
+mod mac_touch;
+#[cfg(target_os = "macos")]
 mod mac_updater;
 mod manipulation;
 mod menu;
@@ -303,6 +305,8 @@ pub struct Viewer {
     printing: print::State,
     about_open: bool,
     updates: updates::State,
+    #[cfg(target_os = "macos")]
+    mac_taps: Option<mac_touch::TapBridge>,
     /// The file name the next Save suggests.
     save_name: Option<String>,
     save_intent: save::Intent,
@@ -365,6 +369,8 @@ impl Viewer {
         let (save_tx, save_events) = mpsc::channel();
         let (signature_tx, signature_rx) = mpsc::channel();
         let mut app = Self {
+            #[cfg(target_os = "macos")]
+            mac_taps: mac_touch::TapBridge::install(&cc.egui_ctx, cc),
             productivity: productivity::State::default(),
             workbench: workbench::State::default(),
             home: home::Home::new(&cc.egui_ctx),
@@ -2927,10 +2933,15 @@ impl eframe::App for Viewer {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         wheel::adapt_input(ctx, raw_input);
     }
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(taps) = &self.mac_taps {
+            taps.append_input(ctx, raw_input);
+        }
+    }
 }
 
-/// Open is the primary action, regardless of the last menu choice. The
-/// attached menu contains file actions without adding toolbar buttons.
+/// Mouse clicks open the file chooser. Touch opens the attached file menu.
 fn toolbar_file_button(
     ui: &mut egui::Ui,
     can_save: bool,
@@ -2946,7 +2957,8 @@ fn toolbar_file_button(
     if !response.hovered() {
         blocked = false;
     }
-    if response.clicked() {
+    let tapped = ui::touch_tapped(&response);
+    if response.clicked() && !tapped {
         ui.ctx().data_mut(|data| data.insert_temp(block_id, true));
         egui::Popup::close_id(ui.ctx(), id);
         return Some(recent_menu::Action::Command("open"));
@@ -2959,19 +2971,11 @@ fn toolbar_file_button(
     let recent_rect = ui
         .ctx()
         .data(|data| data.get_temp::<Rect>(id.with("recent_bounds")));
-    if egui::Popup::is_id_open(ui.ctx(), id)
-        && ui
-            .ctx()
-            .input(|input| input.pointer.latest_pos())
-            .is_none_or(|point| {
-                !response.rect.expand(5.).contains(point)
-                    && popup_rect.is_none_or(|rect| !rect.expand(5.).contains(point))
-                    && recent_rect.is_none_or(|rect| !rect.expand(5.).contains(point))
-            })
-    {
-        egui::Popup::close_id(ui.ctx(), id);
-    }
-    let open = (response.hovered() && !blocked).then_some(egui::SetOpenCommand::Bool(true));
+    let open = ui::hover_or_tap_menu(&response, id, blocked, tapped, |point| {
+        response.rect.expand(5.).contains(point)
+            || popup_rect.is_some_and(|rect| rect.expand(5.).contains(point))
+            || recent_rect.is_some_and(|rect| rect.expand(5.).contains(point))
+    });
     let mut chosen = None;
     let popup = egui::Popup::new(id, ui.ctx().clone(), &response, ui.layer_id())
         .kind(egui::PopupKind::Menu)
@@ -4086,6 +4090,91 @@ mod tests {
             },
         ]
     }
+
+    fn tap(at: egui::Pos2, mut frame: impl FnMut(Vec<egui::Event>)) {
+        // A winit touchscreen delivers contact start and end in separate frames.
+        for (phase, pressed) in [(egui::TouchPhase::Start, true), (egui::TouchPhase::End, false)] {
+            let touch = egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase,
+                pos: at,
+                force: None,
+            };
+            let mut events = vec![touch];
+            events.extend(click_event(at, pressed));
+            if !pressed {
+                events.push(egui::Event::PointerGone);
+            }
+            frame(events);
+        }
+    }
+
+    #[test]
+    fn touchscreen_opens_main_ribbon_and_picks_a_drawing_submenu_tool() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+        let draw_frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            )
+        };
+        let draw = test_button_center(&draw_frame(&mut app, vec![]), "Draw");
+        #[cfg(target_os = "macos")]
+        draw_frame(&mut app, mac_touch::tap_events(draw, egui::Modifiers::NONE).to_vec());
+        #[cfg(not(target_os = "macos"))]
+        tap(draw, |events| {
+            draw_frame(&mut app, events);
+        });
+        assert_eq!(app.editor.mode, editing::Mode::Draw);
+        for _ in 0..3 {
+            draw_frame(&mut app, vec![]);
+        }
+        let select = test_button_center(&draw_frame(&mut app, vec![]), "Select");
+        tap(select, |events| {
+            draw_frame(&mut app, events);
+        });
+        assert!(egui::Popup::is_any_open(&ctx));
+        let lasso = test_button_center(&draw_frame(&mut app, vec![]), "Lasso select");
+        tap(lasso, |events| {
+            draw_frame(&mut app, events);
+        });
+        assert_eq!(app.editor.mode, editing::Mode::Draw);
+        assert!(app.editor.tool == editing::Tool::Lasso);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(app.tabs[0].session.as_ref().unwrap().annotations.is_empty());
+    }
+
+    #[test]
+    fn touchscreen_keeps_file_and_recent_menus_open_between_taps() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let (output, _) = file_menu_frame(&ctx, true, vec![]);
+        let open = test_button_center(&output, "Open…");
+        tap(open, |events| {
+            assert_eq!(file_menu_frame(&ctx, true, events).1, None);
+        });
+        let (output, _) = file_menu_frame(&ctx, true, vec![]);
+        let recent = test_button_center(&output, "Open Recent");
+        tap(recent, |events| {
+            assert_eq!(file_menu_frame(&ctx, true, events).1, None);
+        });
+        let (output, _) = file_menu_frame(&ctx, true, vec![]);
+        test_button_center(&output, "No Recent PDFs");
+        tap(pos2(650., 425.), |events| {
+            assert_eq!(file_menu_frame(&ctx, true, events).1, None);
+        });
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+
     #[test]
     fn open_hover_is_passive_and_file_choices_never_replace_its_primary_action() {
         let ctx = egui::Context::default();
