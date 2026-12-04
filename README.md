@@ -2,9 +2,9 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.2.2**, Mac build **261**, fixes file size reduction for JPEG scans whose image dimensions are stored in separate PDF objects. If in-app update checks fail on Ashina 3.1.5 or earlier, download the current release once from GitHub.
+**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.2.3**, Mac build **263**, improves toolbar taps and reading gestures on touchscreens. If in-app update checks fail on Ashina 3.1.5 or earlier, download the current release once from GitHub.
 
-[Ashina 3.2.2 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.2) · [Feature guide](FEATURES.md)
+[Ashina 3.2.3 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.3) · [Feature guide](FEATURES.md)
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -12,7 +12,7 @@ Version **3.1.1**, Mac build **244**, is [available for macOS and Windows](https
 
 Version **3.1.0**, Mac build **235**, adds reliable annotation manipulation, font controls for annotation text, and a visual stamp designer with border templates, colors and transparency. It includes configurable touch controls, customizable Home, polished Settings and About, A4 page sizing, image fitting, OCR, table editing, metadata and saving improvements. [Downloads and full release notes](https://github.com/gokcol/Ashina/releases/tag/v3.1.0).
 
-The **3.2.1.0 (Windows x64)** update was submitted for Microsoft Store certification on November 30, 2026, as submission 15. It is set to publish automatically after certification. [Ashina on Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT).
+Ashina is available for Windows x64 on the [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT).
 
 Version **2.4.2**, Mac build **212**, fixes Save and autosave rejecting text boxes that look correct on screen. PDF annotation text now uses the editor’s layout engine and preserves visible overflow without shrinking text. Includes the file insertion and image editing improvements from 2.4.1. [Downloads](https://github.com/gokcol/Ashina/releases/tag/v2.4.2).
 
@@ -54,10 +54,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.2.2) includes two Windows architectures:
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.2.3) includes two Windows architectures:
 
-- **ARM64:** `Ashina-3.2.2-Setup-arm64.exe` or `Ashina-3.2.2-windows-arm64.zip`, for Windows on ARM and Parallels on Apple Silicon.
-- **x64:** `Ashina-3.2.2-Setup.exe` or `Ashina-3.2.2-windows-x64.zip`, for Intel/AMD PCs.
+- **ARM64:** `Ashina-3.2.3-Setup-arm64.exe` or `Ashina-3.2.3-windows-arm64.zip`, for Windows on ARM and Parallels on Apple Silicon.
+- **x64:** `Ashina-3.2.3-Setup.exe` or `Ashina-3.2.3-windows-x64.zip`, for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 

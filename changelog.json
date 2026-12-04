@@ -2,6 +2,13 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.2.3",
+      "changes": [
+        "Touchscreen taps activate the main and secondary toolbars, including tool menus.",
+        "On a touchscreen Mac, swipe in Read mode to scroll and hold a word to select it. With Draw with finger enabled, use a drawing tool to draw or Select to move a drawing."
+      ]
+    },
+    {
       "version": "3.2.2",
       "changes": [
         "Reduce File Size now compresses JPEG scans whose image dimensions are stored in separate PDF objects."
