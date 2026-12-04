@@ -4093,7 +4093,10 @@ mod tests {
 
     fn tap(at: egui::Pos2, mut frame: impl FnMut(Vec<egui::Event>)) {
         // A winit touchscreen delivers contact start and end in separate frames.
-        for (phase, pressed) in [(egui::TouchPhase::Start, true), (egui::TouchPhase::End, false)] {
+        for (phase, pressed) in [
+            (egui::TouchPhase::Start, true),
+            (egui::TouchPhase::End, false),
+        ] {
             let touch = egui::Event::Touch {
                 device_id: egui::TouchDeviceId(1),
                 id: egui::TouchId(1),
