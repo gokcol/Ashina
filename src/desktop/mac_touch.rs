@@ -77,6 +77,7 @@ define_class!(
     unsafe impl NSObjectProtocol for DisplayTouchRecognizer {}
 
     unsafe impl NSGestureRecognizerDelegate for DisplayTouchRecognizer {
+        #[allow(non_snake_case)] // The generated AppKit trait uses the selector's spelling.
         #[unsafe(method(gestureRecognizer:shouldAttemptToRecognizeWithEvent:))]
         fn gestureRecognizer_shouldAttemptToRecognizeWithEvent(
             &self, _: &NSGestureRecognizer, _: &NSEvent,
