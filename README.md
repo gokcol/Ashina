@@ -2,9 +2,9 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.2.3**, Mac build **263**, improves toolbar taps and reading gestures on touchscreens. If in-app update checks fail on Ashina 3.1.5 or earlier, download the current release once from GitHub.
+**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.2.4**, Mac build **266**, improves Edit-mode typing and dragging and keeps the page steady when opening editing tools. If in-app update checks fail on Ashina 3.1.5 or earlier, download the current release once from GitHub.
 
-[Ashina 3.2.3 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.3) · [Feature guide](FEATURES.md)
+[Ashina 3.2.4 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.4) · [Feature guide](FEATURES.md)
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -54,10 +54,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.2.3) includes two Windows architectures:
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.2.4) includes two Windows architectures:
 
-- **ARM64:** `Ashina-3.2.3-Setup-arm64.exe` or `Ashina-3.2.3-windows-arm64.zip`, for Windows on ARM and Parallels on Apple Silicon.
-- **x64:** `Ashina-3.2.3-Setup.exe` or `Ashina-3.2.3-windows-x64.zip`, for Intel/AMD PCs.
+- **ARM64:** `Ashina-3.2.4-Setup-arm64.exe` or `Ashina-3.2.4-windows-arm64.zip`, for Windows on ARM and Parallels on Apple Silicon.
+- **x64:** `Ashina-3.2.4-Setup.exe` or `Ashina-3.2.4-windows-x64.zip`, for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
