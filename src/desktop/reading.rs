@@ -91,7 +91,7 @@ impl Tab {
                 let tool_changed = same_mode
                     && matches!(
                         mode,
-                        Mode::Edit | Mode::Annotate | Mode::Draw | Mode::Forms | Mode::Sign
+                        Mode::Edit | Mode::Annotate | Mode::Draw | Mode::Forms
                     )
                     && (old.tool != editor.tool
                         || old.text_editing != text_editing
