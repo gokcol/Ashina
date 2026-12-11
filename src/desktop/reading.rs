@@ -44,6 +44,9 @@ pub(super) struct LayoutKey {
 #[derive(Clone, Copy)]
 pub(super) struct WorkspaceView {
     mode: editing::Mode,
+    tool: editing::Tool,
+    text_editing: bool,
+    library_open: bool,
     window: egui::Vec2,
     panels: (bool, bool),
     kept: Option<KeptView>,
@@ -61,32 +64,52 @@ impl Tab {
         self.workspace_view = None;
     }
 
-    /// Changes in editing chrome retain the scale at which the page was viewed.
-    /// A window resize or an explicit panel toggle resumes normal fitting.
+    /// Editing controls can open a panel or add a toolbar row. Hold the scale
+    /// through those changes, and report any vertical shift within the same mode.
     pub(super) fn keep_workspace_view(
         &mut self,
-        mode: editing::Mode,
+        editor: &editing::EditorState,
+        text_editing: bool,
         window: egui::Vec2,
         panels: (bool, bool),
-    ) -> Option<KeptView> {
+        viewport_top: f32,
+    ) -> (Option<KeptView>, f32) {
+        use editing::Mode;
+        let mode = editor.mode;
         let shares_view = |mode| {
             matches!(
                 mode,
-                editing::Mode::Read | editing::Mode::Forms | editing::Mode::Annotate
+                Mode::Read | Mode::Forms | Mode::Annotate | Mode::Edit | Mode::Draw
             )
         };
+        let mut vertical_shift = 0.;
         let kept = self
             .workspace_view
             .filter(|old| old.window == window)
             .and_then(|old| {
-                if old.mode != mode && shares_view(old.mode) && shares_view(mode) {
-                    self.document_view.map(|(_, offset, _)| KeptView {
-                        scale: self.scale,
-                        top: offset.y,
+                let same_mode = old.mode == mode;
+                let tool_changed = same_mode
+                    && matches!(
+                        mode,
+                        Mode::Edit | Mode::Annotate | Mode::Draw | Mode::Forms | Mode::Sign
+                    )
+                    && (old.tool != editor.tool
+                        || old.text_editing != text_editing
+                        || old.library_open != editor.library_open);
+                if tool_changed || (!same_mode && shares_view(old.mode) && shares_view(mode)) {
+                    self.document_view.map(|(view, offset, _)| {
+                        if tool_changed && self.jump.is_none() {
+                            vertical_shift = viewport_top - view.top();
+                        }
+                        KeptView {
+                            scale: self.scale,
+                            top: (offset.y + vertical_shift).max(0.),
+                        }
                     })
-                } else if old.mode == mode && old.panels == panels {
+                } else if same_mode && old.panels == panels {
                     old.kept
                 } else {
+                    // An explicit panel toggle or window resize can refit.
                     None
                 }
             })
@@ -98,11 +121,14 @@ impl Tab {
             });
         self.workspace_view = Some(WorkspaceView {
             mode,
+            tool: editor.tool,
+            text_editing,
+            library_open: editor.library_open,
             window,
             panels,
             kept,
         });
-        kept
+        (kept, vertical_shift)
     }
 
     pub(super) fn layout_for(&self, viewport: egui::Vec2, zoom: Zoom) -> (LayoutKey, Arc<Layout>) {

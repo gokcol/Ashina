@@ -268,18 +268,26 @@ fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Resul
         for token in text[span.range.clone()].split_inclusive([' ', '\n', '\t']) {
             let available = w - layout.get(logical_line).map_or(0., |line| line.left);
             let newline = token.ends_with('\n');
-            let token = token.trim_end_matches('\n').replace('\t', "    ");
-            let pieces = if writer.measure(&token, span.size)? > available {
+            let token = token.trim_end_matches('\n');
+            let token = if token.contains('\t') {
+                std::borrow::Cow::Owned(token.replace('\t', "    "))
+            } else {
+                std::borrow::Cow::Borrowed(token)
+            };
+            let token_width = writer.measure(&token, span.size)?;
+            let pieces = if token_width > available {
                 writer
                     .wrap(&token, span.size, available)?
                     .into_iter()
-                    .map(|p| p.0)
-                    .collect()
+                    .map(|(piece, _)| {
+                        let width = writer.measure(&piece, span.size)?;
+                        Ok((piece, width))
+                    })
+                    .collect::<Result<Vec<_>>>()?
             } else {
-                vec![token]
+                vec![(token.into_owned(), token_width)]
             };
-            for (n, piece) in pieces.into_iter().enumerate() {
-                let width = writer.measure(&piece, span.size)?;
+            for (n, (piece, width)) in pieces.into_iter().enumerate() {
                 if (used + width > available + 0.01 || n > 0) && !rows.last().unwrap().is_empty() {
                     rows.push(vec![]);
                     row_layout.push(None);
