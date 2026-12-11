@@ -1562,6 +1562,33 @@ fn paint_annotation_impl(
     }
 }
 
+#[derive(Default)]
+pub(super) struct EditTextPaint(Vec<(String, std::ops::Range<usize>)>);
+
+impl EditTextPaint {
+    pub(super) fn hide_original(self, ui: &egui::Ui, active: Option<&str>) {
+        if let Some((_, shapes)) = self
+            .0
+            .into_iter()
+            .find(|(id, _)| Some(id.as_str()) == active)
+        {
+            // The click can open an editor in this same frame. Keep every
+            // other object's existing paint order and remove only its source.
+            ui.ctx().graphics_mut(|graphics| {
+                if let Some(list) = graphics.get_mut(ui.layer_id()) {
+                    for index in shapes {
+                        list.set(
+                            egui::layers::ShapeIdx(index),
+                            ui.clip_rect(),
+                            egui::Shape::Noop,
+                        );
+                    }
+                }
+            });
+        }
+    }
+}
+
 pub(super) fn page_interaction(
     editor: &mut EditorState,
     tab: &mut Tab,
@@ -1570,8 +1597,19 @@ pub(super) fn page_interaction(
     page_rect: Rect,
     scale: f32,
     status: &mut Option<(String, bool)>,
-) {
-    page_object_interaction(editor, tab, ui, page, page_rect, scale, status, false);
+) -> EditTextPaint {
+    let mut text = EditTextPaint::default();
+    page_object_interaction(
+        editor,
+        tab,
+        ui,
+        page,
+        page_rect,
+        scale,
+        status,
+        Some(&mut text),
+    );
+    text
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1583,7 +1621,7 @@ pub(super) fn page_object_interaction(
     page_rect: Rect,
     scale: f32,
     status: &mut Option<(String, bool)>,
-    edit_artwork: bool,
+    mut edit_text: Option<&mut EditTextPaint>,
 ) {
     let ctx = ui.ctx();
     annotation_text::sync(editor, tab);
@@ -1632,7 +1670,7 @@ pub(super) fn page_object_interaction(
     if editor.note_pointer_blocked
         || editor.note_popup.is_some()
         || matches!(editor.mode, Mode::Forms | Mode::Convert)
-        || (editor.mode == Mode::Edit && !edit_artwork)
+        || (editor.mode == Mode::Edit && edit_text.is_some())
     {
         let painter = ui
             .painter()
@@ -1641,7 +1679,20 @@ pub(super) fn page_object_interaction(
             && s.editable
         {
             for a in s.annotations.iter().filter(|a| a.page == page) {
-                paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, a);
+                if editor.mode == Mode::Edit
+                    && let Some(text) = &mut edit_text
+                    && a.object.text.is_some()
+                    && !a.object.hidden
+                    && !a.object.locked
+                {
+                    let next_shape =
+                        || ctx.graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0));
+                    let start = next_shape();
+                    paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, a);
+                    text.0.push((a.id.clone(), start..next_shape()));
+                } else {
+                    paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, a);
+                }
             }
         }
         return;

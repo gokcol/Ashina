@@ -948,9 +948,10 @@ pub(in crate::desktop) fn smart_select(
         }
     }
     if let Some(draft) = &state.existing {
+        let [left, top, right, bottom] = draft.bounds();
         let active = Rect::from_min_max(
-            rect.min + vec2(draft.bounds()[0], draft.bounds()[1]) * scale,
-            rect.min + vec2(draft.bounds()[2], draft.bounds()[3]) * scale,
+            rect.min + vec2(left, top) * scale,
+            rect.min + vec2(right, bottom) * scale,
         );
         // An outside click finishes this editor only. Selecting the next
         // object is a separate click, after the revision has been refreshed.

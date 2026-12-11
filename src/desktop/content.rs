@@ -107,8 +107,16 @@ impl InlineText {
     }
 
     fn transformed_preview(&self) -> Option<mypdf_milestone0::annotations::Annotation> {
-        self.layer_preview()
-            .filter(|a| a.rotation.rem_euclid(360.) != 0. || a.flip_x || a.flip_y)
+        let InlineTarget::Block(block) = &self.target else {
+            return None;
+        };
+        (block.rotation.rem_euclid(360.) != 0.
+            || block
+                .transformed
+                .as_ref()
+                .is_some_and(|a| a.flip_x || a.flip_y))
+        .then(|| self.layer_preview())
+        .flatten()
     }
 
     /// Fit transformed text before painting and before a same-frame commit.
@@ -119,9 +127,11 @@ impl InlineText {
         if block.preserve_layout && block.rotation == 0. {
             return;
         }
-        block.spans =
-            mypdf_milestone0::rich_text::edited(&block.styled_text, &self.text, &block.spans);
-        block.styled_text = self.text.clone();
+        if block.styled_text != self.text {
+            block.spans =
+                mypdf_milestone0::rich_text::edited(&block.styled_text, &self.text, &block.spans);
+            block.styled_text.clone_from(&self.text);
+        }
         let layout_changed = self.text != self.original
             || block.rotation != block.initial_rotation
             || block.spans != block.initial_spans
@@ -400,6 +410,17 @@ struct Erased {
     texture: Option<TextureHandle>,
 }
 impl ContentState {
+    pub(super) fn active_text_layer(&self, tab: &Tab, page: usize) -> Option<&str> {
+        let draft = self.existing.as_ref()?;
+        if self.paused || draft.key != (tab.id, tab.session.as_ref()?.revision(), page) {
+            return None;
+        }
+        let InlineTarget::Block(block) = &draft.target else {
+            return None;
+        };
+        Some(block.transformed.as_ref()?.id.as_str())
+    }
+
     pub(super) fn image_nudge_pending(&self, tab: u64) -> bool {
         self.image_reselect
             .as_ref()
@@ -3288,11 +3309,10 @@ fn selected_block(
                 text.push(' ');
             }
             let start = byte_offset + text.len();
+            let family = pdf_preview_font(&item.font);
             let font = text_style::fonts()
                 .iter()
-                .find(|f| {
-                    pdf_preview_font(&item.font) == egui::FontFamily::Name(f.ui_name().into())
-                })
+                .find(|f| family == egui::FontFamily::Name(f.ui_name().into()))
                 .map(|f| f.path.clone());
             // Spaces between fragments inherit the preceding face.
             if let Some(previous) = spans.last_mut() {
@@ -3327,9 +3347,10 @@ fn selected_block(
         paragraphs.push(text);
     }
     let text = paragraphs.join("\n");
+    let family = pdf_preview_font(&first.font);
     let font = text_style::fonts()
         .iter()
-        .position(|f| pdf_preview_font(&first.font) == egui::FontFamily::Name(f.ui_name().into()))
+        .position(|f| family == egui::FontFamily::Name(f.ui_name().into()))
         .unwrap_or(0);
     let size = first.size.clamp(4., 144.);
     let x = masks
@@ -4056,7 +4077,20 @@ fn existing_overlay(
             page_rect.min + vec2(r[2], r[3]) * scale,
         )
     };
-    let candidates = context::candidates(state, tab, page);
+    let body_move_id = egui::Id::new((tab.id, page, "existing_text_body_move"));
+    let needs_hit_test = state.existing.as_ref().is_none_or(|draft| {
+        draft.key != key
+            || state.area_mode
+            || ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+                && ui.data(|data| data.get_temp::<TextBodyGesture>(body_move_id).is_none())
+    });
+    // Keystrokes and a captured drag only affect the open draft. Building
+    // candidates would clone every text run and its glyph data on the page.
+    let candidates = if needs_hit_test {
+        context::candidates(state, tab, page)
+    } else {
+        Vec::new()
+    };
     if let Some((pending_key, point)) = state.pending_text_hit
         && pending_key == key
         && state
@@ -4185,7 +4219,7 @@ fn existing_overlay(
         );
     }
     let mut clicked = None;
-    for (i, draft) in candidates.iter().cloned().enumerate() {
+    for (i, draft) in candidates.iter().enumerate() {
         if let Some(active) = state.existing.as_ref().filter(|e| e.key == key)
             && let InlineTarget::Block(block) = &active.target
             && (screen(active.bounds()).intersects(screen(draft.bounds()))
@@ -4249,7 +4283,7 @@ fn existing_overlay(
             })
         });
         if (response.clicked() || body_drag) && !state.busy {
-            clicked = Some(line_at(draft, &candidates, tab.pages[page]));
+            clicked = Some(line_at(draft.clone(), &candidates, tab.pages[page]));
         }
     }
     if let Some(draft) = clicked {
@@ -4328,7 +4362,7 @@ fn existing_overlay(
         .then(|| {
             text_body_move(
                 ui,
-                egui::Id::new((tab.id, page, "existing_text_body_move")),
+                body_move_id,
                 screen(draft.bounds()),
                 !resizing
                     && draft
@@ -4444,37 +4478,43 @@ fn existing_overlay(
         vec2(width, original.height().max(draft.size * 1.25 * scale)),
     );
     // Hide only the words being replaced; the page around them stays visible.
-    if let InlineTarget::Block(block) = &draft.target {
-        let erased = erased_page(
+    if let InlineTarget::Block(block) = &draft.target
+        && block.transformed.is_none()
+        && let Some(texture) = erased_page(
             &mut state.erased,
             draft.key,
             block,
             session,
             ui,
             page_rect.width() / tab.pages[page].width,
-        );
+        )
+    {
         for mask in &block.masks {
             let r = screen(*mask).expand(2.);
-            match erased {
-                Some(texture) => {
-                    let uv = Rect::from_min_max(
-                        pos2(
-                            (r.min.x - page_rect.min.x) / page_rect.width(),
-                            (r.min.y - page_rect.min.y) / page_rect.height(),
-                        ),
-                        pos2(
-                            (r.max.x - page_rect.min.x) / page_rect.width(),
-                            (r.max.y - page_rect.min.y) / page_rect.height(),
-                        ),
-                    );
-                    painter.image(texture, r, uv, Color32::WHITE);
-                }
-                // Until the clean page is ready, and if it cannot be made.
-                None => {
-                    painter.rect_filled(r, 0., Color32::WHITE);
-                }
-            }
+            let uv = Rect::from_min_max(
+                pos2(
+                    (r.min.x - page_rect.min.x) / page_rect.width(),
+                    (r.min.y - page_rect.min.y) / page_rect.height(),
+                ),
+                pos2(
+                    (r.max.x - page_rect.min.x) / page_rect.width(),
+                    (r.max.y - page_rect.min.y) / page_rect.height(),
+                ),
+            );
+            painter.image(texture, r, uv, Color32::WHITE);
         }
+    }
+    if let InlineTarget::Block(block) = &draft.target
+        && let Some(original) = &block.transformed
+        && let Some(fill) = original.style.fill
+        && let Some(a) = draft.layer_preview()
+    {
+        let [left, top, right, bottom] = a.rect;
+        let points = [[left, top], [right, top], [right, bottom], [left, bottom]].map(|point| {
+            let p = a.rotated(point);
+            page_rect.min + vec2(p[0], p[1]) * scale
+        });
+        annotation_geometry::paint_fill(&painter, &points, editing::color(fill, a.style.opacity));
     }
     if let Some(a) = draft.transformed_preview() {
         let text_id = egui::Id::new((tab.id, page, "inline_existing_text"));
@@ -4729,7 +4769,7 @@ pub(super) fn artwork_overlay(
     let previous = (editor.mode, editor.tool, editor.hide_guides);
     editor.tool = editing::Tool::Select;
     editor.hide_guides = false;
-    editing::page_object_interaction(editor, tab, ui, page, page_rect, scale, status, true);
+    editing::page_object_interaction(editor, tab, ui, page, page_rect, scale, status, None);
     (editor.mode, editor.tool, editor.hide_guides) = previous;
     true
 }
@@ -6332,6 +6372,13 @@ mod tests {
                 &mut app,
                 vec![egui::Event::PointerMoved(start), pointer(start, true)],
             );
+            // Keep the clean page pending through this drag frame, regardless
+            // of how fast the render worker finishes on the test machine.
+            let (_send, receive) = mpsc::channel();
+            if let Some(erased) = &mut app.content.erased {
+                erased.texture = None;
+                erased.rx = Some(receive);
+            }
             let end = start + vec2(65., 110.) * 1.25;
             let output = frame(&mut app, vec![egui::Event::PointerMoved(end)]);
             assert_eq!(
@@ -6359,6 +6406,18 @@ mod tests {
                 block.masks.iter().all(|r| r[1] < moved[1]),
                 "original masks do not travel with the editor"
             );
+            for mask in &block.masks {
+                let target = Rect::from_min_max(
+                    page_rect.min + vec2(mask[0], mask[1]) * 1.25,
+                    page_rect.min + vec2(mask[2], mask[3]) * 1.25,
+                )
+                .expand(2.);
+                assert!(
+                    !output.shapes.iter().any(|shape| matches!(&shape.shape,
+                        egui::Shape::Rect(rect) if rect.fill == Color32::WHITE && rect.rect == target)),
+                    "a pending preview must leave the original page background visible"
+                );
+            }
             let expected = page_rect.min + vec2(moved[0], moved[1]) * 1.25;
             let text_position = output
                 .shapes
@@ -8605,6 +8664,120 @@ mod tests {
             font: run.base_font,
             focus: false,
         }
+    }
+
+    #[test]
+    fn added_text_types_and_drags_over_a_colored_page_without_a_cover() {
+        use mypdf_milestone0::{annotations, text_layer};
+        let (mut app, ctx, source) = keyboard_fixture();
+        let source = text_layer::add(
+            &source,
+            1,
+            "Added text",
+            [50., 120., 180., 30.],
+            16.,
+            [0.; 3],
+            &TextFormat::default(),
+            &[],
+        )
+        .unwrap();
+        let objects = annotations::load(&lopdf::Document::load_mem(&source).unwrap());
+        app.tabs[0].session = Some(annotations::Session::new(source.into(), objects, true));
+        let page = Rect::from_min_size(pos2(20., 20.), vec2(400., 500.));
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.painter().rect_filled(page, 0., Color32::LIGHT_BLUE);
+                        let tab = &mut app.tabs[0];
+                        let painted = editing::page_interaction(
+                            &mut app.editor,
+                            tab,
+                            ui,
+                            0,
+                            page,
+                            1.,
+                            &mut app.status,
+                        );
+                        overlay(&mut app.content, app.editor.mode, tab, ui, 0, page, 1.);
+                        painted.hide_original(ui, app.content.active_text_layer(tab, 0));
+                    });
+                },
+            )
+        };
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        let check = |output: egui::FullOutput, expected: &str, at: egui::Pos2| {
+            let mut positions = vec![];
+            for shape in output.shapes {
+                match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.fill == Color32::WHITE && rect.rect.width() < page.width() =>
+                    {
+                        assert!(!rect.rect.contains(at));
+                    }
+                    egui::Shape::Text(text)
+                        if text.galley.job.text == expected
+                            || text.galley.job.text == "Added text" =>
+                    {
+                        assert_eq!(text.galley.job.text, expected);
+                        positions.push(text.pos);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(positions.len(), 1, "only the live text is painted");
+            assert!(positions[0].distance(at) < 0.1, "{positions:?} vs {at:?}");
+        };
+        let origin = page.min + vec2(50., 120.);
+        let inside = origin + vec2(55., 12.);
+        let _ = frame(&mut app, vec![]);
+        let _ = frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(inside), click(inside, true)],
+        );
+        check(
+            frame(&mut app, vec![click(inside, false)]),
+            "Added text",
+            origin,
+        );
+        let typed = frame(&mut app, vec![egui::Event::Text("typed ".into())]);
+        let text = app.content.existing.as_ref().unwrap().text.clone();
+        assert!(
+            text.contains("typed "),
+            "the keystroke updates this frame: {text}"
+        );
+        assert!(typed.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.job.text == text)));
+        let _ = frame(&mut app, vec![click(inside, true)]);
+        for offset in [vec2(21., 35.), vec2(45., 84.), vec2(86., 95.)] {
+            let output = frame(&mut app, vec![egui::Event::PointerMoved(inside + offset)]);
+            check(output, &text, origin + offset);
+            assert!(
+                app.content.erased.is_none(),
+                "a live text layer needs no page raster"
+            );
+        }
+        let end = inside + vec2(86., 95.);
+        check(
+            frame(&mut app, vec![click(end, false)]),
+            &text,
+            origin + vec2(86., 95.),
+        );
+        app.finish_existing_text(&ctx);
+        keyboard_wait(&mut app, &ctx);
+        assert!(app.content.existing.is_none(), "{:?}", app.status);
+        let session = app.tabs[0].session.as_ref().unwrap();
+        assert_eq!(session.annotations[0].kind.text(), Some(text.as_str()));
+        assert_eq!(&session.annotations[0].rect[..2], &[136., 215.]);
     }
 
     #[test]

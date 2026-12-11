@@ -2260,8 +2260,12 @@ impl Viewer {
                 // Reserve only the scrollbar's actual layout width. The old
                 // canvas was wider than the viewport even in Fit Width.
                 let available = ui.available_size() - vec2(ui.spacing().scroll.allocated_width(), 0.);
-                let mut kept_view = tab.keep_workspace_view(
-                    self.editor.mode, ctx.content_rect().size(), (self.sidebar, self.inspector),
+                let text_editing = self.editor.mode == editing::Mode::Edit
+                    && (self.content.pending_text() == Some(tab.id)
+                        || self.content.add_target.is_some_and(|target| target.0 == tab.id));
+                let (mut kept_view, vertical_shift) = tab.keep_workspace_view(
+                    &self.editor, text_editing, ctx.content_rect().size(),
+                    (self.sidebar, self.inspector), ui.available_rect_before_wrap().top(),
                 );
                 let zoom = kept_view.map_or(tab.zoom, |kept| Zoom::Scale(kept.scale));
                 let (mut layout_key, mut layout) = tab.layout_for(available, zoom);
@@ -2305,6 +2309,11 @@ impl Viewer {
                     anchor_offset = Some(next);
                 }
                 tab.restore_scroll = false;
+                if vertical_shift != 0. && let Some((_, offset, _)) = tab.document_view {
+                    let mut next = anchor_offset.unwrap_or(offset);
+                    next.y = (next.y + vertical_shift).max(0.);
+                    anchor_offset = Some(next);
+                }
                 if touch.delta != egui::Vec2::ZERO && let Some((_, offset, _)) = tab.document_view {
                     anchor_offset = Some((anchor_offset.unwrap_or(offset) - touch.delta).max(egui::Vec2::ZERO));
                     tab.jump = None;
@@ -2464,18 +2473,13 @@ impl Viewer {
                         }
                         let placing = !self.table.deferring_input() && (workbench::crop_overlay(&mut self.workbench, &mut self.editor, tab, ui, page, page_rect, scale) || workbench::paste_overlay(&mut self.workbench, &mut self.editor, tab, ui, page, page_rect, scale, &mut self.status));
                         let artwork_owns = !placing && !table_owns && !self.table.deferring_input() && !self.organizer.busy && !self.redaction.active && content::artwork_overlay(&self.content, &mut self.editor, tab, ui, page, page_rect, scale, &mut self.status);
-                        if !placing && !table_owns && !self.table.deferring_input() && !artwork_owns {
-                        editing::page_interaction(
-                            &mut self.editor,
-                            tab,
-                            ui,
-                            page,
-                            page_rect,
-                            scale,
-                            &mut self.status,
-                        );
-                        annotation_text::overlay(&mut self.editor, tab, ui, page, page_rect, scale, &mut self.status);
-                        }
+                        let text_paint = if !placing && !table_owns && !self.table.deferring_input() && !artwork_owns {
+                            let text_paint = editing::page_interaction(&mut self.editor, tab, ui, page, page_rect, scale, &mut self.status);
+                            annotation_text::overlay(&mut self.editor, tab, ui, page, page_rect, scale, &mut self.status);
+                            text_paint
+                        } else {
+                            editing::EditTextPaint::default()
+                        };
                         self.content.hide_guides = self.editor.hide_guides;
                         self.content.paused = artwork_owns || table_owns || self.table.deferring_input() || self.productivity.owns_input() || self.sharing.is_open() || self.review.owns_input() || self.editor.collections.is_open() || placing || self.redaction.active && self.editor.mode == editing::Mode::Edit;
                         if self.editor.mode == editing::Mode::Forms {
@@ -2485,6 +2489,7 @@ impl Viewer {
                             form_tools::overlay(&mut self.forms, self.content.inspection.as_ref(), tab, editable, ui, page, page_rect, scale);
                         } else {
                             content::overlay(&mut self.content,self.editor.mode,tab,ui,page,page_rect,scale);
+                            text_paint.hide_original(ui, self.content.active_text_layer(tab, page));
                         }
                         if !placing && (!self.content.paused || artwork_owns) && !self.organizer.busy {
                             content::page_menu(&mut self.content, &mut self.editor, tab, ui, page, page_rect, scale);
@@ -3586,6 +3591,113 @@ mod tests {
                 .contains("Typed in place on this page")
         );
         assert!(!app.tabs[1].session.as_ref().unwrap().dirty());
+    }
+
+    #[test]
+    fn text_and_secondary_toolbar_clicks_keep_the_page_still() {
+        for (mode, button) in [
+            (editing::Mode::Edit, None),
+            (editing::Mode::Edit, Some("Text")),
+            (editing::Mode::Draw, Some("Polyline")),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+            let source = mypdf_milestone0::content::add_text(
+                &mypdf_milestone0::convert::blank(595., 1000.).unwrap(),
+                1,
+                "Edit here",
+                [75., 490., 180., 40.],
+                16.,
+                [0.; 3],
+            )
+            .unwrap();
+            app.open_memory(PathBuf::from("Text editing viewport.pdf"), source, &ctx);
+            until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+            app.editor.mode = mode;
+            app.inspector = false;
+            app.sidebar = false;
+            app.action("fit_width", &ctx);
+            app.tabs[0].jump = Some((0, Some(370.)));
+            until(&mut app, &ctx, |a| a.content.inspection.is_some());
+            for _ in 0..3 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            let point = if let Some(label) = button {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    app.update(ctx, &mut eframe::Frame::_new_kittest())
+                });
+                let bounds = output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.label() == Some(label))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
+                pos2(
+                    ((bounds.x0 + bounds.x1) / 2.) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.) as f32,
+                )
+            } else {
+                ctx.read_response(egui::Id::new((
+                    app.tabs[0].id,
+                    0_usize,
+                    "existing_text",
+                    0_usize,
+                )))
+                .unwrap()
+                .rect
+                .center()
+            };
+            let page_y = |app: &Viewer| {
+                let tab = &app.tabs[0];
+                let (view, offset, _) = tab.document_view.unwrap();
+                view.top() + tab.document_layout.as_ref().unwrap().rects[0].top() - offset.y
+            };
+            let start = page_y(&app);
+            let scale = app.tabs[0].scale;
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            for _ in 0..4 {
+                frame(&mut app, &ctx, vec![]);
+            }
+            assert!(
+                app.inspector,
+                "the click should open its inspector: {mode:?} {button:?}"
+            );
+            match button {
+                None => assert_eq!(app.content.existing_text(), Some("Edit here")),
+                Some("Text") => assert!(app.content.add_target.is_some()),
+                _ => assert!(app.editor.tool == editing::Tool::Polyline),
+            }
+            assert_eq!(app.tabs[0].scale, scale, "{mode:?} {button:?}");
+            assert!(
+                (page_y(&app) - start).abs() < 1.,
+                "{mode:?} {button:?}: page moved from {start} to {}",
+                page_y(&app)
+            );
+        }
     }
 
     #[test]

@@ -13,6 +13,9 @@ pub(super) fn span(font: usize, size: f32, color: [f32; 3], len: usize) -> Span 
 }
 
 pub(super) fn sync(text: &str, styled: &mut String, spans: &mut Vec<Span>, fallback: Span) {
+    if text == styled && (!spans.is_empty() || text.is_empty()) {
+        return;
+    }
     *spans = if spans.is_empty() && !text.is_empty() {
         vec![fallback]
     } else {
@@ -346,12 +349,16 @@ pub(super) fn layout(
     };
     job.justify = alignment == Alignment::Justified;
     job.sections[0].format.line_height = Some(font.size * 1.3);
-    let spans = rich_text::edited(source, text, spans);
+    let spans = if source == text {
+        std::borrow::Cow::Borrowed(spans)
+    } else {
+        std::borrow::Cow::Owned(rich_text::edited(source, text, spans))
+    };
     // Deleting the last character must retain the empty row's chosen font and
     // line height instead of leaving a sectionless, default-sized layout.
     if !spans.is_empty() {
         job.sections.clear();
-        for s in spans {
+        for s in spans.iter() {
             let family = text_style::fonts()
                 .iter()
                 .find(|f| Some(&f.path) == s.font.as_ref())
@@ -359,7 +366,7 @@ pub(super) fn layout(
                 .unwrap_or(font.family.clone());
             job.sections.push(egui::text::LayoutSection {
                 leading_space: 0.,
-                byte_range: s.range,
+                byte_range: s.range.clone(),
                 format: egui::TextFormat {
                     font_id: FontId::new(s.size * scale, family),
                     color: Color32::from_rgb(
