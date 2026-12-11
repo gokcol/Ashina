@@ -89,10 +89,7 @@ impl Tab {
             .and_then(|old| {
                 let same_mode = old.mode == mode;
                 let tool_changed = same_mode
-                    && matches!(
-                        mode,
-                        Mode::Edit | Mode::Annotate | Mode::Draw | Mode::Forms
-                    )
+                    && matches!(mode, Mode::Edit | Mode::Annotate | Mode::Draw | Mode::Forms)
                     && (old.tool != editor.tool
                         || old.text_editing != text_editing
                         || old.library_open != editor.library_open);
