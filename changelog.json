@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.2.4",
+      "changes": [
+        "Typing in new and existing text boxes is more responsive in Edit mode.",
+        "Dragging text keeps the page background visible without a white flash.",
+        "Opening text properties and choosing drawing tools preserve zoom and prevent vertical page jumps."
+      ]
+    },
+    {
       "version": "3.2.3",
       "changes": [
         "Touchscreen taps activate the main and secondary toolbars, including tool menus.",
