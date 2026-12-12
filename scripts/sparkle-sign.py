@@ -27,12 +27,14 @@ def read_signing_key(sparkle, account, expected_public):
     result = subprocess.run(
         [reader, "--account", account, "-p"], capture_output=True, timeout=60
     )
-    if result.returncode or result.stdout.strip() != expected_public.encode("ascii"):
+    if result.returncode or not result.stdout.strip():
+        raise SigningError("Sparkle could not read the public key from Keychain.")
+    if result.stdout.strip() != expected_public.encode("ascii"):
         raise SigningError("The Keychain signing key does not match SUPublicEDKey.")
 
     # generate_keys writes atomically and cannot export straight to a pipe.
     # TemporaryDirectory is mode 0700; the child also uses a restrictive umask.
-    with tempfile.TemporaryDirectory(prefix="skypdf-sparkle-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ashina-sparkle-") as directory:
         key_file = Path(directory) / "key"
         result = subprocess.run(
             [reader, "--account", account, "-x", str(key_file)],
@@ -79,11 +81,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sparkle-root", required=True)
     parser.add_argument("--public-key", required=True)
-    parser.add_argument("--account", default="MyPDF")
-    parser.add_argument("tool", choices=("generate_appcast", "sign_update"))
+    parser.add_argument("--account", default="Ashina")
+    parser.add_argument("tool", choices=("preflight", "generate_appcast", "sign_update"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
+        if args.tool == "preflight":
+            if args.arguments:
+                parser.error("preflight accepts no additional arguments")
+            # Exercise the same private export as signing. A readable public
+            # key alone does not guarantee access to the private key.
+            read_signing_key(args.sparkle_root, args.account, args.public_key)
+            print("Sparkle signing key is accessible and matches SUPublicEDKey.")
+            return 0
         return run_signer(args.sparkle_root, args.account, args.public_key,
                           args.tool, args.arguments)
     except (SigningError, OSError, subprocess.TimeoutExpired) as error:

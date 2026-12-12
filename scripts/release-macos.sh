@@ -173,6 +173,9 @@ print(f"Preserved rollback user data: {archive}")
 PY
 }
 
+# Fail before compilation and both notarizations if the update key is unavailable.
+sh scripts/macos-update-feed.sh --preflight
+
 # Compile Apple Silicon once and package directly into the unpublished release.
 sh scripts/bundle-macos.sh --target aarch64-apple-darwin --output "$app"
 sh scripts/sign-macos-frameworks.sh "$app" "$identity"

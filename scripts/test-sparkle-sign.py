@@ -18,7 +18,11 @@ root = pathlib.Path(os.environ['FIXTURE_ROOT'])
 mode = os.environ['TEST_MODE']
 secret = os.environ['TEST_SECRET']
 if pathlib.Path(sys.argv[0]).name == 'generate_keys':
+    assert args[:2] == ['--account', 'Ashina']
     if '-p' in args:
+        if mode == 'unavailable':
+            print(secret, file=sys.stderr)
+            sys.exit(7)
         print('wrong-key' if mode == 'mismatch' else os.environ['TEST_PUBLIC'])
     else:
         (root/'export-called').touch()
@@ -44,13 +48,13 @@ else:
 
 
 class SigningTests(unittest.TestCase):
-    def run_case(self, mode, arguments=()):
+    def run_case(self, mode, arguments=(), tool='generate_appcast'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'bin').mkdir()
             (root / 'tmp').mkdir()
-            for tool in ('generate_keys', 'generate_appcast', 'sign_update'):
-                path = root / 'bin' / tool
+            for name in ('generate_keys', 'generate_appcast', 'sign_update'):
+                path = root / 'bin' / name
                 path.write_text(STUB)
                 path.chmod(0o700)
             env = dict(os.environ, FIXTURE_ROOT=str(root), TMPDIR=str(root / 'tmp'),
@@ -58,11 +62,32 @@ class SigningTests(unittest.TestCase):
             result = subprocess.run([
                 sys.executable, '-B', str(ROOT / 'scripts/sparkle-sign.py'),
                 '--sparkle-root', str(root), '--public-key', PUBLIC,
-                'generate_appcast', *arguments,
+                tool, *arguments,
             ], env=env, capture_output=True, text=True)
             self.assertNotIn(SECRET, result.stdout + result.stderr)
             self.assertEqual(list((root / 'tmp').iterdir()), [])
             return result, (root / 'export-called').exists(), (root / 'signer-called').exists()
+
+    def test_preflight_checks_export_without_signing(self):
+        result, exported, signed = self.run_case('ok', tool='preflight')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(exported)
+        self.assertFalse(signed)
+
+    def test_preflight_reports_key_failure_without_signing(self):
+        for mode, should_export, message in (
+            ('unavailable', False, 'could not read the public key'),
+            ('mismatch', False, 'does not match SUPublicEDKey'),
+            ('export-failed', True, 'could not read the signing key'),
+            ('invalid', True, 'invalid signing key'),
+            ('unsafe', True, 'private key export safely'),
+        ):
+            with self.subTest(mode=mode):
+                result, exported, signed = self.run_case(mode, tool='preflight')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(exported, should_export)
+                self.assertFalse(signed)
 
     def test_key_is_private_and_removed_before_signing(self):
         result, exported, signed = self.run_case('ok', ['--embed-release-notes', 'archives'])

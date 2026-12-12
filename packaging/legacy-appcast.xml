@@ -1,0 +1,24 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Ashina</title>
+        <item>
+            <title>3.2.2</title>
+            <pubDate>Wed, 02 Dec 2026 06:37:37 +0100</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/gokcol/Ashina/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:version>261</sparkle:version>
+            <sparkle:shortVersionString>3.2.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Version 3.2.2
+
+- Reduce File Size now compresses JPEG scans whose image dimensions are stored in separate PDF objects.
+]]></description>
+            <enclosure url="https://github.com/gokcol/Ashina/releases/download/v3.2.2/Ashina-3.2.2.dmg" length="25629005" type="application/octet-stream" sparkle:edSignature="MTPBgZ7JLHQJnqq1KCTsSYmR3Xc5qbCM1VwRCAvfzsE1JQc8sOGRQKVVjq+ycVAJyfWzGfVmFadqrbiRaMtsAw=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: g/H+ztdgRuB2JwFmYq2qNSwsCHRJMTVAEYcSgsU1Y7jCYgMUvh79rSWTFUFUscd9fGSCllBdDircyhFAtkQKCw==
+length: 1429
+-->

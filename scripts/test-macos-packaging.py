@@ -38,6 +38,25 @@ def arg(k):return args[args.index(k)+1]
 def out(p,data='fixture'):
  p=pathlib.Path(p);p.parent.mkdir(parents=True,exist_ok=True);p.write_text(data)
 if name=='uname': print('Darwin')
+elif name=='sparkle-sign.py':
+ info=plistlib.loads((cwd/'packaging/Info.plist').read_bytes())
+ assert arg('--public-key')==info['SUPublicEDKey']
+ assert arg('--sparkle-root')==str(cwd/'sparkle')
+ if 'preflight' in args:
+  if os.environ.get('FAIL_STAGE')=='preflight':sys.exit(7)
+ elif 'generate_appcast' in args:
+  assert pathlib.Path(arg('-o'))==pathlib.Path(args[-1])/'appcast-v2.xml'
+  out(arg('-o'),'signed-feed')
+ else:
+  assert 'sign_update' in args and '--verify' in args
+  assert pathlib.Path(args[-1]).read_text()=='signed-feed'
+  if os.environ.get('FAIL_STAGE')=='feed':sys.exit(7)
+elif name=='verify-macos-update.py':
+ assert pathlib.Path(args[0]).name=='appcast-v2.xml'
+ assert pathlib.Path(args[0]).read_text()=='signed-feed'
+ assert pathlib.Path(args[1]).read_text()=='new-dmg'
+ assert args[2]=='packaging/Info.plist'
+ if os.environ.get('FAIL_STAGE')=='verify':sys.exit(7)
 elif name=='rustc':print('rustc fixture\nhost: '+os.environ['STUB_HOST'])
 elif name=='cargo':
  target=arg('--target') if '--target' in args else ''
@@ -79,12 +98,15 @@ else:raise AssertionError(name)
 def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=True,bundle=False,debug=False,archive_check=None,review=None,output=None):
  with tempfile.TemporaryDirectory(prefix='mypdf-packaging-test-') as raw:
   d=pathlib.Path(raw).resolve();(d/'scripts').mkdir();(d/'packaging').mkdir();(d/'bin').mkdir()
-  for name in ['bundle-macos.sh','release-macos.sh','sign-macos-frameworks.sh']:shutil.copyfile(ROOT/'scripts'/name,d/'scripts'/name)
+  for name in ['bundle-macos.sh','release-macos.sh','sign-macos-frameworks.sh','macos-update-feed.sh']:shutil.copyfile(ROOT/'scripts'/name,d/'scripts'/name)
   shutil.copyfile(ROOT/'packaging/Info.plist',d/'packaging/Info.plist')
+  shutil.copyfile(ROOT/'packaging/legacy-appcast.xml',d/'packaging/legacy-appcast.xml')
   (d/'sparkle/Sparkle.framework').mkdir(parents=True)
   (d/'sparkle/LICENSE').write_text('Sparkle fixture license')
   (d/'scripts/prepare-sparkle.sh').write_text('printf "%s/sparkle\\n" "$PWD"\n')
-  (d/'scripts/macos-update-feed.sh').write_text('test "$FAIL_STAGE" != feed || exit 7\nprintf signed-feed > "$2/appcast.xml"\n')
+  (d/'changelog.json').write_text(json.dumps({'releases':[{'version':VERSION,'changes':['Fixture notes']}]}))
+  (d/'scripts/sparkle-sign.py').write_text(STUB)
+  (d/'scripts/verify-macos-update.py').write_text(STUB)
   stub=d/'bin/stub';stub.write_text(STUB);stub.chmod(0o755)
   for name in ['uname','rustc','cargo','sips','iconutil','codesign','ditto','xcrun','spctl','hdiutil','mv']:(d/'bin'/name).symlink_to('stub')
   for name,text in [('settings','settings-unchanged'),('stamps','stamps-unchanged'),('recovery','recovery-unchanged')]:
@@ -110,9 +132,13 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
   assert (p.returncode!=0)==bool(failure),(label,p.returncode,p.stdout)
   commands=[json.loads(x) for x in (d/'commands.jsonl').read_text().splitlines()]
   builds=[a for n,a in commands if n=='cargo']
-  expected=2 if host=='x86_64-apple-darwin' and not bundle else 1
-  assert len(builds)==expected,(label,builds)
   if not bundle:
+   assert commands[0][0]=='sparkle-sign.py' and commands[0][1][-1]=='preflight',commands
+  if failure=='preflight':
+   assert len(commands)==1,commands
+  expected=0 if failure=='preflight' else 2 if host=='x86_64-apple-darwin' and not bundle else 1
+  assert len(builds)==expected,(label,builds)
+  if not bundle and builds:
    assert builds[0].count('--bin')==1 and builds[0][builds[0].index('--target')+1]=='aarch64-apple-darwin',builds
    if expected==1:assert '--example' in builds[0]
    else:assert '--bin' not in builds[1] and builds[1][builds[1].index('--target')+1]==host
@@ -149,6 +175,9 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
    assert (d/'packaging/Info.plist').read_bytes()==(ROOT/'packaging/Info.plist').read_bytes()
   else:
    assert (d/'dist/release/Ashina.app/Contents/MacOS/Ashina').read_text()=='new-app-aarch64-apple-darwin',label
+   assert (d/'dist/release/appcast-v2.xml').read_text()=='signed-feed',label
+   assert (d/'dist/release/appcast.xml').read_bytes()==(ROOT/'packaging/legacy-appcast.xml').read_bytes(),label
+   assert any(n=='verify-macos-update.py' for n,_ in commands)
    assert (d/f'dist/release/Ashina-{VERSION}.dmg.sha256').is_file(),label
    if old:assert (d/'dist/rollback/sentinel').read_text()=='current-release',label
    elif rollback:
@@ -177,7 +206,7 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
   print('PASS',label)
 run_case('ARM64 release: one compile and rollback rotation')
 run_case('Intel release: cross app plus host icon helper',host='x86_64-apple-darwin')
-for fail in ['sign-app','sign-dmg','dmg','notary-dmg','staple-dmg','feed','promote']:run_case('preserve current + rollback after '+fail,failure=fail)
+for fail in ['preflight','sign-app','sign-dmg','dmg','notary-dmg','staple-dmg','feed','verify','promote']:run_case('preserve current + rollback after '+fail,failure=fail)
 run_case('first release',old=False,rollback=False)
 run_case('retain existing rollback with no current release',old=False)
 run_case('native bundle',bundle=True)
