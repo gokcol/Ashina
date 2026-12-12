@@ -2692,6 +2692,9 @@ fn floating_panels_move_resize_and_dock_independently() {
     assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
     app.editor.mode = editing::Mode::Edit;
     let before_touch = panels::Layout::capture(&ctx);
+    // Leave room for the full 32-point drag below the taller touch toolbar
+    // and Windows menu. The small-window case above tests edge constraints.
+    preview.size = Some(vec2(1200., 920.));
     touch_tools::preview(&ctx);
     preview.settle(&mut app, &ctx);
     snapshot(&mut preview, &mut app, "touch-edit");

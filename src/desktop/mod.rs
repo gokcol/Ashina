@@ -4179,7 +4179,9 @@ mod tests {
             .unwrap()
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(label))
+            .filter(|(_, node)| node.label() == Some(label))
+            // Prefer the mode toggle over a same-named Windows menu (e.g. Annotate).
+            .min_by_key(|(_, node)| node.toggled().is_none())
             .unwrap_or_else(|| panic!("Missing {label}"))
             .1
             .bounds()
