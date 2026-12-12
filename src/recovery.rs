@@ -231,13 +231,16 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         // Only remove empty owned session directories. Recoverable work survives.
-        for (dir, _) in &self.locks {
+        for (dir, lock) in &self.locks {
             if fs::read_dir(dir)
                 .is_ok_and(|mut items| items.all(|e| e.is_ok_and(|e| e.file_name() == "lock")))
             {
                 let _ = fs::remove_file(dir.join("lock"));
                 let _ = fs::remove_dir(dir);
             }
+            // A concurrently starting child can briefly inherit the open file
+            // on Unix. Release our claim before the next session scans.
+            let _ = lock.unlock();
         }
     }
 }

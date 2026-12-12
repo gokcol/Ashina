@@ -2,6 +2,15 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.2.5",
+      "changes": [
+        "Open Sign → Manage signatures to create and preview ink or digital signatures and choose a default for each.",
+        "Set up a digital ID alongside your signature design. If you mistype a certificate file password, you can retry without leaving setup.",
+        "The save button shows when changes are pending and when a form field needs review. The quit prompt explains when Save updates the current PDF.",
+        "Find a tool now shows icons and keyboard shortcuts. Press Command+K on Mac or Ctrl+K on Windows to search."
+      ]
+    },
+    {
       "version": "3.2.4",
       "changes": [
         "Typing in new and existing text boxes is more responsive in Edit mode.",
