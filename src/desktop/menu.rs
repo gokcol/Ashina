@@ -362,7 +362,7 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
         true,
         &[
             &MenuItem::with_id("quick_sign", "Quick Sign", true, None),
-            &MenuItem::with_id("settings", "Signature Settings…", true, None),
+            &MenuItem::with_id("sign_manage", "Manage signatures…", true, None),
             &MenuItem::with_id("sign", "Sign with Options…", true, None),
             &MenuItem::with_id("validate", "Validate Signatures…", true, None),
         ],
@@ -574,7 +574,7 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "templates" => "doc.text",
         "batch" => "square.stack.3d.up",
         "workflow_settings" | "settings" => "gearshape",
-        "quick_sign" | "sign" | "validate" => "signature",
+        "quick_sign" | "sign" | "sign_manage" | "validate" => "signature",
         _ => match label {
             "Translation" => "character.bubble",
             "Header and Footer" => "text.append",

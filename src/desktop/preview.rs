@@ -541,6 +541,10 @@ const SCENES: &[&str] = &[
     "Group",
     "Lasso",
     "DigitalIds",
+    "ManageEmpty",
+    "ManageInk",
+    "ManageDigital",
+    "ManageSetup",
     "MySignatures",
     "MySignaturesEditor",
     "MySignaturesPlacement",
@@ -1065,7 +1069,16 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
             styles::preview_edit(&ctx, collection == "ReusableTextStyle");
         }
     }
-    if collection.starts_with("MySignatures") {
+    if collection.starts_with("Manage") || collection.starts_with("MySignatures") {
+        app.editor.mode = editing::Mode::Sign;
+        app.sidebar = false;
+        app.inspector = false;
+    }
+    if matches!(collection, "ManageEmpty" | "ManageDigital" | "ManageSetup") {
+        app.digital.preview_manager(collection);
+        preview.settle(&mut app, &ctx);
+    }
+    if collection.starts_with("MySignatures") || collection == "ManageInk" {
         use mypdf_milestone0::annotations::{Kind, Style};
         let strokes = vec![
             (0..=60)
@@ -1131,22 +1144,9 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
-        if collection == "MySignaturesEditor" {
-            // Scroll the window down to the editor.
-            for _ in 0..40 {
-                preview.capture_with(
-                    &mut app,
-                    &ctx,
-                    vec![
-                        egui::Event::PointerMoved(pos2(600., 500.)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: vec2(0., -40.),
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
+        if collection != "MySignaturesPlacement" {
+            app.digital.preview_manager(collection);
+            preview.settle(&mut app, &ctx);
         }
     }
     if collection == "SignDocument" {

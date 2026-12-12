@@ -825,11 +825,69 @@ impl EditorState {
         self.signature_manage_only = false;
         self.signature_picker = false;
         self.signature_open = true;
+        // A new signature should never start with the previous person's artwork.
+        self.signature_input = SignatureInput::Draw;
+        self.signature_strokes.clear();
+        self.signature_pressed = None;
+        self.signature_active = false;
+        self.signature_typed.clear();
+        self.signature_generated = None;
+        self.signature_generated_key.clear();
+        if self.signature_busy {
+            // An import from a cancelled draft may still be running.
+            (self.signature_tx, self.signature_rx) = mpsc::channel();
+            self.signature_busy = false;
+        }
+        self.signature_image = None;
+        self.signature_error = None;
+        self.signature_name = "My signature".into();
+        if let Some(library) = &self.library {
+            let mut number = 1;
+            while library
+                .entries
+                .iter()
+                .any(|asset| asset.name == self.signature_name)
+            {
+                number += 1;
+                self.signature_name = format!("My signature {number}");
+            }
+        }
     }
 
     pub(super) fn choose_signature(&mut self) {
         self.open_signature();
         self.signature_picker = true;
+    }
+
+    fn signature_prompt(&self) -> Option<&'static str> {
+        if self.signature_busy {
+            return Some("Loading image…");
+        }
+        match self.signature_input {
+            SignatureInput::Draw if !self.signature_strokes.iter().any(|s| s.len() > 1) => {
+                return Some("Draw your signature in the box.");
+            }
+            SignatureInput::Name if self.signature_typed.trim().is_empty() => {
+                return Some("Enter your name and choose a handwriting style.");
+            }
+            SignatureInput::Name if !matches!(self.signature_generated, Some(Ok(_))) => {
+                return Some("Choose another name or handwriting style.");
+            }
+            SignatureInput::Type if self.signature_typed.trim().is_empty() => {
+                return Some("Type the text you want on the page.");
+            }
+            SignatureInput::Image if self.signature_image.is_none() => {
+                return Some("Choose or paste an image of your signature.");
+            }
+            _ => {}
+        }
+        if self.signature_name.trim().is_empty() {
+            return Some("Give this signature a library name.");
+        }
+        if self.signature_name.trim().len() > 200 {
+            return Some("Shorten the library name.");
+        }
+        None
     }
 
     pub(super) fn add_asset(&mut self, asset: Asset) -> Result<(), String> {
@@ -2646,6 +2704,15 @@ fn draw_signature_pad(ui: &mut egui::Ui, editor: &mut EditorState) -> Rect {
         Stroke::new(1.0, theme::muted()),
         egui::StrokeKind::Inside,
     );
+    if editor.signature_strokes.is_empty() {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Sign here",
+            FontId::proportional(17.),
+            Color32::from_gray(115),
+        );
+    }
     for stroke in &editor.signature_strokes {
         if stroke.len() > 1 {
             ui.painter().add(egui::Shape::line(
@@ -2660,13 +2727,18 @@ fn draw_signature_pad(ui: &mut egui::Ui, editor: &mut EditorState) -> Rect {
             ));
         }
     }
-    ui.horizontal(|ui| {
-        if ui.button("Undo stroke").clicked() {
-            editor.signature_strokes.pop();
-        }
-        if ui.button("Clear").clicked() {
-            editor.signature_strokes.clear();
-        }
+    ui.add_enabled_ui(!editor.signature_strokes.is_empty(), |ui| {
+        ui.horizontal(|ui| {
+            if ui
+                .add(ActionButton::new(Icon::Undo, "Undo stroke"))
+                .clicked()
+            {
+                editor.signature_strokes.pop();
+            }
+            if ui.add(ActionButton::new(Icon::Eraser, "Clear")).clicked() {
+                editor.signature_strokes.clear();
+            }
+        });
     });
     rect
 }
@@ -4666,6 +4738,7 @@ impl Viewer {
     }
     #[cfg(test)]
     pub(super) fn preview_signature_image(&mut self) {
+        self.editor.open_signature();
         let source = "<svg xmlns='http://www.w3.org/2000/svg' width='320' height='100'><path d='M20 70 Q60 0 50 70 Q90 20 70 70 Q120 35 100 65 Q130 30 120 70 L180 50 Q200 30 195 65 Q230 20 215 60 L280 50 M35 85 L270 78' fill='none' stroke='#20334c' stroke-width='3' stroke-linecap='round'/></svg>";
         let png = mypdf_milestone0::svg::preview(source, None).unwrap();
         self.editor.signature_input = SignatureInput::Image;
@@ -4676,7 +4749,6 @@ impl Viewer {
             3.2,
         ));
         self.editor.signature_name = "My signature".into();
-        self.editor.open_signature();
     }
     pub(super) fn paste_signature_image(&mut self) {
         self.import_signature_clipboard(clipboard::read());
@@ -4763,9 +4835,7 @@ impl Viewer {
         self.digital.open = false;
         self.digital.adopt_asset = false;
         self.editor.library_open = false;
-        self.editor.open_signature();
-        self.editor.signature_error = None;
-        self.editor.signature_picker = true;
+        self.editor.choose_signature();
     }
 
     pub(super) fn place_default_ink_signature(&mut self) {
@@ -4781,8 +4851,7 @@ impl Viewer {
             self.place_saved_signature(asset);
         } else {
             self.editor.signature_error = Some(
-                "Choose a default ink signature in Settings. You can select a signature below for now."
-                    .into(),
+                "No default ink signature is available. Choose one or create a new one.".into(),
             );
         }
     }
@@ -4820,6 +4889,42 @@ impl Viewer {
         }
     }
 
+    fn ink_signature_picker(&mut self, ui: &mut egui::Ui) -> Option<Asset> {
+        let saved = self
+            .editor
+            .library
+            .as_ref()
+            .map(|library| self.digital.ink_assets(&library.entries))
+            .unwrap_or_default();
+        if let Some(error) = &self.editor.signature_error {
+            ui::callout(ui, ui::Tone::Danger, error);
+        }
+        if saved.is_empty() {
+            ui.label("Create your first ink signature");
+            ui.weak("Draw, type or use an image. Your signature stays on this computer for reuse.");
+            return None;
+        }
+        ui.label(if self.editor.signature_placement.is_some() {
+            "Choose a signature to place where you clicked."
+        } else {
+            "Choose a signature, then click on the page to place it."
+        });
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            for asset in &saved {
+                ui.vertical(|ui| {
+                    if digital::artwork_card(ui, &mut self.editor, asset, false) {
+                        picked = Some(asset.clone());
+                    }
+                    if self.digital.ink_is_default(&asset.id) {
+                        ui.weak("★ Default");
+                    }
+                });
+            }
+        });
+        picked
+    }
+
     pub(super) fn editor_windows(&mut self, ctx: &egui::Context) {
         self.asset_details_window(ctx);
         self.svg_window(ctx);
@@ -4829,14 +4934,8 @@ impl Viewer {
             let mut choose = false;
             let mut paste = false;
             let mut cancel = false;
-            let assets = self
-                .editor
-                .library
-                .as_ref()
-                .map(|l| l.entries.clone())
-                .unwrap_or_default();
-            let saved = self.digital.ink_assets(&assets);
             let mut manage = false;
+            let mut create = false;
             let mut picked = None;
             let can_place = !self.digital.adopt_asset
                 && !self.editor.signature_manage_only
@@ -4845,121 +4944,274 @@ impl Viewer {
                     .get(self.active)
                     .is_some_and(|t| t.session.as_ref().is_some_and(|s| s.editable));
             egui::Window::new("Handwritten signature")
-                .collapsible(false).open(&mut open)
+                .collapsible(false)
+                .open(&mut open)
                 .resizable([true, false])
-                .default_width(ui::dialog_width(ctx, 480.))
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .frame(ui::modal_frame().inner_margin(16))
+                .default_width(ui::dialog_width(ctx, 552.))
                 .max_width(ui::dialog_width(ctx, 640.))
                 .show(ctx, |ui| {
-                    ui::dialog_body(ui, "signature_editor_body", 460., |ui| {
-                    if self.editor.signature_picker {
-                        ui.label("Choose a saved signature, then place it on the page.");
-                        if let Some(error) = &self.editor.signature_error { ui.colored_label(theme::danger(), error); }
-                        ui.horizontal_wrapped(|ui| {
-                            for asset in &saved {
-                                ui.vertical(|ui| {
-                                    if digital::artwork_card(ui, &mut self.editor, asset, false) { picked = Some(asset.clone()); }
-                                    if self.digital.ink_is_default(&asset.id) { ui.weak("★ Default"); }
-                                });
-                            }
-                        });
-                        if saved.is_empty() { ui.weak("No ink signatures saved yet. Create one in Settings."); }
-                        manage = ui.add(ActionButton::new(Icon::Settings, "Manage signatures in Settings…")).clicked();
-                        return;
-                    }
-                    ui.label(if self.digital.adopt_asset {
-                        "Draw, type, or import the image for your digital signature."
-                    } else if self.editor.signature_manage_only {
-                        "Save your signature here, then choose it when signing a PDF."
-                    } else if self.editor.signature_placement.is_some() {
-                        "Your signature will be placed where you right-clicked."
+                    let scroll_id = if self.editor.signature_picker {
+                        "signature_picker_body"
                     } else {
-                        "Create your signature, then click on the page to place it."
-                    });
-                    ui.horizontal(|ui| {
-                        for (mode, label) in [(SignatureInput::Draw, "Draw by hand"), (SignatureInput::Name, "From name"), (SignatureInput::Type, "Type"), (SignatureInput::Image, "Image")] {
-                            ui.selectable_value(&mut self.editor.signature_input, mode, label);
+                        "signature_editor_body"
+                    };
+                    ui::dialog_body(ui, scroll_id, 480., |ui| {
+                        if self.editor.signature_picker {
+                            picked = self.ink_signature_picker(ui);
+                            return;
                         }
-                    });
-                    ui.add_space(8.);
-                    if self.editor.signature_input != SignatureInput::Image {
-                        ui::color_swatch(ui, &mut self.editor.signature_ink_color, "Ink color");
-                    }
-                    match self.editor.signature_input {
-                        SignatureInput::Name => {
-                            let r = ui.add(egui::TextEdit::singleline(&mut self.editor.signature_typed).margin(ui::FIELD_MARGIN).hint_text("Your full name").char_limit(200));
-                            self.editor.text_editing |= r.has_focus();
+                        ui.label(if self.digital.adopt_asset {
+                            "Save this artwork to use in your digital signature."
+                        } else if !can_place {
+                            "Save your signature for later use with Sign in ink."
+                        } else if self.editor.signature_placement.is_some() {
+                            "Save & place adds the signature where you clicked."
+                        } else {
+                            "After Save & place, click on the page to position your signature."
+                        });
+                        let modes = [
+                            SignatureInput::Draw,
+                            SignatureInput::Name,
+                            SignatureInput::Type,
+                            SignatureInput::Image,
+                        ];
+                        let tabs = [
+                            (Icon::Pen, "Draw"),
+                            (Icon::Sign, "From name"),
+                            (Icon::Text, "Type"),
+                            (Icon::FieldImage, "Image"),
+                        ];
+                        let current = modes
+                            .iter()
+                            .position(|&input| input == self.editor.signature_input)
+                            .unwrap_or(0);
+                        if let Some(i) = ui::settings_tabs(ui, &tabs, current, true) {
+                            self.editor.signature_input = modes[i];
+                            self.editor.signature_error = None;
+                        }
+                        ui.add_space(4.);
+                        if self.editor.signature_input != SignatureInput::Image {
                             ui.horizontal_wrapped(|ui| {
-                                for (i, label) in mypdf_milestone0::signature_art::NAME_STYLES.iter().enumerate() {
-                                    ui.selectable_value(&mut self.editor.signature_name_style, i, *label);
+                                ui.label("Ink color");
+                                ui::color_swatch(
+                                    ui,
+                                    &mut self.editor.signature_ink_color,
+                                    "Ink color",
+                                );
+                                if self.editor.signature_input == SignatureInput::Draw {
+                                    ui.separator();
+                                    ui::numeric_slider(
+                                        ui,
+                                        egui::Slider::new(
+                                            &mut self.editor.signature_ink_width,
+                                            0.5..=8.,
+                                        )
+                                        .text("Pen width"),
+                                    );
                                 }
                             });
-                            ui.checkbox(&mut self.editor.signature_flourish, "Add a flourish");
-                            let key = format!("{}:{}:{}:{:?}", self.editor.signature_typed, self.editor.signature_name_style, self.editor.signature_flourish, self.editor.signature_ink_color);
-                            if key != self.editor.signature_generated_key {
-                                self.editor.signature_generated_key = key;
-                                self.editor.signature_generated = Some(mypdf_milestone0::signature_art::from_name(&self.editor.signature_typed, self.editor.signature_name_style, self.editor.signature_flourish, self.editor.signature_ink_color).map_err(|e| format!("{e:#}")));
-                            }
-                            if let Some(result) = self.editor.signature_generated.clone() {
-                                match result {
-                                    Ok(asset) => {
-                                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), egui::Sense::hover());
-                                        ui.painter().rect_filled(rect, 10., Color32::WHITE);
-                                        paint_asset(&mut self.editor, ctx, ui.painter(), rect.shrink(16.), &asset);
+                        }
+                        match self.editor.signature_input {
+                            SignatureInput::Name => {
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut self.editor.signature_typed)
+                                        .margin(ui::FIELD_MARGIN)
+                                        .hint_text("Your full name")
+                                        .desired_width(f32::INFINITY)
+                                        .char_limit(200),
+                                );
+                                self.editor.text_editing |= r.has_focus();
+                                ui.horizontal_wrapped(|ui| {
+                                    for (i, label) in mypdf_milestone0::signature_art::NAME_STYLES
+                                        .iter()
+                                        .enumerate()
+                                    {
+                                        ui.selectable_value(
+                                            &mut self.editor.signature_name_style,
+                                            i,
+                                            *label,
+                                        );
                                     }
-                                    Err(error) => { ui.weak(error); }
+                                });
+                                ui.checkbox(&mut self.editor.signature_flourish, "Add a flourish");
+                                let key = format!(
+                                    "{}:{}:{}:{:?}",
+                                    self.editor.signature_typed,
+                                    self.editor.signature_name_style,
+                                    self.editor.signature_flourish,
+                                    self.editor.signature_ink_color
+                                );
+                                if key != self.editor.signature_generated_key {
+                                    self.editor.signature_generated_key = key;
+                                    self.editor.signature_generated = Some(
+                                        mypdf_milestone0::signature_art::from_name(
+                                            &self.editor.signature_typed,
+                                            self.editor.signature_name_style,
+                                            self.editor.signature_flourish,
+                                            self.editor.signature_ink_color,
+                                        )
+                                        .map_err(|e| format!("{e:#}")),
+                                    );
                                 }
-                            }
-                            ui.weak("Choose a style for your name, then save it for reuse. Created locally on this device.");
-                        }
-                        SignatureInput::Type => {
-                            let r = ui.add(egui::TextEdit::singleline(&mut self.editor.signature_typed)
-                                .margin(ui::FIELD_MARGIN).hint_text("Signature text").char_limit(200));
-                            self.editor.text_editing |= r.has_focus();
-                        }
-                        SignatureInput::Draw => {
-                            ui::numeric_slider(ui, egui::Slider::new(&mut self.editor.signature_ink_width, 0.5..=8.).text("Pen width"));
-                            draw_signature_pad(ui, &mut self.editor);
-                        },
-                        SignatureInput::Image => {
-                            if let Some(asset) = self.editor.signature_image.clone() {
-                                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), egui::Sense::hover());
+                                // Reserve the preview before typing so the centered editor stays still.
+                                let (rect, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 128.),
+                                    egui::Sense::hover(),
+                                );
                                 ui.painter().rect_filled(rect, 10., Color32::WHITE);
-                                paint_asset(&mut self.editor, ctx, ui.painter(), rect.shrink(16.), &asset);
-                                if let Kind::Image { png } = &asset.kind
-                                    && ui.add(ActionButton::new(Icon::FieldImage, "Remove background…")).clicked()
-                                {
-                                    self.editor.background = Some(background::Draft::new(background::Target::Signature, png.clone()));
+                                match self.editor.signature_generated.clone() {
+                                    Some(Ok(asset)) => paint_asset(
+                                        &mut self.editor,
+                                        ctx,
+                                        ui.painter(),
+                                        rect.shrink(12.),
+                                        &asset,
+                                    ),
+                                    Some(Err(error))
+                                        if !self.editor.signature_typed.trim().is_empty() =>
+                                    {
+                                        ui.colored_label(theme::danger(), error);
+                                    }
+                                    _ => {
+                                        ui.painter().text(
+                                            rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "Handwriting preview",
+                                            FontId::proportional(15.),
+                                            Color32::from_gray(115),
+                                        );
+                                    }
                                 }
                             }
-                            ui.horizontal(|ui| {
-                                choose = ui.add_enabled(!self.editor.signature_busy, ActionButton::new(Icon::Import, "Choose image…")).clicked();
-                                paste = ui.add_enabled(!self.editor.signature_busy, ActionButton::new(Icon::Paste, "Paste image")).on_hover_text("Copy an image from another app, then paste it here").clicked();
-                            });
-                            ui.weak(if cfg!(target_os = "macos") { "Copy an image, then click Paste image or press ⌘V." } else { "Copy an image, then click Paste image or press Ctrl+V." });
-                            ui.weak("PNG or JPEG · Transparent PNG keeps the page visible behind your signature.");
-                            if self.editor.signature_busy { ui.spinner(); }
-                            if let Some(error) = &self.editor.signature_error { ui.colored_label(theme::danger(), error); }
+                            SignatureInput::Type => {
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut self.editor.signature_typed)
+                                        .margin(ui::FIELD_MARGIN)
+                                        .hint_text("Signature text")
+                                        .desired_width(f32::INFINITY)
+                                        .char_limit(200),
+                                );
+                                self.editor.text_editing |= r.has_focus();
+                            }
+                            SignatureInput::Draw => {
+                                draw_signature_pad(ui, &mut self.editor);
+                            }
+                            SignatureInput::Image => {
+                                if let Some(asset) = self.editor.signature_image.clone() {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 150.),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(rect, 10., Color32::WHITE);
+                                    paint_asset(
+                                        &mut self.editor,
+                                        ctx,
+                                        ui.painter(),
+                                        rect.shrink(16.),
+                                        &asset,
+                                    );
+                                    if let Kind::Image { png } = &asset.kind
+                                        && ui
+                                            .add(ActionButton::new(
+                                                Icon::FieldImage,
+                                                "Remove background…",
+                                            ))
+                                            .clicked()
+                                    {
+                                        self.editor.background = Some(background::Draft::new(
+                                            background::Target::Signature,
+                                            png.clone(),
+                                        ));
+                                    }
+                                }
+                                ui.horizontal(|ui| {
+                                    choose = ui
+                                        .add_enabled(
+                                            !self.editor.signature_busy,
+                                            ActionButton::new(Icon::Import, "Choose image…"),
+                                        )
+                                        .clicked();
+                                    paste = ui
+                                        .add_enabled(
+                                            !self.editor.signature_busy,
+                                            ActionButton::new(Icon::Paste, "Paste image"),
+                                        )
+                                        .on_hover_text(
+                                            "Copy an image from another app, then paste it here",
+                                        )
+                                        .clicked();
+                                });
+                                ui.weak(if cfg!(target_os = "macos") {
+                                    "PNG or JPEG · Paste with ⌘V"
+                                } else {
+                                    "PNG or JPEG · Paste with Ctrl+V"
+                                });
+                                if self.editor.signature_busy {
+                                    ui.spinner();
+                                }
+                            }
                         }
-                    }
-                    ui.add_space(10.);
-                    let r = ui.add(egui::TextEdit::singleline(&mut self.editor.signature_name)
-                        .margin(ui::FIELD_MARGIN).hint_text("Library name").char_limit(200));
-                    self.editor.text_editing |= r.has_focus();
+                        ui.add_space(6.);
+                        let label = ui
+                            .horizontal_wrapped(|ui| {
+                                let label = ui.label("Library name");
+                                ui.weak("Only shown in the library.");
+                                label
+                            })
+                            .inner;
+                        let r = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.editor.signature_name)
+                                    .margin(ui::FIELD_MARGIN)
+                                    .hint_text("e.g. Work or Initials")
+                                    .desired_width(f32::INFINITY)
+                                    .char_limit(200),
+                            )
+                            .labelled_by(label.id);
+                        self.editor.text_editing |= r.has_focus();
+                        if let Some(error) = &self.editor.signature_error {
+                            ui::callout(ui, ui::Tone::Danger, error);
+                        } else if let Some(prompt) = self.editor.signature_prompt() {
+                            ui.label(RichText::new(prompt).color(theme::accent()));
+                        } else {
+                            ui.weak("You can reuse this signature from Sign in ink.");
+                        }
                     });
                     ui::dialog_footer(ui, |ui| {
-                        if !self.editor.signature_picker {
-                        save = ui.add_enabled(!self.editor.signature_busy && (self.editor.signature_input != SignatureInput::Image || self.editor.signature_image.is_some()),
-                            ActionButton::new(Icon::Save, if can_place { "Save & place" } else { "Save signature" }).primary()).clicked();
+                        if self.editor.signature_picker {
+                            create = ui
+                                .add(ActionButton::new(Icon::Plus, "New ink signature…").primary())
+                                .clicked();
+                            manage = ui
+                                .add(ActionButton::new(Icon::Settings, "Manage signatures…"))
+                                .clicked();
+                        } else {
+                            let prompt = self.editor.signature_prompt();
+                            save = ui
+                                .add_enabled(
+                                    prompt.is_none() && self.editor.background.is_none(),
+                                    ActionButton::new(
+                                        Icon::Save,
+                                        if can_place {
+                                            "Save & place"
+                                        } else {
+                                            "Save signature"
+                                        },
+                                    )
+                                    .primary(),
+                                )
+                                .on_disabled_hover_text(
+                                    prompt.unwrap_or("Finish removing the background first."),
+                                )
+                                .clicked();
                         }
-                        if ui.add(ActionButton::new(Icon::Close, "Cancel")).clicked() { cancel = true; }
+                        if ui.add(ActionButton::new(Icon::Close, "Cancel")).clicked() {
+                            cancel = true;
+                        }
                     });
                 });
-            if manage {
-                self.editor.signature_open = false;
-                self.digital.open = true;
-                self.digital.panel = digital::Panel::Ink;
-                return;
-            }
             if self.editor.background.is_none()
                 && !egui::Popup::is_any_open(ctx)
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -4967,11 +5219,29 @@ impl Viewer {
                 cancel = true;
             }
             self.editor.signature_open = open && !cancel;
-            if let Some(asset) = picked.filter(|_| self.editor.signature_open) {
+            if !self.editor.signature_open {
+                self.editor.signature_placement = None;
+                self.digital.adopt_asset = false;
+                return;
+            }
+            if manage {
+                self.editor.signature_open = false;
+                self.editor.signature_placement = None;
+                self.action("sign_manage", ctx);
+                return;
+            }
+            if create {
+                // Keep any explicit placement anchor from the picker.
+                self.editor.signature_picker = false;
+                self.editor.signature_error = None;
+                return;
+            }
+            if let Some(asset) = picked {
                 self.editor.signature_open = false;
                 self.place_saved_signature(asset);
+                return;
             }
-            if paste && self.editor.signature_open {
+            if paste {
                 self.paste_signature_image();
             }
             if choose
@@ -4991,6 +5261,7 @@ impl Viewer {
                 });
             }
             if save {
+                self.editor.signature_name = self.editor.signature_name.trim().to_owned();
                 let asset = match self.editor.signature_input {
                     SignatureInput::Name => self
                         .editor
@@ -5056,13 +5327,17 @@ impl Viewer {
                         Ok(()) => {
                             self.editor.signature_open = false;
                             if self.editor.signature_manage_only {
+                                self.digital.select_saved_ink(&asset);
                                 self.digital.open = true;
                                 self.digital.panel = digital::Panel::Ink;
-                            } else {
+                            } else if can_place {
                                 self.place_saved_signature(asset);
+                            } else {
+                                self.status =
+                                    Some(("Signature saved to your library.".into(), false));
                             }
                         }
-                        Err(e) => self.status = Some((e, true)),
+                        Err(e) => self.editor.signature_error = Some(e),
                     }
                 } else {
                     self.status =
@@ -6240,6 +6515,33 @@ mod tests {
     }
 
     #[test]
+    fn ink_creator_rejects_blank_content_and_stale_imports() {
+        let mut editor = EditorState::new();
+        editor.open_signature();
+        editor.signature_strokes.push(vec![[0.5, 0.5]]);
+        assert!(editor.signature_prompt().is_some());
+        editor.signature_strokes[0].push([0.4, 0.6]);
+        assert!(editor.signature_prompt().is_none());
+        editor.signature_input = SignatureInput::Type;
+        editor.signature_typed = "   ".into();
+        assert!(editor.signature_prompt().is_some());
+        editor.signature_typed = "Initials".into();
+        editor.signature_name = "  ".into();
+        assert!(editor.signature_prompt().is_some());
+        editor.signature_name = "ç".repeat(101);
+        assert!(editor.signature_prompt().is_some());
+        editor.signature_name = "İmza".into();
+        assert!(editor.signature_prompt().is_none());
+        let old_import = editor.signature_tx.clone();
+        editor.signature_busy = true;
+        editor.open_signature();
+        assert!(old_import.send(Err("cancelled".into())).is_err());
+        assert!(!editor.signature_busy);
+        assert!(editor.signature_strokes.is_empty() && editor.signature_typed.is_empty());
+        assert!(editor.signature_prompt().is_some());
+    }
+
+    #[test]
     fn signature_save_and_place_uses_clicked_position_and_supports_undo_save_and_cancel() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -6252,7 +6554,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         app.editor.mode = Mode::Sign;
-        app.editor.signature_open = true;
+        app.start_ink_signature();
+        test_click(&mut app, &ctx, "New ink signature…");
+        assert!(app.editor.signature_open && !app.editor.signature_picker);
+        assert!(!app.digital.open && !app.editor.signature_manage_only);
+        let before = app.editor.library.as_ref().unwrap().entries.len();
+        test_click(&mut app, &ctx, "Save & place");
+        assert!(app.editor.signature_open && app.workbench.paste.is_none());
+        assert_eq!(app.editor.library.as_ref().unwrap().entries.len(), before);
         let bytes = clipboard::png(200, 80, &vec![128; 200 * 80 * 4]).unwrap();
         // Exercise the real Ashina Copy -> clipboard image -> Signature path.
         assert!(
@@ -6361,11 +6670,11 @@ mod tests {
             app.tabs[0].session.as_ref().unwrap().revision(),
             0,
         );
-        // Creation lives in Settings; the completed signature can still use an
-        // explicit right-click placement anchor.
+        // Starting the creator in the picker preserves the explicit anchor.
         app.signature_here(key, [120., 230.]);
-        app.editor.signature_picker = false;
-        app.editor.signature_input = SignatureInput::Type;
+        test_click(&mut app, &ctx, "New ink signature…");
+        test_click(&mut app, &ctx, "Type");
+        assert!(app.editor.signature_input == SignatureInput::Type);
         app.editor.signature_typed = "Test signature".into();
         for _ in 0..3 {
             test_frame(&mut app, &ctx, vec![]);
@@ -6393,6 +6702,13 @@ mod tests {
         test_click(&mut app, &ctx, "Cancel");
         assert!(app.editor.signature_placement.is_none());
         assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations.len(), 1);
+        app.signature_here(key, [320., 330.]);
+        test_click(&mut app, &ctx, "Manage signatures…");
+        assert!(app.digital.open && !app.editor.signature_open);
+        assert!(app.editor.signature_placement.is_none());
+        assert!(app.workbench.paste.is_none());
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations.len(), 1);
+        app.digital.open = false;
         // A changed document must not receive a signature using a stale menu target.
         app.signature_here(key, [320., 330.]);
         app.tabs[0].session.as_mut().unwrap().undo();
