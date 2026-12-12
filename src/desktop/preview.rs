@@ -2555,7 +2555,9 @@ fn floating_panels_move_resize_and_dock_independently() {
     assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), right);
     let view = app.tabs[0].document_view.unwrap();
     let scale = app.tabs[0].scale;
-    let movement = vec2(220., 26.);
+    // The in-window menu on Windows leaves just the 16-point inset below
+    // this panel. Test an unconstrained drag within that shared margin.
+    let movement = vec2(220., 10.);
     drag(&mut preview, &mut app, left.min + vec2(42., 18.), movement);
     let moved = preview.capture(&mut app, &ctx);
     check_outline(

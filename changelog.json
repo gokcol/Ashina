@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.3.0",
+      "changes": [
+        "Float Navigation or Inspector over the PDF using the pin in its header. Both panels start docked. Move and resize each one independently, and Ashina remembers your layout.",
+        "Minimize a floating panel to its toolbar button and click the button to restore it. The icons follow the current tab, tool or selection.",
+        "Choose Soft gray, Sky, Mint, Lilac or Peach in Settings → Appearance → Floating panels. A thin outline shows the active panel, and the shadow deepens as you drag."
+      ]
+    },
+    {
       "version": "3.2.6",
       "changes": [
         "Mac users who installed 3.2.5 or earlier from GitHub need to download the new DMG once. Quit Ashina and replace it in Applications to restore signed in-app updates.",
