@@ -298,7 +298,9 @@ Settings groups **Ink signatures**, **Digital signatures**, **Digital IDs** and 
 
 Show or hide each side panel with its toolbar button, the **View** menu or **⇧⌘L / ⇧⌘R** (Ctrl+Shift+L/R on Windows). Both panels start docked.
 
-Select the pin in either panel to float it over the PDF. Drag its title bar to move it or either bottom corner to resize it. Use **−** to collapse it and **+** to expand it. Select the pin again or drag the panel back to its original edge to dock it. Ashina remembers the position, size and docking choice for each side across restarts. The right panel keeps its place when you switch tools.
+Select the pin in either panel to float it over the PDF. Drag its title bar to move it or either bottom corner to resize it. Select the pin again or drag the panel back to its original edge to dock it. Ashina remembers the position, size and docking choice for each side across restarts.
+
+Select **−** to minimize a floating panel to the top toolbar. The **Navigation** button on the left shows the active tab, such as Pages or Outline. The **Inspector** button on the right follows the current tool or selection. A highlighted button means the panel is visible. Click the button to hide or restore that panel in place.
 
 **View → Accessible Page Text** exposes the current page’s extracted text in a selectable native text control.
 

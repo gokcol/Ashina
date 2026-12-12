@@ -2547,17 +2547,83 @@ fn floating_panels_move_resize_and_dock_independently() {
     let new_right = rect(&mut preview, &mut app, "Dock right panel");
     assert_eq!(new_right.size(), right.size() + vec2(36., -58.));
     assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
-    click(&mut preview, &mut app, "Collapse left panel");
-    assert!(rect(&mut preview, &mut app, "Dock left panel").height() < 65.);
-    click(&mut preview, &mut app, "Expand left panel");
-    assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
-    app.sidebar = false;
-    app.inspector = false;
-    preview.settle(&mut app, &ctx);
+    let check_toggle = |preview: &mut Preview, app: &mut Viewer, label: &str, on: bool| {
+        let output = preview.capture(app, &ctx);
+        let nodes = &output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes;
+        let matches: Vec<_> = nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some(label))
+            .collect();
+        assert_eq!(matches.len(), 1, "{label}");
+        assert_eq!(matches[0].1.toggled(), Some(on.into()), "{label}");
+        for (side, visible, dock, float) in [
+            (
+                panels::Side::Left,
+                app.sidebar,
+                "Dock left panel",
+                "Float left panel",
+            ),
+            (
+                panels::Side::Right,
+                app.inspector,
+                "Dock right panel",
+                "Float right panel",
+            ),
+        ] {
+            let floating = side.floating(&ctx);
+            for (control, expected) in [(dock, visible && floating), (float, visible && !floating)]
+            {
+                assert_eq!(
+                    nodes.iter().any(|(_, n)| n.label() == Some(control)),
+                    expected,
+                    "{label}: {control}"
+                );
+            }
+        }
+    };
+    check_toggle(&mut preview, &mut app, "Hide Navigation · Pages", true);
+    check_toggle(&mut preview, &mut app, "Hide Inspector · Rectangle", true);
+    click(&mut preview, &mut app, "Minimize Navigation to toolbar");
+    assert!(!app.sidebar && app.inspector);
+    check_toggle(&mut preview, &mut app, "Show Navigation · Pages", false);
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
+    click(&mut preview, &mut app, "Minimize Inspector to toolbar");
+    assert!(!app.sidebar && !app.inspector);
+    check_toggle(&mut preview, &mut app, "Show Inspector · Rectangle", false);
+    snapshot(&mut preview, &mut app, "minimized");
     assert_eq!(app.tabs[0].document_view.unwrap(), view);
     assert_eq!(app.tabs[0].scale, scale);
-    app.sidebar = true;
-    app.inspector = true;
+    click(&mut preview, &mut app, "Pen");
+    check_toggle(&mut preview, &mut app, "Show Inspector · Pen", false);
+    click(&mut preview, &mut app, "Edit");
+    check_toggle(&mut preview, &mut app, "Show Inspector · Edit PDF", false);
+    click(&mut preview, &mut app, "Text");
+    check_toggle(&mut preview, &mut app, "Show Inspector · Text", false);
+    click(&mut preview, &mut app, "Text");
+    click(&mut preview, &mut app, "Show Navigation · Pages");
+    assert!(app.sidebar && !app.inspector);
+    assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
+    click(&mut preview, &mut app, "Outline");
+    check_toggle(&mut preview, &mut app, "Hide Navigation · Outline", true);
+    click(&mut preview, &mut app, "Hide Navigation · Outline");
+    check_toggle(&mut preview, &mut app, "Show Navigation · Outline", false);
+    app.action("sidebar", &ctx);
+    click(&mut preview, &mut app, "Forms");
+    check_toggle(&mut preview, &mut app, "Show Inspector · Forms", false);
+    click(&mut preview, &mut app, "Check box");
+    check_toggle(&mut preview, &mut app, "Show Inspector · Check box", false);
+    click(&mut preview, &mut app, "Check box");
+    click(&mut preview, &mut app, "Show Inspector · Forms");
+    check_toggle(&mut preview, &mut app, "Hide Inspector · Forms", true);
+    snapshot(&mut preview, &mut app, "restored");
+    click(&mut preview, &mut app, "Hide Inspector · Forms");
+    assert!(app.sidebar && !app.inspector);
+    app.action("inspector", &ctx);
     preview.settle(&mut app, &ctx);
     assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
     assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
@@ -2570,9 +2636,6 @@ fn floating_panels_move_resize_and_dock_independently() {
     let reopened = egui::Context::default();
     layout.restore(&reopened);
     assert!(panels::Layout::capture(&reopened) == panels::Layout::capture(&ctx));
-    app.editor.mode = editing::Mode::Forms;
-    preview.settle(&mut app, &ctx);
-    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
     click(&mut preview, &mut app, "Dock right panel");
     assert_eq!(visible(), (false, true));
     click(&mut preview, &mut app, "Float right panel");
@@ -2624,4 +2687,45 @@ fn floating_panels_move_resize_and_dock_independently() {
     );
     assert_eq!(app.tabs[0].document_view.unwrap(), before);
     assert!(app.content.pending_text().is_none());
+    let tap = |preview: &mut Preview, app: &mut Viewer, label: &str| {
+        let pos = test_button_center(&preview.capture(app, &ctx), label);
+        for phase in [egui::TouchPhase::Start, egui::TouchPhase::End] {
+            let mut events = vec![egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(2),
+                phase,
+                pos,
+                force: None,
+            }];
+            events.extend(click_event(pos, phase == egui::TouchPhase::Start));
+            preview.capture_with(app, &ctx, events);
+        }
+        preview.settle(app, &ctx);
+    };
+    tap(&mut preview, &mut app, "Minimize Inspector to toolbar");
+    check_toggle(&mut preview, &mut app, "Show Inspector · Edit PDF", false);
+    snapshot(&mut preview, &mut app, "touch-minimized");
+    tap(&mut preview, &mut app, "Show Inspector · Edit PDF");
+    assert_eq!(
+        rect(&mut preview, &mut app, "Dock right panel"),
+        touch.translate(to - from)
+    );
+    tap(&mut preview, &mut app, "Annotate");
+    tap(&mut preview, &mut app, "Touch settings");
+    check_toggle(
+        &mut preview,
+        &mut app,
+        "Hide Inspector · Touch settings",
+        true,
+    );
+    tap(&mut preview, &mut app, "Minimize Inspector to toolbar");
+    check_toggle(
+        &mut preview,
+        &mut app,
+        "Show Inspector · Touch settings",
+        false,
+    );
+    tap(&mut preview, &mut app, "Stamps");
+    check_toggle(&mut preview, &mut app, "Hide Inspector · Stamps", true);
+    assert!(app.tabs[0].session.as_ref().unwrap().annotations.is_empty());
 }

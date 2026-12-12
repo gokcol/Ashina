@@ -474,7 +474,7 @@ impl Viewer {
                         toggle = ui
                             .add(
                                 ActionButton::new(Icon::Shield, "Signature panel")
-                                    .selected(tab.signatures.panel),
+                                    .selected(tab.signatures.panel && self.inspector),
                             )
                             .clicked();
                         if unlocked {
@@ -495,7 +495,8 @@ impl Viewer {
                 });
             });
         if toggle {
-            tab.signatures.show_panel(!tab.signatures.panel);
+            tab.signatures
+                .show_panel(!tab.signatures.panel || !self.inspector);
         }
         if unlock {
             self.signature_prompt = Some(Prompt::Unlock(tab.id));
@@ -510,6 +511,11 @@ impl Viewer {
         if !tab.signatures.panel {
             tab.signatures.panel_context = None;
             return;
+        }
+        // Explicit requests (including a click on the PDF) reopen details.
+        // Keeping the same selection must not override a minimized inspector.
+        if tab.signatures.panel_context.is_none() {
+            self.inspector = true;
         }
         let context = (
             self.editor.mode,

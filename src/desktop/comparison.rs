@@ -570,6 +570,14 @@ impl Viewer {
                         done = ui
                             .add(ActionButton::new(Icon::Check, "Done").primary())
                             .clicked();
+                        // Compare replaces the main toolbar. Keep the floating
+                        // change list reachable here after minimizing it.
+                        if panels::Side::Right.floating(ctx)
+                            && panels::Side::Right
+                                .toggle(ui, self.inspector, || Some((Icon::Compare, "Changes")))
+                        {
+                            self.inspector = !self.inspector;
+                        }
                         swap = ui
                             .add(ActionButton::new(Icon::Swap, "Swap sides"))
                             .on_hover_text("Show the newer version on the left")

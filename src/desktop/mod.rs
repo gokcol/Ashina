@@ -951,11 +951,11 @@ impl Viewer {
             "sign_ink" | "sign_digital" | "sign_quick" => self.signing_ribbon_action(action),
             "quick_sign" => self.quick_sign(),
             "edit_table" => {
-                self.automatic_edit();
+                self.automatic_edit(ctx);
                 self.table.chooser = true;
             }
             "edit_text" | "edit_images" => {
-                self.automatic_edit();
+                self.automatic_edit(ctx);
             }
             "hf_page_numbers" => {
                 self.open_header_footer(mypdf_milestone0::header_footer::Kind::PageNumber)
@@ -1750,7 +1750,7 @@ impl Viewer {
                                 }
                                 viewer.editor.mode = mode;
                                 if mode == editing::Mode::Edit {
-                                    viewer.automatic_edit();
+                                    viewer.automatic_edit(ctx);
                                 }
                                 viewer.editor.library_open = false;
                                 if let Some(tab) = viewer.tabs.get_mut(viewer.active) {
@@ -1793,19 +1793,10 @@ impl Viewer {
                     {
                         action = Some("find");
                     }
-                    if ui
-                        .add(
-                            ActionButton::new(Icon::Sidebar, "Toggle left panel")
-                                .compact()
-                                .selected(self.sidebar),
-                        )
-                        .on_hover_text(if cfg!(target_os = "macos") {
-                            "Toggle left panel · ⇧⌘L"
-                        } else {
-                            "Toggle left panel · Ctrl+Shift+L"
-                        })
-                        .clicked()
-                    {
+                    if panels::Side::Left.toggle(ui, self.sidebar, || {
+                        (self.active_document_ready() && self.editor.mode != editing::Mode::Pages)
+                            .then(|| Self::SIDEBAR_TABS[self.navigation_tab()])
+                    }) {
                         action = Some("sidebar");
                     }
                     if !stacked {
@@ -1816,15 +1807,10 @@ impl Viewer {
                         mode_controls(self, ui, compact);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                ActionButton::new(Icon::Inspector, "Toggle right panel")
-                                    .compact()
-                                    .selected(self.inspector),
-                            )
-                            .clicked()
+                        if panels::Side::Right
+                            .toggle(ui, self.inspector, || self.inspector_content(ctx))
                         {
-                            self.inspector = !self.inspector;
+                            action = Some("inspector");
                         }
                         if ui
                             .add(
@@ -1848,7 +1834,11 @@ impl Viewer {
                             .add(
                                 ActionButton::new(Icon::Translate, "Translate")
                                     .compact()
-                                    .selected(self.translation.open),
+                                    .selected(
+                                        self.translation.open
+                                            && self.inspector
+                                            && !self.digital_docked(),
+                                    ),
                             )
                             .on_hover_text("Translate text or the current page on this device")
                             .clicked()
@@ -2056,41 +2046,50 @@ impl Viewer {
         }
         share
     }
+    const SIDEBAR_TABS: [(Icon, &'static str); 4] = [
+        (Icon::Library, "Pages"),
+        (Icon::Outline, "Outline"),
+        (Icon::Search, "Search"),
+        (Icon::Note, "Marks"),
+    ];
+    fn navigation_tab(&self) -> usize {
+        if self.editor.annotation_sidebar {
+            3
+        } else if self.search {
+            2
+        } else {
+            usize::from(self.outline)
+        }
+    }
     fn sidebar(&mut self, ctx: &egui::Context) {
-        const SIDEBAR_TABS: [(Icon, &str); 4] = [
-            (Icon::Library, "Pages"),
-            (Icon::Outline, "Outline"),
-            (Icon::Search, "Search"),
-            (Icon::Note, "Marks"),
-        ];
         if !self.sidebar || self.tabs.is_empty() {
             return;
         }
+        let current = self.navigation_tab();
         if self.editor.annotation_sidebar {
-            panels::left(240.)
-                .show(ctx, |ui| {
-                    match panels::navigation(ui, &SIDEBAR_TABS, 3) {
-                        Some(0) => {
-                            self.editor.annotation_sidebar = false;
-                            self.search = false;
-                            self.outline = false;
-                        }
-                        Some(1) => {
-                            self.editor.annotation_sidebar = false;
-                            self.search = false;
-                            self.outline = true;
-                        }
-                        Some(2) => {
-                            self.editor.annotation_sidebar = false;
-                            self.search = true;
-                            self.outline = false;
-                            self.focus_search = true;
-                        }
-                        _ => {}
+            panels::left(240.).show(ctx, |ui| {
+                match panels::navigation(ui, &Self::SIDEBAR_TABS, current) {
+                    Some(0) => {
+                        self.editor.annotation_sidebar = false;
+                        self.search = false;
+                        self.outline = false;
                     }
-                    ui.add_space(4.);
-                    self.annotation_list(ui);
-                });
+                    Some(1) => {
+                        self.editor.annotation_sidebar = false;
+                        self.search = false;
+                        self.outline = true;
+                    }
+                    Some(2) => {
+                        self.editor.annotation_sidebar = false;
+                        self.search = true;
+                        self.outline = false;
+                        self.focus_search = true;
+                    }
+                    _ => {}
+                }
+                ui.add_space(4.);
+                self.annotation_list(ui);
+            });
             return;
         }
         let mut thumbnail_action = None;
@@ -2098,8 +2097,7 @@ impl Viewer {
         let tab = &mut self.tabs[self.active];
         let tick = self.tick;
         panels::left(220.).show(ctx, |ui| {
-            let current = if self.search { 2 } else if self.outline { 1 } else { 0 };
-            match panels::navigation(ui, &SIDEBAR_TABS, current) {
+            match panels::navigation(ui, &Self::SIDEBAR_TABS, current) {
                 Some(0) => { self.search = false; self.outline = false; }
                 Some(1) => { self.search = false; self.outline = true; }
                 Some(2) => { self.search = true; self.outline = false; self.focus_search = true; }
@@ -2764,7 +2762,7 @@ impl eframe::App for Viewer {
         }
         self.note_reader_requests(ctx);
         let digital_docked = self.digital_docked();
-        if digital_docked {
+        if digital_docked && self.inspector {
             self.digital_window(ctx);
         }
         let translation_visible = !digital_docked
@@ -2790,40 +2788,19 @@ impl eframe::App for Viewer {
             }
             self.page_overview(ctx);
         } else {
-            if !digital_docked || ctx.available_rect().width() > 650. {
+            if !digital_docked
+                || !self.inspector
+                || ctx.available_rect().width() > 650.
+                || panels::Side::Left.floating(ctx)
+            {
                 self.sidebar(ctx);
             }
-            if self.signature_panel_open() && !translation_visible && !digital_docked {
-                self.signature_panel(ctx);
-            } else if self.inspector
-                && self.workbench.crop.is_none()
-                && !translation_visible
-                && !digital_docked
-            {
-                if self.touch_settings_panel(ctx)
-                    || matches!(
-                        self.editor.mode,
-                        editing::Mode::Edit | editing::Mode::Annotate
-                    ) && self.table_panel(ctx)
-                {
-                } else if self.editor.mode == editing::Mode::Edit && self.redaction.active {
-                    self.redaction_panel(ctx);
-                } else if self.editor.mode == editing::Mode::Forms {
-                    self.form_panel(ctx);
-                } else if matches!(
-                    self.editor.mode,
-                    editing::Mode::Edit | editing::Mode::Forms | editing::Mode::Convert
-                ) {
-                    self.content_panel(ctx);
-                } else {
-                    self.asset_panel(ctx);
-                    if !self.editor.library_open {
-                        self.annotation_inspector(ctx);
-                    }
-                }
+            if self.inspector && !translation_visible && !digital_docked {
+                self.show_inspector(ctx);
             }
             self.document(ctx);
         }
+        panels::apply_minimize(ctx, self);
         self.finish_new_text(ctx);
         if let Some(text) = content::context::take_translation_text(ctx) {
             self.translate_text(ctx, text, "Selected text".into());

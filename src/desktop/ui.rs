@@ -1015,8 +1015,14 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::Pin | Icon::Unpin => {
             line(&[[0.24, 0.12], [0.76, 0.12]]);
-            line(&[[0.68, 0.12], [0.68, 0.44], [0.83, 0.61], [0.17, 0.61],
-                [0.32, 0.44], [0.32, 0.12]]);
+            line(&[
+                [0.68, 0.12],
+                [0.68, 0.44],
+                [0.83, 0.61],
+                [0.17, 0.61],
+                [0.32, 0.44],
+                [0.32, 0.12],
+            ]);
             line(&[[0.5, 0.61], [0.5, 0.92]]);
             if matches!(icon, Icon::Unpin) {
                 line(&[[0.1, 0.1], [0.9, 0.9]]);
@@ -1796,6 +1802,7 @@ impl egui::Widget for MenuItem<'_> {
 
 pub(super) struct ActionButton<'a> {
     icon: Icon,
+    panel: Option<panels::Side>,
     label: &'a str,
     selected: bool,
     selectable: bool,
@@ -1812,6 +1819,7 @@ impl<'a> ActionButton<'a> {
     pub fn new(icon: Icon, label: &'a str) -> Self {
         Self {
             icon,
+            panel: None,
             label,
             selected: false,
             selectable: false,
@@ -1849,6 +1857,10 @@ impl<'a> ActionButton<'a> {
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
+    }
+    pub fn panel_toggle(mut self, side: panels::Side) -> Self {
+        self.panel = Some(side);
+        self.compact()
     }
     pub fn dropdown(mut self) -> Self {
         self.dropdown = true;
@@ -2014,12 +2026,21 @@ impl egui::Widget for ActionButton<'_> {
                 rect.left() + 16.5 - inset
             };
             let lift = if self.tint.is_some() { 2.5 } else { 0. };
-            let icon_rect =
-                Rect::from_center_size(pos2(icon_x, rect.center().y - lift), vec2(18., 18.));
+            let icon_rect = if let Some(side) = self.panel {
+                // Keep a consistent side marker even when the content glyph
+                // matches a nearby command such as Find or Translate.
+                let sign = if side == panels::Side::Left { -1. } else { 1. };
+                let rail =
+                    Rect::from_center_size(rect.center() + vec2(sign * 9., 0.), vec2(2.5, 17.));
+                painter.rect_filled(rail, 1.25, fg);
+                Rect::from_center_size(rect.center() - vec2(sign * 3., 0.), vec2(16., 16.))
+            } else {
+                Rect::from_center_size(pos2(icon_x, rect.center().y - lift), vec2(18., 18.))
+            };
             let (icon_color, duotone) = control_icon_appearance(
                 self.icon,
                 self.tab,
-                enabled && !filled && self.tint.is_none(),
+                enabled && !filled && self.tint.is_none() && self.panel.is_none(),
                 fg,
             );
             let (icon_color, duotone) = if let Some(ink) = self

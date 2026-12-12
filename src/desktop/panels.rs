@@ -11,8 +11,6 @@ struct Placement {
     floating: bool,
     position: Option<[f32; 2]>,
     size: Option<[f32; 2]>,
-    #[serde(skip)]
-    collapsed: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -44,8 +42,17 @@ pub(super) fn docked_visibility(ctx: &egui::Context, left: bool, right: bool) ->
     })
 }
 
+/// Ordinary tool changes update the floating button without bringing a hidden
+/// palette back over the document. Explicit requests such as Find, Stamps,
+/// or reviewing a signature still open their panel.
+pub(super) fn reveal_tool_properties(ctx: &egui::Context, inspector: &mut bool) {
+    if !*inspector && !Side::Right.floating(ctx) {
+        *inspector = true;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Hash)]
-enum Side {
+pub(super) enum Side {
     Left,
     Right,
 }
@@ -69,6 +76,54 @@ impl Side {
         }
     }
 
+    pub(super) fn floating(self, ctx: &egui::Context) -> bool {
+        layout(ctx, |l| self.placement(l).floating)
+    }
+
+    /// Reuse the original toolbar slot. A floating panel keeps its content
+    /// icon even while hidden, with the outside edge marking its home side.
+    pub(super) fn toggle(
+        self,
+        ui: &mut Ui,
+        visible: bool,
+        content: impl FnOnce() -> Option<(Icon, &'static str)>,
+    ) -> bool {
+        let (icon, label, name, command) = match self {
+            Self::Left => (Icon::Sidebar, "Toggle left panel", "Navigation", "sidebar"),
+            Self::Right => (
+                Icon::Inspector,
+                "Toggle right panel",
+                "Inspector",
+                "inspector",
+            ),
+        };
+        let shortcut = ui::shortcut_label(command::shortcut(command).unwrap());
+        if !self.floating(ui.ctx()) {
+            return ui
+                .add(ActionButton::new(icon, label).compact().selected(visible))
+                .on_hover_text(format!("{name} · {shortcut}"))
+                .clicked();
+        }
+        let Some((glyph, title)) = content() else {
+            return ui
+                .add_enabled(
+                    false,
+                    ActionButton::new(icon, name).compact().selected(false),
+                )
+                .on_disabled_hover_text(format!("{name} is unavailable in this view"))
+                .clicked();
+        };
+        let action = if visible { "Hide" } else { "Show" };
+        let label = format!("{action} {name} · {title}");
+        ui.add(
+            ActionButton::new(glyph, &label)
+                .panel_toggle(self)
+                .selected(visible),
+        )
+        .on_hover_text(shortcut)
+        .clicked()
+    }
+
     fn float_button(self, ui: &mut Ui) {
         let label = format!("Float {}", self.label());
         if ui
@@ -79,6 +134,130 @@ impl Side {
             layout(ui.ctx(), |l| self.placement(l).floating = true);
             ui.ctx().request_repaint();
         }
+    }
+}
+
+// Panel bodies borrow the viewer. Defer the request until they have finished
+// so the minus button uses the same per-document state as the View menu.
+pub(super) fn apply_minimize(ctx: &egui::Context, viewer: &mut Viewer) {
+    ctx.data_mut(|data| {
+        for (side, visible) in [
+            (Side::Left, &mut viewer.sidebar),
+            (Side::Right, &mut viewer.inspector),
+        ] {
+            if data.remove_temp::<()>(side.id().with("minimize")).is_some() {
+                *visible = false;
+            }
+        }
+    });
+}
+
+/// Use the same priority for the document's inspector and its toolbar icon.
+/// The target stays current while the panel is hidden.
+enum Inspector {
+    Signatures,
+    Touch,
+    Table,
+    Redaction,
+    Forms,
+    Content,
+    Marks,
+}
+
+impl Viewer {
+    fn document_inspector(&self, ctx: &egui::Context) -> Option<Inspector> {
+        use editing::Mode;
+        if self.signature_panel_open() {
+            return Some(Inspector::Signatures);
+        }
+        if self.workbench.crop.is_some() {
+            return None;
+        }
+        Some(match self.editor.mode {
+            _ if self.touch_settings_active(ctx) => Inspector::Touch,
+            Mode::Edit | Mode::Annotate if self.table_panel_active() => Inspector::Table,
+            Mode::Edit if self.redaction.active => Inspector::Redaction,
+            Mode::Forms => Inspector::Forms,
+            Mode::Edit | Mode::Convert => Inspector::Content,
+            _ => Inspector::Marks,
+        })
+    }
+
+    pub(super) fn show_inspector(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.document_inspector(ctx) else {
+            return;
+        };
+        match target {
+            Inspector::Signatures => self.signature_panel(ctx),
+            Inspector::Touch => {
+                self.touch_settings_panel(ctx);
+            }
+            Inspector::Table => {
+                self.table_panel(ctx);
+            }
+            Inspector::Redaction => self.redaction_panel(ctx),
+            Inspector::Forms => self.form_panel(ctx),
+            Inspector::Content => self.content_panel(ctx),
+            Inspector::Marks => {
+                self.asset_panel(ctx);
+                if !self.editor.library_open {
+                    self.annotation_inspector(ctx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn inspector_content(&self, ctx: &egui::Context) -> Option<(Icon, &'static str)> {
+        use editing::Mode;
+        if self.digital_docked() {
+            return Some((Icon::Shield, "Digital signature"));
+        }
+        if self.translation.open {
+            return Some((Icon::Translate, "Translate"));
+        }
+        if !self.active_document_ready() {
+            return None;
+        }
+        if self.editor.mode == Mode::Pages {
+            return Some(if self.organizer.crop {
+                (Icon::Crop, "Crop pages")
+            } else {
+                (Icon::Library, "Page tools")
+            });
+        }
+        Some(match self.document_inspector(ctx)? {
+            Inspector::Signatures => (Icon::Shield, "Signatures"),
+            Inspector::Touch => (Icon::Touch, "Touch settings"),
+            Inspector::Table => (Icon::Table, "Table"),
+            Inspector::Redaction => (Icon::Redact, "Redact"),
+            Inspector::Forms => {
+                let selected = self.forms.selected.and_then(|(id, _)| {
+                    self.fresh_inspection()?
+                        .designed
+                        .as_ref()
+                        .ok()?
+                        .iter()
+                        .find(|field| field.id == id)
+                        .map(|field| field.kind)
+                });
+                selected
+                    .or(self.forms.tool)
+                    .map_or((Icon::Form, "Forms"), |kind| {
+                        (form_tools::icon(kind), kind.label())
+                    })
+            }
+            Inspector::Content if self.editor.mode == Mode::Convert => (Icon::Export, "Export"),
+            Inspector::Content
+                if self.content.text_editor_active() || self.content.add_target.is_some() =>
+            {
+                (Icon::Text, "Text")
+            }
+            Inspector::Content if self.content.image_mode => (Icon::FieldImage, "Image"),
+            Inspector::Content => self
+                .mark_inspector_content()
+                .unwrap_or((Icon::Text, "Edit PDF")),
+            Inspector::Marks => self.mark_inspector_content()?,
+        })
     }
 }
 
@@ -223,7 +402,7 @@ impl Panel {
         }
         let bar_height = ui::control_height() + 4.;
         let minimum = vec2(*self.range.start(), 300.).min(bounds.size());
-        let mut rect = placement.rect(side, bounds, minimum, bar_height);
+        let mut rect = placement.rect(side, bounds, minimum);
         // Read the current drag before laying out the controls to avoid a frame
         // of lag. Keep the preferred geometry when the app is temporarily small.
         if let Some(drag) = drag(ctx, id.with("move_bar"), rect) {
@@ -247,16 +426,13 @@ impl Panel {
                 }
             }
         }
-        if !placement.collapsed {
-            for left in [false, true] {
-                if let Some(drag) = drag(ctx, id.with(("resize", left)), rect) {
-                    rect = drag.resized(left, minimum, bounds);
-                    placement.position = Some(rect.min.into());
-                    placement.size = Some(rect.size().into());
-                }
+        for left in [false, true] {
+            if let Some(drag) = drag(ctx, id.with(("resize", left)), rect) {
+                rect = drag.resized(left, minimum, bounds);
+                placement.position = Some(rect.min.into());
+                placement.size = Some(rect.size().into());
             }
         }
-        let collapsed = placement.collapsed;
         egui::Area::new(id)
             .order(egui::Order::Middle)
             .fixed_pos(rect.min)
@@ -276,9 +452,6 @@ impl Panel {
                 );
                 let bar = Rect::from_min_size(rect.min, vec2(rect.width(), bar_height));
                 title_bar(ui, side, bar, &mut placement);
-                if collapsed {
-                    return;
-                }
                 ui.painter().hline(
                     bar.x_range(),
                     bar.bottom(),
@@ -306,9 +479,6 @@ impl Panel {
                 }
                 resize_handles(ui, side, rect);
             });
-        if !placement.floating {
-            placement.collapsed = false;
-        }
         if layout(ctx, |l| {
             let saved = side.placement(l);
             let changed = *saved != placement;
@@ -321,17 +491,14 @@ impl Panel {
 }
 
 impl Placement {
-    fn rect(self, side: Side, bounds: Rect, min: Vec2, bar_height: f32) -> Rect {
+    fn rect(self, side: Side, bounds: Rect, min: Vec2) -> Rect {
         let default_width = if side == Side::Left { 240. } else { 320. };
-        let mut size = self
+        let size = self
             .size
             .map(Vec2::from)
             .unwrap_or_else(|| vec2(default_width, (bounds.height() - 32.).min(580.)))
             .max(min)
             .min(bounds.size());
-        if self.collapsed {
-            size.y = bar_height.min(bounds.height());
-        }
         let origin = self.position.map(Pos2::from).unwrap_or_else(|| {
             let x = if side == Side::Left {
                 bounds.left() + 16.
@@ -418,18 +585,19 @@ fn title_bar(ui: &mut Ui, side: Side, bar: Rect, placement: &mut Placement) {
     {
         placement.floating = false;
     }
-    let (icon, verb) = if placement.collapsed {
-        (Icon::Plus, "Expand")
+    let title = if side == Side::Left {
+        "Navigation"
     } else {
-        (Icon::Minus, "Collapse")
+        "Inspector"
     };
-    let toggle = format!("{verb} {}", side.label());
+    let toggle = format!("Minimize {title} to toolbar");
     if row
-        .add(ActionButton::new(icon, &toggle).compact())
-        .on_hover_text(toggle)
+        .add(ActionButton::new(Icon::Minus, &toggle).compact())
         .clicked()
     {
-        placement.collapsed = !placement.collapsed;
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(side.id().with("minimize"), ()));
+        ui.ctx().request_repaint();
     }
     let grip = Rect::from_min_max(bar.min, pos2(bar.right() - 2. * button - 10., bar.bottom()));
     let response = ui
@@ -448,11 +616,6 @@ fn title_bar(ui: &mut Ui, side: Side, bar: Rect, placement: &mut Placement) {
             );
         }
     }
-    let title = if side == Side::Left {
-        "Navigation"
-    } else {
-        "Inspector"
-    };
     ui.painter().with_clip_rect(grip).text(
         grip.left_center() + vec2(27., 0.),
         egui::Align2::LEFT_CENTER,

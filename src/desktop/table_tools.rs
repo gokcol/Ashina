@@ -1259,18 +1259,19 @@ impl Viewer {
             });
         }
     }
+    pub(super) fn table_panel_active(&self) -> bool {
+        self.table.editor.as_ref().is_some_and(|e| {
+            self.tabs
+                .get(self.active)
+                .is_some_and(|t| t.id == e.key.0 && t.page == e.key.2)
+        })
+    }
     pub(super) fn table_panel(&mut self, ctx: &egui::Context) -> bool {
-        let Some(e) = &self.table.editor else {
-            return false;
-        };
-        if !self
-            .tabs
-            .get(self.active)
-            .is_some_and(|t| t.id == e.key.0 && t.page == e.key.2)
-        {
+        if !self.table_panel_active() {
             return false;
         }
-        let page_size = self.tabs[self.active].pages.get(e.key.2).copied();
+        let tab = &self.tabs[self.active];
+        let page_size = tab.pages.get(tab.page).copied();
         let waiting = self.table.waiting.is_some();
         let (mut apply, mut cancel, mut confirm, mut detach, mut delete) =
             (false, false, false, false, false);

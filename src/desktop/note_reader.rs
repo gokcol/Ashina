@@ -647,6 +647,10 @@ mod tests {
                         && !app.signature_panel_open(),
                     "note popover must win panel precedence in {mode:?}"
                 );
+                assert!(matches!(
+                    app.inspector_content(&ctx),
+                    Some((Icon::Note, "Note"))
+                ));
                 assert_eq!(
                     app.tabs[0].selected_annotation.as_deref(),
                     Some(note.id.as_str())
