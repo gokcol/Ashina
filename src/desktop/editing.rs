@@ -5495,7 +5495,7 @@ impl Viewer {
                 if first_save {
                     "Your changes will be lost if you don’t save them. Choose a name and location for your PDF."
                 } else {
-                    "Your changes will be lost if you don’t save them. Saving creates a new PDF copy."
+                    "Save updates the current PDF. To keep the original, choose Cancel and use Save As."
                 },
                 &[
                     ("Save", ui::DialogTone::Primary),

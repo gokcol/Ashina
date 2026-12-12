@@ -1,3 +1,3 @@
-Ashina 3.2.4
+Ashina 3.2.5
 
-Typing and dragging text in Edit mode are more responsive. Moving text preserves the page background. Opening text properties or switching drawing tools keeps the page steady.
+Choose Sign → Manage signatures to create and preview ink and digital signatures, set defaults and manage digital IDs. The save button now shows pending changes and form fields that need review. Press Ctrl+K to find tools by name and see their keyboard shortcuts.
