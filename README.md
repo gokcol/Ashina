@@ -2,9 +2,9 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.2.5**, Mac build **269**, adds a dedicated signature manager and makes it easier to find tools, review edits and save changes. If in-app update checks fail on Ashina 3.1.5 or earlier, download the current release once from GitHub.
+**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.2.6**, Mac build **270**, restores signed in-app updates on macOS. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.2.6/Ashina-3.2.6.dmg), quit Ashina and replace it in Applications.
 
-[Ashina 3.2.5 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.5) · [Feature guide](FEATURES.md)
+[Ashina 3.2.6 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.2.6) · [Feature guide](FEATURES.md)
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -54,10 +54,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.2.5) includes two Windows architectures:
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.2.6) includes two Windows architectures:
 
-- **ARM64:** `Ashina-3.2.5-Setup-arm64.exe` or `Ashina-3.2.5-windows-arm64.zip`, for Windows on ARM and Parallels on Apple Silicon.
-- **x64:** `Ashina-3.2.5-Setup.exe` or `Ashina-3.2.5-windows-x64.zip`, for Intel/AMD PCs.
+- **ARM64:** `Ashina-3.2.6-Setup-arm64.exe` or `Ashina-3.2.6-windows-arm64.zip`, for Windows on ARM and Parallels on Apple Silicon.
+- **x64:** `Ashina-3.2.6-Setup.exe` or `Ashina-3.2.6-windows-x64.zip`, for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
@@ -453,7 +453,7 @@ Store-signed Windows packages query Microsoft Store for the current installation
 
 ### Mac update signing
 
-Mac builds through 3.2.5 trust the previous Sparkle key. Install the first release with the new key manually from the [GitHub releases](https://github.com/gokcol/Ashina/releases) page. Quit Ashina and replace it in Applications. Future updates can then use **Check for Updates…**. The daily check remains optional.
+Published Mac builds through 3.2.5 trust the previous Sparkle key. Install 3.2.6 or later manually from the [GitHub releases](https://github.com/gokcol/Ashina/releases) page. Quit Ashina and replace it in Applications. Future updates can then use **Check for Updates…**. The daily check remains optional.
 
 1. Run `sh scripts/macos-update-feed.sh --preflight` on the signing Mac before packaging. It checks access to the Sparkle key under the Keychain account `Ashina` and matches it against `SUPublicEDKey` in `packaging/Info.plist`. The release script also runs this check automatically.
 2. Run `sh scripts/release-macos.sh` with the Developer ID and notary profile configured. It signs the app and installer and generates `appcast-v2.xml` from the final DMG and shared changelog. The release script checks the file lengths, download URL, version and build, and uses CryptoKit to verify both signatures before promoting the release.

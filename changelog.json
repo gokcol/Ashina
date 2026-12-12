@@ -1,8 +1,14 @@
 {
-  "unreleased": [
-    "Mac users on 3.2.5 or earlier need to download the new DMG once from GitHub. Quit Ashina and replace it in Applications. Future releases can update inside Ashina again."
-  ],
+  "unreleased": [],
   "releases": [
+    {
+      "version": "3.2.6",
+      "changes": [
+        "Mac users who installed 3.2.5 or earlier from GitHub need to download the new DMG once. Quit Ashina and replace it in Applications to restore signed in-app updates.",
+        "On Mac, enable Automatically check for updates in the updates window to get notified about future releases.",
+        "Windows 3.2.6 keeps the features of 3.2.5 and follows the same desktop release numbering."
+      ]
+    },
     {
       "version": "3.2.5",
       "changes": [
