@@ -12,6 +12,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Home with file opening and drag-and-drop, tool shortcuts, recent documents, favorites and page previews.
 - Customize Home section order and visibility.
 - Dock or float Navigation and Inspector independently. Move, resize or minimize either floating panel to its toolbar icon. The icons follow the current tab and tool. Ashina remembers each panel’s position, size and docking choice.
+- Choose a shared tint for floating panels in Settings → Appearance. Five colors adapt to light and dark modes. An outline highlights the active panel.
 - Page thumbnails, bookmarks/outline, document search, page navigation and reading history.
 - Fit page, fit width, zoom, continuous viewing and a distraction-free Zen mode.
 - Follow internal links and approved web/email links; PDF scripts are not executed.

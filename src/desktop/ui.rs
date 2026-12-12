@@ -3118,10 +3118,7 @@ pub(super) fn notice(ui: &mut egui::Ui, message: &str) -> bool {
 
 /// Install light and dark styles; egui picks one per the remembered preference.
 pub(super) fn install_theme(ctx: &egui::Context) {
-    let (preference, style) = theme::load_preferences();
-    theme::set_style(style);
-    theme::set_icon_style(theme::load_icon_style());
-    theme::set_density(theme::load_density());
+    let preference = theme::restore_preferences();
     apply_style(ctx);
     // Light when the platform does not report its appearance.
     ctx.options_mut(|o| o.fallback_theme = egui::Theme::Light);
@@ -3444,6 +3441,14 @@ pub(super) fn appearance_settings(ui: &mut egui::Ui) {
             .err()
             .map(|e| format!("Could not save appearance: {e}"));
         ui.ctx().data_mut(|d| d.insert_temp(error_id, error));
+    }
+    ui.add_space(6.);
+    if let Some(tint) = panels::appearance::settings(ui) {
+        let error = theme::set_panel_tint(tint)
+            .err()
+            .map(|e| format!("Could not save panel color: {e}"));
+        ui.ctx().data_mut(|d| d.insert_temp(error_id, error));
+        ui.ctx().request_repaint();
     }
     ui.add_space(10.);
     settings_group(ui, Icon::Theme, "Light & dark", |ui| {
