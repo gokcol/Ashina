@@ -1,3 +1,5 @@
-Ashina 3.2.6
+Ashina 3.3.0
 
-This maintenance release keeps Windows in sync with the desktop version number. The Windows features from 3.2.5 are unchanged. Use Sign → Manage signatures to preview signatures and set defaults, or press Ctrl+K to find a tool.
+• Float Navigation or Inspector over the PDF using the pin in its header. Both panels start docked. Move and resize each one independently, and Ashina remembers your layout.
+• Minimize a floating panel to its toolbar button and click the button to restore it. The icons follow the current tab, tool or selection.
+• Choose Soft gray, Sky, Mint, Lilac or Peach in Settings → Appearance → Floating panels. A thin outline shows the active panel, and the shadow deepens as you drag.
