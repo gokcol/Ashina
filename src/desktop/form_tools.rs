@@ -1334,25 +1334,17 @@ impl Viewer {
         let mut sign = None;
         let mut jump = None;
         let mut pick_image = None;
-        egui::SidePanel::right("form_inspector")
-            .exact_width(310.)
-            .resizable(false)
+        panels::fixed_right("form_inspector", 310.)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Form").size(17.).family(ui::semibold()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(ActionButton::new(Icon::Close, "Hide panel").compact())
-                            .clicked()
-                        {
-                            self.inspector = false;
-                        }
-                        if self.content.busy || loading {
-                            ui.spinner();
-                        }
-                    });
+                panels::header(ui, "Form", |ui| {
+                    if ui.add(ActionButton::new(Icon::Close, "Hide panel").compact()).clicked() {
+                        self.inspector = false;
+                    }
+                    if self.content.busy || loading {
+                        ui.spinner();
+                    }
                 });
                 let fields = match fields {
                     Ok(f) => f,

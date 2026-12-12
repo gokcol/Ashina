@@ -486,25 +486,12 @@ impl Viewer {
         }
         let drawing = self.editor.mode == editing::Mode::Draw;
         let mut close = false;
-        egui::SidePanel::right("annotation_inspector")
-            .default_width(254.)
-            .width_range(230. ..=340.)
-            .resizable(true)
+        panels::right("annotation_inspector", 254., 230. ..=340.)
             .frame(ui::property_panel_frame())
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 12.);
                 ui::property_scroll(ui, "touch_settings", |ui| {
-                    ui.horizontal(|ui| {
-                        ui::title(ui, "Touch", 17.);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui
-                                .add(
-                                    ActionButton::new(Icon::Close, "Close touch settings")
-                                        .compact(),
-                                )
-                                .clicked();
-                        });
-                    });
+                    close = panels::closable_heading(ui, "Touch", "Close touch settings");
                     ui.label(
                         RichText::new(if drawing {
                             "DRAW MODE"

@@ -282,3 +282,19 @@ fn reopening_the_sidebar_reveals_navigation_that_happened_while_it_was_hidden() 
     let output = settled(&mut app, &ctx);
     assert_current_visible(&app, &output, 0);
 }
+
+#[test]
+fn changing_sidebar_placement_keeps_the_current_thumbnail_in_view() {
+    use super::tests::{click_event, test_button_center};
+    let (_dir, mut app, ctx) = loaded();
+    let mut output = press(&mut app, &ctx, egui::Key::End);
+    for label in ["Float left panel", "Dock left panel"] {
+        let at = test_button_center(&output, label);
+        for pressed in [true, false] {
+            frame(&mut app, &ctx, click_event(at, pressed));
+        }
+        output = settled(&mut app, &ctx);
+        assert_current_visible(&app, &output, PAGE_COUNT - 1);
+        assert_eq!(app.organizer.selected, BTreeSet::from([PAGE_COUNT - 1]));
+    }
+}

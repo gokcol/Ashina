@@ -153,21 +153,11 @@ impl Viewer {
         let mut retry = false;
         let mut save_retained = false;
         let mut discard_retained = false;
-        egui::SidePanel::right("annotation_inspector")
-            .default_width(300.)
-            .width_range(250.0..=440.0)
-            .resizable(true)
+        panels::right("annotation_inspector", 300., 250.0..=440.0)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 10.);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Voice note").size(18.).family(ui::semibold()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui
-                            .add(ActionButton::new(Icon::Close, "Close voice note").compact())
-                            .clicked();
-                    });
-                });
+                close = panels::closable_heading(ui, "Voice note", "Close voice note");
                 ui.weak(format!(
                     "Page {} · {}",
                     selected.page + 1,

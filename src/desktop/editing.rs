@@ -3491,27 +3491,12 @@ impl Viewer {
                 edit(a);
             }
         };
-        egui::SidePanel::right("annotation_inspector")
-            .default_width(254.)
-            .width_range(230.0..=340.0)
-            .resizable(true)
+        panels::right("annotation_inspector", 254., 230.0..=340.0)
             .frame(ui::property_panel_frame())
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 10.);
                 ui::property_scroll(ui, "group_properties", |ui| {
-                        ui.horizontal(|ui| {
-                            ui::title(ui, &format!("{} objects", marks.len()), 17.);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(format!("PAGE {}", first.page + 1))
-                                            .size(10.)
-                                            .color(theme::muted()),
-                                    );
-                                },
-                            );
-                        });
+                        panels::page_heading(ui, &format!("{} objects", marks.len()), first.page);
                         ui.separator();
                         ui.add_enabled_ui(editable, |ui| {
                             ui.horizontal(|ui| {
@@ -3736,10 +3721,7 @@ impl Viewer {
             .cloned()
         else {
             if matches!(self.editor.mode, Mode::Draw | Mode::Annotate) {
-                egui::SidePanel::right("annotation_inspector")
-                    .default_width(254.)
-                    .width_range(230.0..=340.0)
-                    .resizable(true)
+                panels::right("annotation_inspector", 254., 230.0..=340.0)
                     .frame(ui::property_panel_frame())
                     .show(ctx, |ui| {
                         ui.spacing_mut().item_spacing = vec2(8., 10.);
@@ -3762,7 +3744,7 @@ impl Viewer {
                             Tool::Select | Tool::Lasso => "Select an annotation on the page, or choose a tool above to add one.",
                             _ => "Drag on the page to create this shape.",
                         };
-                        ui.label(RichText::new(title).size(17.).family(ui::semibold()));
+                        panels::heading(ui, title);
                         ui.label(
                             RichText::new(hint)
                                 .small()
@@ -3822,33 +3804,15 @@ impl Viewer {
             .asset_id
             .as_ref()
             .is_some_and(|id| self.editor.builtins.iter().any(|b| &b.asset.id == id));
-        egui::SidePanel::right("annotation_inspector")
-            .default_width(254.)
-            .width_range(230.0..=340.0)
-            .resizable(true)
+        panels::right("annotation_inspector", 254., 230.0..=340.0)
             .frame(ui::property_panel_frame())
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 10.);
                 ui.spacing_mut().interact_size.y = 26.;
                 ui.spacing_mut().button_padding = vec2(8., 4.);
                 ui::property_scroll(ui, "annotation_properties", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(if stamp { "Stamp" } else { selected.kind.label() })
-                                    .size(17.)
-                                    .family(ui::semibold()),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(format!("PAGE {}", selected.page + 1))
-                                            .size(10.)
-                                            .color(theme::muted()),
-                                    );
-                                },
-                            );
-                        });
+                        let title = if stamp { "Stamp" } else { selected.kind.label() };
+                        panels::page_heading(ui, title, selected.page);
                         ui.separator();
                         if matches!(selected.kind, Kind::Image { .. }) {
                             copy_image = ui.add(ActionButton::new(Icon::Copy, "Copy image"))
@@ -4319,22 +4283,12 @@ impl Viewer {
             let mut open = true;
             let mut place = None;
             let mut remove = None;
-            egui::SidePanel::right("asset_library_panel")
-                .exact_width(270.0)
-                .resizable(false)
+            panels::fixed_right("asset_library_panel", 270.0)
                 .frame(egui::Frame::new().fill(theme::paper()).inner_margin(14.0))
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.heading(&self.editor.library_tab);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(ActionButton::new(Icon::Close, "Close asset panel").compact())
-                                .clicked()
-                            {
-                                open = false;
-                            }
-                        });
-                    });
+                    if panels::closable_heading(ui, &self.editor.library_tab, "Close asset panel") {
+                        open = false;
+                    }
                     ui.label(
                         RichText::new("Choose artwork, then click or drag on a page.")
                             .small()

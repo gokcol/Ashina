@@ -702,16 +702,14 @@ impl Viewer {
         let reveal = c.reveal;
         let limited = c.limited;
         let ready = matches!(c.result, Some(Ok(_)));
-        egui::SidePanel::right("compare_changes")
-            .exact_width(300.)
-            .resizable(false)
+        panels::fixed_right("compare_changes", 300.)
             .frame(
                 egui::Frame::new()
                     .fill(theme::paper())
                     .inner_margin(egui::Margin::symmetric(14, 12)),
             )
             .show(ctx, |ui| {
-                ui::title(ui, "Changes", 15.);
+                panels::heading(ui, "Changes");
                 if !ready {
                     ui::caption(ui, "The list appears when both versions are read.");
                     return;

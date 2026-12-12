@@ -16,6 +16,7 @@ struct Saved {
     tabs: Vec<SavedTab>,
     active: Option<PathBuf>,
     home: bool,
+    panels: panels::Layout,
     sidebar: bool,
     inspector: bool,
     outline: bool,
@@ -29,6 +30,7 @@ impl Default for Saved {
             tabs: vec![],
             active: None,
             home: true,
+            panels: panels::Layout::default(),
             sidebar: false,
             inspector: true,
             outline: false,
@@ -48,6 +50,9 @@ pub(super) struct State {
     _temporary: tempfile::TempDir,
 }
 impl State {
+    pub(super) fn restore_panels(&self, ctx: &egui::Context) {
+        self.saved.panels.restore(ctx);
+    }
     pub(super) fn invalidate(&mut self) {
         self.last = None;
     }
@@ -222,6 +227,7 @@ impl Viewer {
                 .collect(),
             active: self.tabs.get(self.active).map(|t| t.path.clone()),
             home: self.home.visible,
+            panels: panels::Layout::capture(ctx),
             sidebar: self.sidebar,
             inspector: self.inspector,
             outline: self.outline,

@@ -329,26 +329,12 @@ impl Viewer {
         let mut close = false;
         let mut delete = false;
         let mut thread_action = None;
-        egui::SidePanel::right("annotation_inspector")
-            .default_width(300.)
-            .width_range(250.0..=440.0)
-            .resizable(true)
+        panels::right("annotation_inspector", 300., 250.0..=440.0)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(8., 10.);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(selected.suggestion.as_ref().map_or("Note", |s| s.label()))
-                            .size(18.)
-                            .family(ui::semibold()),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui
-                            .add(ActionButton::new(Icon::Close, "Close note").compact())
-                            .on_hover_text("Close note")
-                            .clicked();
-                    });
-                });
+                let title = selected.suggestion.as_ref().map_or("Note", |s| s.label());
+                close = panels::closable_heading(ui, title, "Close note");
                 ui.horizontal(|ui| {
                     ui.weak(format!(
                         "Page {} · {}",
