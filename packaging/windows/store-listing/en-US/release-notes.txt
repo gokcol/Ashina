@@ -1,3 +1,3 @@
-Ashina 3.2.5
+Ashina 3.2.6
 
-Choose Sign → Manage signatures to create and preview ink and digital signatures, set defaults and manage digital IDs. The save button now shows pending changes and form fields that need review. Press Ctrl+K to find tools by name and see their keyboard shortcuts.
+This maintenance release keeps Windows in sync with the desktop version number. The Windows features from 3.2.5 are unchanged. Use Sign → Manage signatures to preview signatures and set defaults, or press Ctrl+K to find a tool.
