@@ -2511,7 +2511,7 @@ impl Viewer {
         });
     }
     fn signing_source_ready(&mut self) -> bool {
-        if self.saving || self.content.busy || self.organizer.busy {
+        if self.saving_tab.is_some() || self.content.busy || self.organizer.busy {
             let message = "Wait for the current document operation before signing.";
             self.status = Some((message.into(), false));
             self.digital.error = Some(message.into());

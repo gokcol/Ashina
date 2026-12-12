@@ -125,6 +125,11 @@ impl State {
     pub fn has_editor(&self, tab: u64) -> bool {
         self.editor.as_ref().is_some_and(|e| e.key.0 == tab)
     }
+    pub(super) fn has_changes(&self, tab: u64) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|e| e.key.0 == tab && e.confirmed && e.dirty())
+    }
     pub fn editing_layer(&self) -> Option<&str> {
         self.editor.as_ref().and_then(|e| e.layer.as_deref())
     }
@@ -2635,7 +2640,7 @@ mod tests {
         app.table.editor.as_mut().unwrap().text = "Saved from the cell".into();
         app.action("save", &ctx);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while app.content.busy || app.table.waiting.is_some() || app.saving {
+        while app.content.busy || app.table.waiting.is_some() || app.saving_tab.is_some() {
             app.events(&ctx);
             frame(&mut app, &ctx, vec![]);
             assert!(std::time::Instant::now() < until, "{:?}", app.status);

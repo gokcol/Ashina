@@ -92,6 +92,7 @@ fn comfortable_footer_keeps_tools_visible_and_clickable_in_narrow_windows() {
             "Redo",
             "Document history",
             "Hide editing guides",
+            "Save PDF…",
         ];
         let mut actions: Vec<_> = labels.iter().map(|label| (*label, bounds(label))).collect();
         let find = nodes
@@ -144,19 +145,9 @@ fn comfortable_footer_keeps_tools_visible_and_clickable_in_narrow_windows() {
                 );
             }
         }
-        let status = nodes
-            .iter()
-            .find(|(_, node)| {
-                node.role() == egui::accesskit::Role::Label
-                    && node.value() == Some("Unsaved changes")
-            })
-            .expect("The real unsaved document status remains present")
-            .1
-            .bounds()
-            .unwrap();
         assert!(
-            status.x1 <= width as f64 && status.y1 <= height as f64,
-            "Save status is clipped"
+            !nodes.iter().any(|(_, node)| node.value() == Some("Saved")),
+            "A new PDF must never appear to have been saved"
         );
         if width == 720. {
             assert!(

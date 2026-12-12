@@ -5156,7 +5156,7 @@ impl Viewer {
         {
             return;
         }
-        if self.saving || self.digital.busy || self.editor.asset_busy {
+        if self.saving_tab.is_some() || self.digital.busy || self.editor.asset_busy {
             self.status = Some((
                 "Wait for the current operation to finish before closing.".into(),
                 true,

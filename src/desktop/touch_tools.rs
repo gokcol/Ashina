@@ -570,7 +570,7 @@ impl Viewer {
                         );
                     }
                 }
-                ui.add_enabled_ui(!self.content.busy && !self.saving, |ui| {
+                ui.add_enabled_ui(!self.content.busy && self.saving_tab.is_none(), |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (value, label) in [
                             (editing::Tool::Select, "Select"),

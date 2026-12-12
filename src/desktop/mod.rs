@@ -4,6 +4,7 @@ mod annotation_render;
 mod annotation_text;
 mod asset_collections;
 mod clipboard;
+mod command;
 mod comment_thread;
 mod comparison;
 mod content;
@@ -300,7 +301,7 @@ pub struct Viewer {
     outline: bool,
     focus_search: bool,
     status: Option<(String, bool)>,
-    saving: bool,
+    saving_tab: Option<u64>,
     #[cfg(target_os = "windows")]
     printing: print::State,
     about_open: bool,
@@ -413,7 +414,7 @@ impl Viewer {
             ocr_error: None,
             focus_search: false,
             status: None,
-            saving: false,
+            saving_tab: None,
             #[cfg(target_os = "windows")]
             printing: print::State::new(cc),
             about_open: false,
@@ -616,7 +617,7 @@ impl Viewer {
         if !self.apply_pending_annotation() {
             return;
         }
-        if self.saving {
+        if self.saving_tab.is_some() {
             return;
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -660,7 +661,7 @@ impl Viewer {
             path
         };
         self.save_intent = save::Intent::Automatic;
-        self.saving = true;
+        self.saving_tab = Some(tab_id);
         self.status = Some((
             format!(
                 "Saving {}…",
@@ -926,7 +927,7 @@ impl Viewer {
                         "Wait for the current operation before saving.".into(),
                         false,
                     ));
-                } else if !self.saving {
+                } else if self.saving_tab.is_none() {
                     self.save_intent = match action {
                         "save_as" => save::Intent::As,
                         _ => save::Intent::Automatic,
@@ -1211,7 +1212,7 @@ impl Viewer {
         }
         let saved: Vec<_> = self.save_events.try_iter().collect();
         for saved in saved {
-            self.saving = false;
+            self.saving_tab = None;
             self.status = Some(match saved {
                 Ok(saved) => {
                     let path = saved.path.clone();
@@ -1569,7 +1570,7 @@ impl Viewer {
                                     .tabs
                                     .get(self.active)
                                     .is_some_and(|t| t.bytes.is_some()),
-                            self.saving,
+                            self.saving_tab.is_some(),
                             &recent,
                         )
                     });
@@ -1666,7 +1667,14 @@ impl Viewer {
             .frame(
                 egui::Frame::new()
                     .fill(theme::toolbar())
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                    .inner_margin(egui::Margin::symmetric(
+                        if ctx.content_rect().width() <= 1060. {
+                            6
+                        } else {
+                            12
+                        },
+                        6,
+                    )),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -1680,11 +1688,11 @@ impl Viewer {
                     (editing::Mode::Pages, Icon::Library, "Pages"),
                     (editing::Mode::Convert, Icon::Export, "Export"),
                 ];
-                let track_width = |ui: &egui::Ui, compact: bool| {
+                let track_width = |ui: &egui::Ui, compact: bool, tight: bool| {
                     MODES
                         .iter()
                         .map(|(_, icon, label)| {
-                            let mut b = ActionButton::new(*icon, label).mode_tab();
+                            let mut b = ActionButton::new(*icon, label).mode_tab(tight);
                             if compact {
                                 b = b.compact();
                             }
@@ -1699,22 +1707,33 @@ impl Viewer {
                 // mode keeps readable mode labels on a separate row when needed.
                 let control = ui::target_size(32.);
                 let gap = ui::control_gap(4.);
-                let left_width = 3. * control + 2. * gap;
-                let right_width = 4. * control + 3. * gap;
+                let side_width = 4. * control + 3. * gap;
                 const GROUP_GAP: f32 = 8.;
-                let labeled_track = track_width(ui, false);
-                let stacked = theme::comfortable()
-                    && full < labeled_track + left_width + right_width + GROUP_GAP * 2.;
-                let compact = if stacked {
-                    full < labeled_track
+                // Reclaim padding before dropping labels or adding a touch row.
+                // Measure all states with the same font so switching mode can't move a button.
+                let room = full - 2. * (side_width + GROUP_GAP);
+                let normal = track_width(ui, false, false);
+                let narrow = if normal > room {
+                    track_width(ui, false, true)
                 } else {
-                    full < labeled_track + left_width + right_width + GROUP_GAP * 2.
+                    normal
+                };
+                let stacked = theme::comfortable() && narrow > room;
+                let available = if stacked { full } else { room };
+                let compact = narrow > available;
+                let tight = !compact && normal > available;
+                let track = if compact {
+                    track_width(ui, true, false)
+                } else if tight {
+                    narrow
+                } else {
+                    normal
                 };
                 let mode_controls = |viewer: &mut Self, ui: &mut egui::Ui, compact: bool| {
                     ui::segment_track(ui, |ui| {
                         for (mode, icon, label) in MODES {
                             let button = ActionButton::new(icon, label)
-                                .mode_tab()
+                                .mode_tab(tight)
                                 .selected(viewer.editor.mode == mode);
                             if ui
                                 .add(if compact { button.compact() } else { button })
@@ -1749,13 +1768,31 @@ impl Viewer {
                     {
                         action = Some("new");
                     }
-                    let can_save = !self.saving
-                        && self
-                            .tabs
-                            .get(self.active)
-                            .is_some_and(|tab| tab.bytes.is_some());
+                    let can_save = self.can_save_document();
                     if let Some(choice) = toolbar_file_button(ui, can_save, &recent) {
                         file_action = Some(choice);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.active_document_ready(),
+                            ActionButton::new(
+                                Icon::Search,
+                                &format!(
+                                    "Find in PDF ({})",
+                                    ui::shortcut_label(egui::KeyboardShortcut::new(
+                                        egui::Modifiers::COMMAND,
+                                        egui::Key::F
+                                    ))
+                                ),
+                            )
+                            .compact()
+                            .selected(
+                                self.sidebar && self.search && !self.editor.annotation_sidebar,
+                            ),
+                        )
+                        .clicked()
+                    {
+                        action = Some("find");
                     }
                     if ui
                         .add(
@@ -1774,9 +1811,8 @@ impl Viewer {
                     }
                     if !stacked {
                         let used = ui.min_rect().width();
-                        let track = track_width(ui, compact);
                         let centered = (full - track) / 2. - used;
-                        let room = full - track - used - right_width - GROUP_GAP;
+                        let room = full - track - used - side_width - GROUP_GAP;
                         ui.add_space(centered.min(room).max(GROUP_GAP));
                         mode_controls(self, ui, compact);
                     }
@@ -1825,7 +1861,7 @@ impl Viewer {
                 });
                 if stacked {
                     ui.horizontal(|ui| {
-                        ui.add_space(((full - track_width(ui, compact)) / 2.).max(0.));
+                        ui.add_space(((full - track) / 2.).max(0.));
                         mode_controls(self, ui, compact);
                     });
                 }
@@ -1897,8 +1933,8 @@ impl Viewer {
                             }
                         });
                         ui.separator();
-                        if ui.add_enabled(!tab.back.is_empty(), ActionButton::new(Icon::Undo, "Back to previous view").compact()).clicked() { tab.history_step(false); }
-                        if ui.add_enabled(!tab.forward.is_empty(), ActionButton::new(Icon::Redo, "Forward to next view").compact()).clicked() { tab.history_step(true); }
+                        if ui.add_enabled(!tab.back.is_empty(), ActionButton::new(Icon::Back, "Back to previous view").compact()).clicked() { tab.history_step(false); }
+                        if ui.add_enabled(!tab.forward.is_empty(), ActionButton::new(Icon::Forward, "Forward to next view").compact()).clicked() { tab.history_step(true); }
                         ui.separator();
                         if ui
                             .add_enabled(
@@ -1968,24 +2004,11 @@ impl Viewer {
                     {
                         action = Some("redo");
                     }
-                    if ui.add(ActionButton::new(Icon::Search, &format!("Find a tool ({})", ui::shortcut_label(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K)))).compact()).clicked() { action = Some("tool_search"); }
+                    if ui.add(ActionButton::new(Icon::ToolSearch, &format!("Find a tool ({})", ui::shortcut_label(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K)))).compact()).clicked() { action = Some("tool_search"); }
                     if ui.add(ActionButton::new(Icon::History, "Document history").compact()).clicked() { action = Some("history"); }
                     if ui.add(ActionButton::new(Icon::Guides, if self.editor.hide_guides { "Show editing guides" } else { "Hide editing guides" }).compact().selected(!self.editor.hide_guides)).clicked() { action = Some("guides"); }
-                    if let Some(tab) = self.tabs.get(self.active)
-                        && let Some(s) = &tab.session
-                    {
-                        let label = if self.saving { "Saving…" } else if s.dirty() { self.recovery.label(tab.id, s.revision()) } else { "Saved" };
-                        let (dot, _) = ui.allocate_exact_size(vec2(8., 8.), egui::Sense::hover());
-                        ui.painter().circle_filled(
-                            dot.center(),
-                            3.5,
-                            if label == "Saved" || label.contains("copy saved") {
-                                theme::success()
-                            } else {
-                                theme::warning()
-                            },
-                        );
-                        ui.label(RichText::new(label).size(11.5).color(theme::muted())).on_hover_text(if s.dirty() { "Your PDF has unsaved changes. Save updates this file; Save As lets you choose another name." } else { "No unsaved document changes." });
+                    if self.save_control(ui) {
+                        action = Some("save");
                     }
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         if tab.signed_original.is_some() && !tab.signatures.no_active_signatures() {
@@ -4385,6 +4408,117 @@ mod tests {
         )
     }
     #[test]
+    fn pending_text_can_be_saved_from_the_footer_or_share_before_delivery() {
+        for from_share in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("Edit.pdf");
+            let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Viewer::new(
+                &eframe::CreationContext::_new_kittest(ctx.clone()),
+                vec![path.clone()],
+            );
+            until(&mut app, &ctx, |app| {
+                app.tabs[0].index_done && app.can_save_document()
+            });
+            let render = |app: &mut Viewer| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
+                        ..Default::default()
+                    },
+                    |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+                )
+            };
+            let saved = |out: &egui::FullOutput| {
+                out.platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.value() == Some("Saved"))
+            };
+            assert!(saved(&render(&mut app)));
+            app.editor.mode = editing::Mode::Edit;
+            app.content.text_preview(app.tabs[0].id);
+            render(&mut app);
+            let mut output = render(&mut app);
+            assert!(!app.tabs[0].session.as_ref().unwrap().dirty());
+            assert!(app.document_needs_save(&app.tabs[0]));
+            assert!(!saved(&output));
+            if from_share {
+                let share = test_button_center(&output, "Share");
+                for pressed in [true, false] {
+                    frame(&mut app, &ctx, click_event(share, pressed));
+                }
+                render(&mut app);
+                output = render(&mut app);
+                let nodes = &output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes;
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Copy PDF") && n.is_disabled())
+                );
+            }
+            let bounds = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.label() == Some("Save changes"))
+                .filter_map(|(_, node)| node.bounds())
+                .find(|r| (r.y0 < 400.) == from_share)
+                .expect("Use the requested Save control");
+            let at = pos2(
+                ((bounds.x0 + bounds.x1) / 2.) as f32,
+                ((bounds.y0 + bounds.y1) / 2.) as f32,
+            );
+            for pressed in [true, false] {
+                frame(&mut app, &ctx, click_event(at, pressed));
+            }
+            until(&mut app, &ctx, |app| {
+                app.saving_tab.is_none()
+                    && !app.content.busy
+                    && !app.document_needs_save(&app.tabs[0])
+            });
+            let output = render(&mut app);
+            assert!(saved(&output));
+            if from_share {
+                let nodes = &output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes;
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Copy PDF") && !n.is_disabled()),
+                    "The Share menu should stay open with explicit delivery choices"
+                );
+            }
+            assert_ne!(std::fs::read(&path).unwrap(), bytes);
+            let document = lopdf::Document::load(&path).unwrap();
+            assert!(
+                document
+                    .extract_text(&[1])
+                    .unwrap()
+                    .contains("Type directly on the page.")
+            );
+        }
+    }
+
+    #[test]
     fn share_menu_requires_a_saved_pdf_for_delivery() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -4471,7 +4605,7 @@ mod tests {
             Some(invalid),
             "An invalid edit is preserved before any native dialog"
         );
-        assert!(!app.saving && !egui::Popup::is_any_open(&ctx));
+        assert!(app.saving_tab.is_none() && !egui::Popup::is_any_open(&ctx));
         let output = toolbar_only_frame(
             &mut app,
             &ctx,
@@ -4520,7 +4654,7 @@ mod tests {
         }
         let _restore = RestoreDensity(theme::density());
         for density in theme::Density::ALL {
-            for width in [720., 900., 1200.] {
+            for width in [720., 900., 960., 1024., 1200.] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview_portable_menu"), true));
@@ -4590,9 +4724,17 @@ mod tests {
                     );
                     previous = rect.x1;
                 }
+                let find_label = format!(
+                    "Find in PDF ({})",
+                    ui::shortcut_label(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::F
+                    ))
+                );
                 for label in [
                     "New blank PDF",
                     "Open…",
+                    &find_label,
                     "Toggle left panel",
                     "Toggle right panel",
                     "Translate",
@@ -4609,7 +4751,9 @@ mod tests {
                     })
                     .expect("Zen remains available");
                 actions.push(("Zen", zen.1.bounds().unwrap()));
-                assert_eq!(actions.len(), 15);
+                assert_eq!(actions.len(), 16);
+                assert!(bounds("Open…").x1 <= bounds(&find_label).x0);
+                assert!(bounds(&find_label).x1 <= bounds("Toggle left panel").x0);
                 assert!(bounds("Share").x1 <= bounds("Translate").x0);
                 assert!(bounds("Translate").x1 <= zen.1.bounds().unwrap().x0);
                 assert!(zen.1.bounds().unwrap().x1 <= bounds("Toggle right panel").x0);
@@ -4643,7 +4787,7 @@ mod tests {
                     }
                 }
                 let sidebar = bounds("Toggle left panel");
-                let stacked = density == theme::Density::Comfortable && width <= 900.;
+                let stacked = density == theme::Density::Comfortable && width <= 960.;
                 if stacked {
                     assert!(
                         first_mode.y0 > sidebar.y1,
@@ -4652,7 +4796,7 @@ mod tests {
                 } else {
                     assert!(
                         sidebar.x1 < first_mode.x0,
-                        "Compact/wide layout retains the left group"
+                        "Compact/wide layout retains the left group at {width}, {density:?}"
                     );
                     assert!(sidebar.y0 < first_mode.y1 && first_mode.y0 < sidebar.y1);
                 }

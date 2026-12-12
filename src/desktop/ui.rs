@@ -288,6 +288,7 @@ pub(super) enum Icon {
     Save,
     SaveAs,
     Search,
+    ToolSearch,
     Sidebar,
     Inspector,
     Form,
@@ -356,6 +357,8 @@ pub(super) enum Icon {
     More,
     Plus,
     Minus,
+    Back,
+    Forward,
     Left,
     Right,
     Import,
@@ -402,7 +405,6 @@ pub(super) enum Icon {
     FieldDate,
     TabOrder,
     Flatten,
-    #[cfg(any(not(target_os = "macos"), test))]
     Print,
     Watermark,
     Ocr,
@@ -754,7 +756,6 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&arc([0.5, 0.32], 0.17, 0., 360.));
             line(&arc([0.5, 0.94], 0.34, 180., 360.));
         }
-        #[cfg(any(not(target_os = "macos"), test))]
         Icon::Print => {
             line(&[[0.28, 0.36], [0.28, 0.1], [0.72, 0.1], [0.72, 0.36]]);
             box_at([0.1, 0.36], [0.9, 0.72], 0.08);
@@ -1002,6 +1003,13 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::Search => {
             painter.circle_stroke(p(0.43, 0.43), rect.width() * 0.29, stroke);
             line(&[[0.65, 0.65], [0.9, 0.9]]);
+        }
+        Icon::ToolSearch => {
+            line(&[[0.1, 0.17], [0.82, 0.17]]);
+            line(&[[0.1, 0.44], [0.33, 0.44]]);
+            line(&[[0.1, 0.71], [0.25, 0.71]]);
+            painter.circle_stroke(p(0.62, 0.58), rect.width() * 0.19, stroke);
+            line(&[[0.76, 0.72], [0.95, 0.91]]);
         }
         Icon::Sidebar | Icon::Inspector => {
             let x = if matches!(icon, Icon::Sidebar) {
@@ -1457,6 +1465,15 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 line(&[[0.5, 0.2], [0.5, 0.8]]);
             }
         }
+        Icon::Back | Icon::Forward => {
+            let (end, bend) = if matches!(icon, Icon::Back) {
+                (0.12, 0.44)
+            } else {
+                (0.88, 0.56)
+            };
+            line(&[[bend, 0.18], [end, 0.5], [bend, 0.82]]);
+            line(&[[end, 0.5], [1. - end, 0.5]]);
+        }
         Icon::Left | Icon::Right => {
             let x = if matches!(icon, Icon::Left) {
                 0.36
@@ -1586,6 +1603,7 @@ pub(super) struct MenuItem<'a> {
     label: &'a str,
     shortcut: Option<egui::KeyboardShortcut>,
     width: Option<f32>,
+    selected: Option<bool>,
 }
 impl<'a> MenuItem<'a> {
     pub fn new(icon: Icon, label: &'a str) -> Self {
@@ -1594,10 +1612,15 @@ impl<'a> MenuItem<'a> {
             label,
             shortcut: None,
             width: None,
+            selected: None,
         }
     }
     pub fn shortcut(mut self, value: Option<egui::KeyboardShortcut>) -> Self {
         self.shortcut = value;
+        self
+    }
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
         self
     }
     pub fn width(mut self, value: f32) -> Self {
@@ -1663,7 +1686,12 @@ pub(super) fn menu_width<'a>(
 }
 impl egui::Widget for MenuItem<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        let color = ui.visuals().text_color();
+        let highlighted = self.selected == Some(true);
+        let color = if highlighted {
+            theme::accent()
+        } else {
+            ui.visuals().text_color()
+        };
         let mut galley =
             ui.painter()
                 .layout_no_wrap(self.label.into(), FontId::proportional(13.), color);
@@ -1693,17 +1721,38 @@ impl egui::Widget for MenuItem<'_> {
         }
         let elided = galley.elided;
         target_spacing(ui);
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(width, target_size(27.)), egui::Sense::click());
+        let height = if self.selected.is_some() {
+            control_height()
+        } else {
+            target_size(27.)
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), self.label)
+            if let Some(selected) = self.selected {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    ui.is_enabled(),
+                    selected,
+                    self.label,
+                )
+            } else {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), self.label)
+            }
         });
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
         let visuals = ui.style().interact(&response);
-        if response.hovered() || response.has_focus() {
+        if highlighted {
+            ui.painter().rect_filled(rect, 7., theme::accent_soft());
+        } else if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(rect, 5., visuals.weak_bg_fill);
         }
-        let (icon_color, duotone) =
-            control_icon_appearance(self.icon, false, ui.is_enabled(), visuals.fg_stroke.color);
+        let (icon_color, duotone) = if highlighted {
+            (color, false)
+        } else {
+            control_icon_appearance(self.icon, false, ui.is_enabled(), visuals.fg_stroke.color)
+        };
         draw_icon_impl(
             ui.painter(),
             Rect::from_center_size(pos2(rect.left() + 15., rect.center().y), vec2(16., 16.)),
@@ -1743,6 +1792,7 @@ pub(super) struct ActionButton<'a> {
     compact: bool,
     tab: bool,
     mode_tab: bool,
+    tight_mode: bool,
     dropdown: bool,
     tint: Option<Color32>,
     drawing_ink: Option<Color32>,
@@ -1758,6 +1808,7 @@ impl<'a> ActionButton<'a> {
             compact: false,
             tab: false,
             mode_tab: false,
+            tight_mode: false,
             dropdown: false,
             tint: None,
             drawing_ink: None,
@@ -1778,9 +1829,10 @@ impl<'a> ActionButton<'a> {
         self
     }
     /// Main workspace modes use a strong, persistent active state.
-    pub fn mode_tab(mut self) -> Self {
+    pub fn mode_tab(mut self, tight: bool) -> Self {
         self.tab = true;
         self.mode_tab = true;
+        self.tight_mode = tight;
         self
     }
     pub fn compact(mut self) -> Self {
@@ -1814,7 +1866,7 @@ impl<'a> ActionButton<'a> {
                 f.layout_no_wrap(self.label.into(), font, theme::ink())
                     .size()
                     .x
-            }) + 44.0
+            }) + if self.tight_mode { 37. } else { 44. }
         };
         target_size(if self.compact { 32.0 } else { text }) + if self.dropdown { 12. } else { 0. }
     }
@@ -1944,10 +1996,11 @@ impl egui::Widget for ActionButton<'_> {
                     egui::StrokeKind::Outside,
                 );
             }
+            let inset = if self.tight_mode { 3.5 } else { 0. };
             let icon_x = if self.compact && !self.dropdown {
                 rect.center().x
             } else {
-                rect.left() + 16.5
+                rect.left() + 16.5 - inset
             };
             let lift = if self.tint.is_some() { 2.5 } else { 0. };
             let icon_rect =
@@ -2006,7 +2059,10 @@ impl egui::Widget for ActionButton<'_> {
             }
             if !self.compact {
                 painter.galley_with_override_text_color(
-                    pos2(rect.left() + 31.0, rect.center().y - galley.size().y / 2.0),
+                    pos2(
+                        rect.left() + 31.0 - inset,
+                        rect.center().y - galley.size().y / 2.0,
+                    ),
                     galley,
                     fg,
                 );

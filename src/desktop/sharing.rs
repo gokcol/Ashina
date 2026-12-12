@@ -11,6 +11,9 @@ pub(super) enum Action {
     System(Rect),
     Copy,
     Save,
+    ReviewField,
+    FinishEdit,
+    Review,
     Prepare,
 }
 
@@ -21,22 +24,8 @@ pub(super) struct Delivery {
 }
 
 impl Viewer {
-    fn share_needs_save(&self, tab: &Tab) -> bool {
-        !tab.has_destination
-            || tab.unsaved_on_load
-            || tab.session.as_ref().is_some_and(|session| {
-                session.dirty()
-                    || self.editor.draft.as_ref().is_some_and(|draft| {
-                        tab.selected_annotation.as_ref() == Some(&draft.id)
-                            && session
-                                .annotations
-                                .iter()
-                                .any(|mark| mark.id == draft.id && mark != draft)
-                    })
-            })
-            || self.content.has_pending_text_change(tab.id)
-            || self.pending_form_edits(tab.id)
-            || self.table.has_editor(tab.id)
+    fn share_editor_open(&self, tab: &Tab) -> bool {
+        self.table.has_editor(tab.id) || self.content.pending_text() == Some(tab.id)
     }
 
     pub(super) fn share_button(&self, ui: &mut egui::Ui) -> Option<Action> {
@@ -46,52 +35,120 @@ impl Viewer {
         );
         let anchor = response.rect;
         let mut chosen = None;
-        egui::Popup::menu(&response).show(|ui| {
-            let Some(tab) = self.tabs.get(self.active) else {
-                ui.close();
-                return;
-            };
-            let idle =
-                !self.saving && !self.content.busy && !self.organizer.busy && !self.signature_busy;
-            let needs_save = self.share_needs_save(tab);
-            let mut choices = Vec::new();
-            if cfg!(any(target_os = "macos", target_os = "windows")) {
-                choices.push((
-                    Icon::Share,
-                    "Share with apps…",
-                    Action::System(anchor),
-                    idle && !needs_save,
-                ));
-            }
-            choices.push((Icon::Copy, "Copy PDF", Action::Copy, idle && !needs_save));
-            if needs_save {
-                choices.push((
-                    Icon::Save,
-                    "Save PDF…",
-                    Action::Save,
-                    idle && tab.bytes.is_some(),
-                ));
-            }
-            choices.push((
-                Icon::Shield,
-                "Prepare for sharing…",
-                Action::Prepare,
-                idle && tab.session.is_some(),
-            ));
-            let width = ui::menu_width(ui, choices.iter().map(|(_, label, _, _)| (*label, None)));
-            if needs_save {
-                ui.weak("Save this PDF to share it.");
-            }
-            for (icon, label, action, enabled) in choices {
-                if ui
-                    .add_enabled(enabled, ui::MenuItem::new(icon, label).width(width))
-                    .clicked()
-                {
-                    chosen = Some(action);
+        egui::Popup::menu(&response)
+            .id(response
+                .id
+                .with(("share", self.tabs.get(self.active).map(|t| t.id))))
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let Some(tab) = self.tabs.get(self.active) else {
                     ui.close();
+                    return;
+                };
+                let idle = self.saving_tab.is_none()
+                    && !self.content.busy
+                    && !self.organizer.busy
+                    && !self.signature_busy;
+                let needs_save = self.document_needs_save(tab);
+                let editing = self.share_editor_open(tab);
+                let field = self.pending_form_edits(tab.id);
+                let ready = idle && !needs_save && !editing;
+                let width = ui::menu_width(ui, [("Prepare for sharing…", None)]).max(250.);
+                ui.set_width(width);
+                let (hint, color) = if self.saving_tab == Some(tab.id) {
+                    ("Saving PDF…", theme::accent())
+                } else if field {
+                    ("Apply the field changes first.", theme::warning())
+                } else if needs_save {
+                    ("Save the latest edits to share this PDF.", theme::warning())
+                } else if editing {
+                    ("Finish editing to share this PDF.", theme::warning())
+                } else {
+                    ("Saved PDF", theme::success())
+                };
+                ui.horizontal(|ui| {
+                    let (tile, _) = ui.allocate_exact_size(vec2(34., 38.), egui::Sense::hover());
+                    ui.painter().rect_filled(tile, 7., theme::accent_soft());
+                    ui::draw_icon(
+                        ui.painter(),
+                        tile.shrink2(vec2(7., 9.)),
+                        Icon::Document,
+                        theme::accent(),
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        ui.add(egui::Label::new(RichText::new(tab.name()).strong()).truncate())
+                            .on_hover_text(tab.path.display().to_string());
+                        ui.label(RichText::new(hint).size(11.5).color(color));
+                    });
+                });
+                let mut item = |ui: &mut egui::Ui, icon, label: &str, action, enabled| {
+                    if ui
+                        .add_enabled(enabled, ui::MenuItem::new(icon, label).width(width))
+                        .clicked()
+                    {
+                        // Keep the choices in place while saving. No system share or
+                        // clipboard action is performed until explicitly selected.
+                        if !matches!(action, Action::Save | Action::FinishEdit) {
+                            ui.close();
+                        }
+                        chosen = Some(action);
+                    }
+                };
+                if field {
+                    item(ui, Icon::Form, "Review field", Action::ReviewField, idle);
+                } else if needs_save {
+                    let label = if tab.has_destination {
+                        "Save changes"
+                    } else {
+                        "Save PDF…"
+                    };
+                    item(
+                        ui,
+                        Icon::Save,
+                        label,
+                        Action::Save,
+                        self.can_save_document(),
+                    );
+                } else if editing {
+                    item(ui, Icon::Check, "Finish editing", Action::FinishEdit, idle);
                 }
-            }
-        });
+                ui.separator();
+                if cfg!(any(target_os = "macos", target_os = "windows")) {
+                    item(
+                        ui,
+                        Icon::Share,
+                        "Share with apps…",
+                        Action::System(anchor),
+                        ready,
+                    );
+                }
+                item(ui, Icon::Copy, "Copy PDF", Action::Copy, ready);
+                ui.separator();
+                if let Some(session) = &tab.session {
+                    let count = session
+                        .annotations
+                        .iter()
+                        .filter(|a| mypdf_milestone0::review_tools::is_comment(a))
+                        .count();
+                    if count > 0 {
+                        item(
+                            ui,
+                            Icon::Note,
+                            &format!("Review comments ({count})"),
+                            Action::Review,
+                            idle && !editing && !field,
+                        );
+                    }
+                }
+                item(
+                    ui,
+                    Icon::Shield,
+                    "Prepare for sharing…",
+                    Action::Prepare,
+                    idle && !editing && !field && tab.session.is_some(),
+                );
+            });
         chosen
     }
 
@@ -103,6 +160,24 @@ impl Viewer {
     ) {
         match action {
             Action::Save => return self.action("save", ctx),
+            Action::ReviewField => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    self.focus_pending_form_edits(tab.id);
+                }
+                return;
+            }
+            Action::FinishEdit => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    if self.table.has_editor(tab.id) {
+                        self.finish_table_selection(ctx);
+                    } else if self.content.pending_text() == Some(tab.id) {
+                        self.content.new_commit = true;
+                        self.finish_new_text(ctx);
+                    }
+                }
+                return;
+            }
+            Action::Review => return self.action("review_comments", ctx),
             Action::Prepare => return self.request_sharing(),
             Action::Copy | Action::System(_) => {}
         }
@@ -113,7 +188,7 @@ impl Viewer {
             return;
         }
         let tab = &self.tabs[self.active];
-        if self.share_needs_save(tab) {
+        if self.document_needs_save(tab) || self.share_editor_open(tab) {
             self.status = Some(("Save this PDF before sharing it.".into(), true));
             return;
         }
@@ -141,7 +216,7 @@ impl Viewer {
                 ));
                 Ok(())
             })(),
-            _ => unreachable!("Save and prepare are handled before sharing files"),
+            _ => unreachable!("Only delivery actions reach this point"),
         };
         if let Err(error) = result {
             self.status = Some((format!("Could not share PDF: {error}"), true));

@@ -2720,7 +2720,10 @@ mod tests {
         assert!(app.pending_form_edits(first_tab));
         let before_save = app.tabs[0].session.as_ref().unwrap().source.clone();
         app.save_dialog(&ctx);
-        assert!(!app.saving, "save must not omit unapplied inspector edits");
+        assert!(
+            app.saving_tab.is_none(),
+            "save must not omit unapplied inspector edits"
+        );
         assert_eq!(app.tabs[0].session.as_ref().unwrap().source, before_save);
         assert!(app.pending_form_edits(first_tab));
         app.request_close(Some(first_tab), &ctx);

@@ -56,7 +56,7 @@ impl Viewer {
         }
         if self.content.busy
             || self.organizer.busy
-            || self.saving
+            || self.saving_tab.is_some()
             || self.digital.busy
             || self.signature_busy
         {

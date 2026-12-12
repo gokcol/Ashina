@@ -76,6 +76,49 @@ impl State {
     }
 }
 
+/// Reserve the action first so a long hint never pushes it onto a new row.
+fn workflow_message(
+    ui: &mut egui::Ui,
+    title: &str,
+    hint: &str,
+    action: Option<ActionButton<'_>>,
+) -> bool {
+    let font = ui::strong(ui, 14.);
+    let gap = ui.spacing().item_spacing.x;
+    let action = action.map(|button| {
+        let title_width = ui
+            .painter()
+            .layout_no_wrap(title.into(), font.clone(), theme::ink())
+            .size()
+            .x;
+        if title_width + gap + button.width(ui) <= ui.available_width() {
+            button
+        } else {
+            button.compact()
+        }
+    });
+    let width = (ui.available_width() - action.as_ref().map_or(0., |b| b.width(ui) + gap)).max(0.);
+    ui.allocate_ui_with_layout(
+        vec2(width, ui::control_height()),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(width);
+            let heading = ui.add(
+                egui::Label::new(RichText::new(title).font(font).color(theme::ink())).truncate(),
+            );
+            let detail =
+                ui.painter()
+                    .layout_no_wrap(hint.into(), FontId::proportional(13.), theme::ink());
+            if detail.size().x <= ui.available_width() {
+                ui.label(detail);
+            } else {
+                heading.on_hover_text(hint);
+            }
+        },
+    );
+    action.is_some_and(|button| ui.add(button).clicked())
+}
+
 impl Viewer {
     pub(super) fn signature_fields_visible(&self) -> bool {
         self.editor.mode == editing::Mode::Sign
@@ -94,11 +137,14 @@ impl Viewer {
             return;
         };
         let placing = self.editor.tool == editing::Tool::SignArea;
+        let signing = self.digital.signing_tab == Some(tab.id);
+        let mut field_count = 0;
         let next_field = self
             .signature_fields_visible()
             .then(|| {
                 tab.empty_signature_fields()
                     .filter_map(|field| Some((field.page?, field.rect?[1])))
+                    .inspect(|_| field_count += 1)
                     .min_by(|a, b| {
                         (a.0 < tab.page)
                             .cmp(&(b.0 < tab.page))
@@ -107,7 +153,12 @@ impl Viewer {
                     })
             })
             .flatten();
-        let (title, hint) = if self.digital.signing_tab == Some(tab.id) {
+        let field_summary = match field_count {
+            0 => String::new(),
+            1 => "1 empty signature field".into(),
+            n => format!("{n} empty signature fields"),
+        };
+        let (title, hint) = if signing {
             (
                 "Signing and saving a copy…",
                 "Your original PDF stays open.",
@@ -116,12 +167,12 @@ impl Viewer {
             if next_field.is_some() {
                 (
                     "Place your digital signature",
-                    "Choose a field, click to place, or drag to size the box.",
+                    "Choose a field, click to place or drag to size · Esc cancels",
                 )
             } else {
                 (
                     "Place your digital signature",
-                    "Click the page to place a box, or drag to choose its size.",
+                    "Click to place a box or drag to choose its size · Esc cancels",
                 )
             }
         } else if self.digital_docked() {
@@ -133,11 +184,21 @@ impl Viewer {
             ("Review your digital signature", hint)
         } else if next_field.is_some() {
             (
-                "Digital signature field available",
-                "Click a highlighted Sign here box on the page.",
+                field_summary.as_str(),
+                "Choose a highlighted “Sign here” box to review your signature.",
             )
         } else {
             return;
+        };
+        let destination = next_field.map(|(page, _)| format!("Go to field · p. {}", page + 1));
+        let action = if signing {
+            None
+        } else if placing {
+            Some(ActionButton::new(Icon::Close, "Cancel placement"))
+        } else {
+            destination
+                .as_deref()
+                .map(|label| ActionButton::new(Icon::Right, label).primary())
         };
         ui.add_space(3.);
         let clicked = egui::Frame::new()
@@ -147,30 +208,16 @@ impl Viewer {
             .inner_margin(egui::Margin::symmetric(12, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    if self.digital.signing_tab == Some(tab.id) {
+                ui.spacing_mut().interact_size.y = ui::control_height();
+                ui.horizontal(|ui| {
+                    if signing {
                         ui.spinner();
                     } else {
                         let (icon, _) =
                             ui.allocate_exact_size(vec2(19., 19.), egui::Sense::hover());
                         ui::draw_icon(ui.painter(), icon, Icon::Shield, theme::accent());
                     }
-                    ui.label(
-                        RichText::new(title)
-                            .font(ui::strong(ui, 14.))
-                            .color(theme::ink()),
-                    );
-                    ui.label(RichText::new(hint).size(13.).color(theme::ink()));
-                    if placing {
-                        ui.add(ActionButton::new(Icon::Close, "Cancel placement").compact())
-                            .on_hover_text("Esc")
-                            .clicked()
-                    } else if next_field.is_some() && self.digital.signing_tab != Some(tab.id) {
-                        ui.add(ActionButton::new(Icon::Right, "Go to field").compact())
-                            .clicked()
-                    } else {
-                        false
-                    }
+                    workflow_message(ui, title, hint, action)
                 })
                 .inner
             })
@@ -525,20 +572,38 @@ mod tests {
     }
 
     #[test]
-    fn sign_mode_reveals_a_form_field_and_reviews_it_at_its_exact_position() {
+    fn sign_mode_finds_fields_then_reviews_the_chosen_one_at_its_exact_position() {
         use mypdf_milestone0::form_design::{self, FieldType, Properties};
+        use mypdf_milestone0::pages::{self, Operation};
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
         let page = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let pages = pages::apply(
+            &page,
+            &Operation::InsertBlank {
+                at: 1,
+                width: 500.,
+                height: 700.,
+            },
+        )
+        .unwrap();
         let region = [100., 120., 320., 170.];
         let (pdf, _) = form_design::add(
-            &page,
-            0,
+            &pages,
+            1,
             region,
             FieldType::Signature,
             &Properties::new(FieldType::Signature, "Approval"),
+        )
+        .unwrap();
+        let (pdf, _) = form_design::add(
+            &pdf,
+            1,
+            [100., 320., 320., 370.],
+            FieldType::Signature,
+            &Properties::new(FieldType::Signature, "Reviewer"),
         )
         .unwrap();
         app.open_memory(PathBuf::from("Approval.pdf"), pdf, &ctx);
@@ -556,17 +621,79 @@ mod tests {
             frame(&mut app, &ctx, vec![]);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(bounds(&mut app, &ctx, "Go to field").len(), 1);
+        let go = bounds(&mut app, &ctx, "Go to field · p. 2");
+        assert_eq!(go.len(), 1);
+        let output = frame(&mut app, &ctx, vec![]);
+        assert!(
+            output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("2 empty signature fields"))
+        );
+        assert_eq!(app.tabs[0].page, 0, "Showing fields must not move the PDF");
+        click(&mut app, &ctx, go[0]);
         let arm = bounds(&mut app, &ctx, "Digital Sign")[0];
+        assert_eq!(app.tabs[0].page, 1);
+        assert!(!app.digital.open && !app.digital.busy);
+        assert!(app.signature_preview_region().is_none());
         click(&mut app, &ctx, arm);
         let field = bounds(&mut app, &ctx, "Sign here · Approval")[0];
         click(&mut app, &ctx, field);
         assert_eq!(
             app.signature_preview_region(),
-            Some((app.tabs[0].id, 0, region))
+            Some((app.tabs[0].id, 1, region))
         );
         assert!(app.digital_docked());
         assert!(bounds(&mut app, &ctx, "Sign here · Approval").is_empty());
         assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+    }
+
+    #[test]
+    fn field_navigation_keeps_a_single_row_and_an_accessible_destination() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let _app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let label = "Go to field · p. 3";
+        for width in [240., 1100.] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 120.))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        ui.spacing_mut().interact_size.y = ui::control_height();
+                        let row = ui.horizontal(|ui| {
+                            workflow_message(
+                                ui,
+                                "1 empty signature field",
+                                "Choose a highlighted “Sign here” box to review your signature.",
+                                Some(ActionButton::new(Icon::Right, label).primary()),
+                            )
+                        });
+                        assert!(row.response.rect.height() <= ui::control_height() + 1.);
+                        assert!(
+                            row.response.rect.width() <= width + 1.,
+                            "{width}: {:?}",
+                            row.response.rect
+                        );
+                    });
+            });
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            let button = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .unwrap();
+            let button_width = button.1.bounds().unwrap().width() as f32;
+            if width < 300. {
+                assert_eq!(button_width, ui::control_height());
+            } else {
+                assert!(button_width > ui::control_height());
+            }
+        }
     }
 }

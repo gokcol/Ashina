@@ -857,6 +857,11 @@ impl ContentState {
                         if block.masks.iter().all(|mask| contains(rect, *mask)))
             })
     }
+    /// An empty, newly placed block is already an editor, even before it has
+    /// any text to commit.
+    pub(super) fn text_editor_active(&self) -> bool {
+        self.existing.is_some() || (self.add_target.is_some() && self.new_placed)
+    }
     pub(super) fn pending_text(&self) -> Option<u64> {
         if let Some(text) = &self.existing {
             return Some(text.key.0);
@@ -2100,6 +2105,52 @@ impl Viewer {
                 });
             });
     }
+    fn text_inspector_heading(&mut self, ui: &mut egui::Ui, title: &str) {
+        ui.spacing_mut().item_spacing = vec2(8., 8.);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).size(18.).family(ui::semibold()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(ActionButton::new(Icon::Close, "Hide text panel").compact())
+                    .clicked()
+                {
+                    self.inspector = false;
+                }
+            });
+        });
+    }
+
+    /// Keep the actions outside the properties scroll area. The two editors
+    /// handle cancellation separately to preserve the active placement tool.
+    fn text_edit_actions(&mut self, ui: &mut egui::Ui, enabled: bool) -> bool {
+        let can_apply = self.content.existing.is_some() || !self.content.new_text.trim().is_empty();
+        let cancel = ui
+            .horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        enabled && can_apply,
+                        ActionButton::new(Icon::Check, "Done").primary(),
+                    )
+                    .on_hover_text("Apply this edit to the page")
+                    .clicked()
+                {
+                    self.content.new_commit = true;
+                }
+                ui.add_enabled(enabled, ActionButton::new(Icon::Left, "Cancel"))
+                    .on_hover_text("Discard this edit")
+                    .clicked()
+            })
+            .inner;
+        ui.label(
+            RichText::new("Drag to move · Shift-drag to select")
+                .size(12.)
+                .color(theme::muted()),
+        )
+        .on_hover_text("Drag a side handle to change the width. Height follows the text.");
+        ui.separator();
+        cancel
+    }
+
     fn new_text_panel(&mut self, ctx: &egui::Context) {
         self.content.sync_new_styles();
         let editable = !self.content.busy
@@ -2109,20 +2160,25 @@ impl Viewer {
                 .get(self.active)
                 .is_some_and(|t| t.session.as_ref().is_some_and(|s| s.editable));
         egui::SidePanel::right("new_text_panel").default_width(270.).width_range(250.0..=340.0).resizable(true).frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.)).show(ctx,|ui| {
-            ui.spacing_mut().item_spacing=vec2(8.,10.);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Text").size(17.).family(ui::semibold()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| { if ui.add(ActionButton::new(Icon::Close, "Hide text panel").compact()).clicked() { self.inspector=false; } });
-            });
-            ui.add_space(8.);
-            let (sample,_) = ui.allocate_exact_size(vec2(ui.available_width(),96.),egui::Sense::hover());
-            ui.painter().rect_filled(sample,7.,Color32::WHITE);
-            ui.painter().rect_stroke(sample,7.,Stroke::new(1.,Color32::from_rgb(222,223,229)),egui::StrokeKind::Inside);
-            let rgb=self.content.new_color;
-            let color=Color32::from_rgb((rgb[0]*255.) as u8,(rgb[1]*255.) as u8,(rgb[2]*255.) as u8);
-            ui.painter().text(sample.center(),egui::Align2::CENTER_CENTER,"Sample",self.content.text_font(self.content.new_size.clamp(18.,32.)),color);
-            ui.add_space(10.);
+            self.text_inspector_heading(ui, if self.content.new_placed { "New text" } else { "Add text" });
+            if self.content.new_placed {
+                if self.text_edit_actions(ui, editable) {
+                    self.content.clear_new_text();
+                    self.content.new_placed = false;
+                    self.content.next_text = None;
+                }
+            } else {
+                let (sample, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), egui::Sense::hover());
+                ui.painter().rect_filled(sample, 7., Color32::WHITE);
+                ui.painter().rect_stroke(sample, 7., Stroke::new(1., theme::line()), egui::StrokeKind::Inside);
+                let rgb = self.content.new_color;
+                let color = Color32::from_rgb((rgb[0]*255.) as u8, (rgb[1]*255.) as u8, (rgb[2]*255.) as u8);
+                ui.painter().text(sample.center(), egui::Align2::CENTER_CENTER, "Sample", self.content.text_font(self.content.new_size.clamp(18., 32.)), color);
+                ui.label(RichText::new("Click blank space to add text or click existing text to edit it.").size(12.).color(theme::muted()));
+            }
+            if self.content.pending_text_hit.is_some() { ui.spinner(); ui.label("Detecting text…"); }
             egui::ScrollArea::vertical().id_salt("new_text_properties_scroll").show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8., 10.);
             ui.add_enabled_ui(editable,|ui| {
                 formatting::panel(ui, &self.content.new_text, &mut self.content.new_spans, &self.content.new_selection,
                     &mut self.content.new_font, &mut self.content.new_size, &mut self.content.new_color, &mut self.content.new_alignment);
@@ -2140,15 +2196,8 @@ impl Viewer {
                             }
                         }
                     });
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!self.content.new_text.trim().is_empty(),ActionButton::new(Icon::Check,"Done").primary()).clicked() { self.content.new_commit=true; }
-                        if ui.add(ActionButton::new(Icon::Left,"Cancel")).clicked() { self.content.clear_new_text(); self.content.new_placed=false; self.content.next_text=None; }
-                    });
                 }
             });
-            ui.add_space(8.);
-            ui.label(RichText::new(if self.content.new_placed { "Type on the page. Drag inside the box to move; drag the side circles to change width. Height follows the lines. Hold Shift while dragging to select text. Click elsewhere, press Esc or ⌘Return to finish." } else { "Click existing text to edit it, or click blank space to add text. Clicking outside finishes the current edit; click again to begin another." }).size(12.).color(theme::muted()));
-            if self.content.pending_text_hit.is_some() { ui.spinner(); ui.label("Detecting text…"); }
             if let Some(hint) = &self.content.selection_hint { ui.label(RichText::new(hint).small().color(theme::muted())); }
             });
         });
@@ -2970,12 +3019,11 @@ impl Viewer {
         egui::SidePanel::right("content_inspector").default_width(290.).width_range(270.0..=380.0).resizable(true)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(if self.content.existing.is_some() { "Text" } else { "Edit PDF" }).size(18.).family(ui::semibold()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(ActionButton::new(Icon::Close, "Hide text panel").compact()).clicked() { self.inspector = false; }
-                    });
-                });
+                let editing = self.content.existing.as_ref().is_some_and(|draft| current == Some((draft.key.0, draft.key.2)));
+                self.text_inspector_heading(ui, if editing { "Edit text" } else { "Edit PDF" });
+                if editing {
+                    cancel = self.text_edit_actions(ui, !self.content.busy);
+                }
                 egui::ScrollArea::vertical().id_salt("text_inspector_scroll").show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(8., 10.);
                     ui.add_space(12.);
@@ -3050,15 +3098,6 @@ impl Viewer {
                                 *draft = replacement;
                             }
                         }
-                        ui.add_space(18.);
-                        ui.add_enabled_ui(!self.content.busy, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.add(ActionButton::new(Icon::Check,"Done").primary()).clicked() { self.content.new_commit = true; }
-                                cancel = ui.add(ActionButton::new(Icon::Left,"Cancel")).clicked();
-                            });
-                        });
-                        ui.add_space(14.);
-                        ui.label(RichText::new("Type on the page. Drag inside the box to move. Shift-drag selects text. Click outside, press Esc or ⌘Return to finish.").size(12.).color(theme::muted()));
                     } else {
                         let empty = !has_text_layer && self.content.inspection.as_ref().is_some_and(|info| info.text.as_ref().is_ok_and(|runs| runs.is_empty()));
                         if empty {
@@ -9404,6 +9443,51 @@ mod tests {
         assert_eq!(app.content.format, Format::Jpeg);
         assert!(!app.inspector);
         app.content.busy = false;
+    }
+
+    #[test]
+    fn text_inspector_keeps_actions_visible_and_guidance_tracks_the_edit() {
+        let (mut app, ctx, source) = keyboard_fixture();
+        ctx.enable_accesskit();
+        let id = app.tabs[0].id;
+        app.content.add_target = Some((id, 0));
+        assert!(app.tool_guidance().contains("blank space"));
+        app.content
+            .place_text(id, 0, [30., 40.], app.tabs[0].pages[0]);
+        assert!(app.tool_guidance().contains("empty box"));
+        app.content.new_text = "Draft".into();
+
+        for existing in [false, true] {
+            if existing {
+                app.content.clear_new_text();
+                app.content.new_placed = false;
+                app.content.existing = Some(keyboard_run(&app, &source));
+            }
+            let guidance = app.tool_guidance();
+            assert!(guidance.contains("Esc") && guidance.contains("Cancel discards"));
+            assert!(guidance.contains(if cfg!(target_os = "macos") {
+                "⌘Return"
+            } else {
+                "Ctrl+Enter"
+            }));
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(720., 320.))),
+                    ..Default::default()
+                },
+                |ctx| app.content_panel(ctx),
+            );
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            for label in ["Done", "Cancel"] {
+                let mut matches = nodes.iter().filter(|(_, node)| node.label() == Some(label));
+                let bounds = matches.next().expect("text action").1.bounds().unwrap();
+                assert!(matches.next().is_none(), "Duplicate {label}");
+                assert!(
+                    bounds.y0 >= 0. && bounds.y1 <= 120. && bounds.x1 <= 720.,
+                    "{label} must fit under the header: {bounds:?}"
+                );
+            }
+        }
     }
 
     #[test]
