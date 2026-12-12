@@ -162,7 +162,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             C("sign_digital", "Digital Sign"),
             C("sign_quick", "Quick Sign"),
             S,
-            C("sign_manage", "Manage Signs…"),
+            C("sign_manage", "Manage signatures…"),
             C("validate", "Validate Signatures…"),
         ],
     ),

@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 mod manager;
 use manager::{Look, ManagerState, SavedSignature};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Hash)]
 pub(super) enum Panel {
     Interface,
     Touch,
@@ -288,6 +288,8 @@ enum Event {
 struct ImportDraft {
     path: PathBuf,
     password: Zeroizing<String>,
+    signature: Option<String>,
+    focus: bool,
 }
 struct ExportDraft {
     entry: Entry,
@@ -675,22 +677,90 @@ impl DigitalState {
         self.catalogue_hash = Sha256::digest(raw).to_vec();
         Ok(())
     }
-    fn remember(&mut self, mut entry: Entry) {
+    fn register_entry(&mut self, mut entry: Entry) -> String {
         let existing = self
             .entries
             .iter()
             .position(|e| e.info.sha256 == entry.info.sha256 && e.source == entry.source);
         if let Some(i) = existing {
             entry.id = self.entries[i].id.clone();
-            self.entries[i] = entry.clone();
+            self.entries[i] = entry;
+            self.entries[i].id.clone()
         } else {
-            self.entries.push(entry.clone());
+            let id = entry.id.clone();
+            self.entries.push(entry);
+            id
         }
-        self.selected = Some(entry.id);
+    }
+    fn remember(&mut self, entry: Entry) {
+        self.selected = Some(self.register_entry(entry));
         if let Err(e) = self.save_catalogue() {
             self.error = Some(format!(
                 "The identity is available for this session, but its reference could not be saved: {e:#}"
             ));
+        }
+    }
+    fn begin_import(&mut self, path: PathBuf) {
+        self.message.clear();
+        self.error = None;
+        self.import = Some(ImportDraft {
+            path,
+            password: Zeroizing::default(),
+            signature: if self.panel == Panel::Signatures {
+                self.manager.selected.clone()
+            } else {
+                None
+            },
+            focus: true,
+        });
+    }
+    fn finish_import(&mut self, entries: Vec<Entry>) {
+        let Some(draft) = self.import.take() else {
+            return;
+        };
+        // An import from Digital IDs adds to the library only. A file with several
+        // identities or a restricted certificate always needs an explicit choice.
+        let candidate = match entries.as_slice() {
+            [entry] if entry.eligible && entry.purpose() == CertificatePurpose::GeneralSigning => {
+                Some(entry.reference())
+            }
+            _ => None,
+        };
+        let selectable = entries.iter().any(|entry| entry.eligible);
+        for entry in entries {
+            self.register_entry(entry);
+        }
+        let target = self
+            .signatures
+            .iter_mut()
+            .find(|s| Some(&s.id) == draft.signature.as_ref());
+        self.message = match (target, candidate) {
+            (Some(signature), Some(identity)) if signature.identity.is_none() => {
+                signature.identity = Some(identity);
+                let name = signature.name.clone();
+                if self.default_signature.as_ref() == Some(&signature.id) {
+                    self.sign_password = Zeroizing::default();
+                    self.apply_default_signature();
+                    self.select_default();
+                }
+                format!("Digital ID added to “{name}”.")
+            }
+            _ if !selectable => {
+                "This file has no usable signing ID. Check the details in Digital IDs.".into()
+            }
+            (Some(signature), _) if signature.identity.is_none() => {
+                "File imported. Choose the digital ID to use for this signature.".into()
+            }
+            (Some(_), _) => "File imported. Your current signing ID is unchanged.".into(),
+            (None, _) => "File imported. Select a digital ID to use it in a signature.".into(),
+        };
+        if let Err(e) = self.save_catalogue() {
+            self.message.clear();
+            self.error = Some(format!(
+                "The import is available only in this session. {e:#}"
+            ));
+        } else if !selectable {
+            self.error = Some(std::mem::take(&mut self.message));
         }
     }
     fn is_default(&self, entry: &Entry) -> bool {
@@ -1078,13 +1148,7 @@ impl Viewer {
             self.digital.busy = false;
             self.digital.signing_tab = None;
             match event {
-                Event::Imported(entries) => {
-                    for entry in entries {
-                        self.digital.remember(entry);
-                    }
-                    self.digital.import = None;
-                    self.digital.message = "Identity references imported. Passphrases and private keys are not stored in settings.".into();
-                }
+                Event::Imported(entries) => self.digital.finish_import(entries),
                 Event::Certificate(entry) => {
                     self.digital.remember(entry);
                     self.digital.message =
@@ -1398,6 +1462,15 @@ impl Viewer {
             self.digital.save_if_dirty();
             return;
         }
+        let docked = self.digital_docked();
+        if !docked
+            && self.editor.signature_open
+            && (self.editor.signature_manage_only || self.digital.adopt_asset)
+        {
+            // Let the creator own the window until the user saves or cancels.
+            return;
+        }
+        self.import_id_prompt(ctx);
         let mut close = false;
         let mut can_sign = false;
         let mut ink_place = None;
@@ -1415,12 +1488,18 @@ impl Viewer {
             self.digital.panel = Panel::Interface;
         }
         let settings = !matches!(self.digital.panel, Panel::Sign | Panel::Validate);
-        let docked = self.digital_docked();
+        let standalone = settings && !docked && self.digital.manager.standalone;
+        let standalone_editor = standalone && self.digital.editing_signature();
         let mut body = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing.y = 6.;
             let previous_panel = self.digital.panel;
+            let content_start = ui.cursor().top();
             if !docked {
-                if settings {
+                if standalone {
+                    if !standalone_editor {
+                        self.digital.signature_navigation(ui);
+                    }
+                } else if settings {
                     if ctx.content_rect().height() >= 700. {
                         let (icon, title, subtitle) = match self.digital.panel {
                             Panel::Interface => (
@@ -1536,13 +1615,19 @@ impl Viewer {
                 self.digital.error = None;
                 self.digital.message.clear();
             }
-            let preview_top = ui.cursor().top();
-            if self.digital.panel == Panel::Signatures {
+            let editing_design = self.digital.editing_signature()
+                || (docked && self.digital.panel == Panel::Signatures);
+            if editing_design {
+                if !standalone && !docked {
+                    self.digital.back_to_library(ui);
+                }
                 self.digital.pinned_preview(ui, &assets, docked);
             }
-            let preview_height = ui.cursor().top() - preview_top;
+            let header_height = ui.cursor().top() - content_start;
             let body_height = if docked {
                 (ui.available_height() - 105.).max(80.)
+            } else if standalone || editing_design {
+                (ctx.content_rect().height() - header_height - 190.).clamp(90., 520.)
             } else {
                 (ctx.content_rect().height()
                     - if settings && ctx.content_rect().height() >= 700. {
@@ -1550,7 +1635,6 @@ impl Viewer {
                     } else {
                         240.
                     }
-                    - preview_height
                     - if settings
                         && !matches!(
                             self.digital.panel,
@@ -1564,15 +1648,16 @@ impl Viewer {
                 .clamp(80., 560.)
             };
             let body_height = body_height.min((ctx.content_rect().height() - 240.).max(80.));
+            let fixed_height = settings && !standalone;
             egui::ScrollArea::vertical()
-                .id_salt("digital_manager_body")
+                .id_salt(("digital_manager_body", standalone, self.digital.panel, editing_design, self.digital.manager.selected.as_deref().filter(|_| editing_design)))
                 .max_height(body_height)
-                .min_scrolled_height(if settings { body_height } else { 64. })
+                .min_scrolled_height(if fixed_height { body_height } else { 64. })
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                 ui.spacing_mut().interact_size.y = ui::target_size(28.);
                 ui.spacing_mut().button_padding.y = 5.;
-                if settings {
+                if fixed_height {
                     ui.set_min_height(body_height);
                 }
                 #[cfg(test)]
@@ -1582,7 +1667,7 @@ impl Viewer {
                         (ui.clip_rect(), ui.min_rect().top()),
                     )
                 });
-                if self.digital.busy {
+                if self.digital.busy && self.digital.import.is_none() {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
@@ -1591,7 +1676,7 @@ impl Viewer {
                         );
                     });
                 }
-                for error in [&self.digital.error, &self.digital.catalogue_error]
+                for error in [self.digital.error.as_ref().filter(|_| self.digital.import.is_none()), self.digital.catalogue_error.as_ref()]
                     .into_iter()
                     .flatten()
                 {
@@ -1600,7 +1685,7 @@ impl Viewer {
                 if !self.digital.message.is_empty() {
                     ui::callout(ui, ui::Tone::Success, &self.digital.message);
                 }
-                if self.digital.scanning {
+                if self.digital.scanning && self.digital.panel != Panel::Ink {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
@@ -1609,7 +1694,7 @@ impl Viewer {
                         );
                     });
                 }
-                if let Some(error) = &self.digital.store_error {
+                if let Some(error) = &self.digital.store_error && self.digital.panel != Panel::Ink {
                     ui::callout(ui, ui::Tone::Danger, error);
                 }
                 ui.add_enabled_ui(!self.digital.busy, |ui| match self.digital.panel {
@@ -1630,51 +1715,23 @@ impl Viewer {
                     Panel::Styles => styles::settings(ui),
                     Panel::Touch => touch_tools::settings(ui),
                     Panel::Ink => {
-                        self.sign_tools.placement_settings(ui, true);
                         ink_place = self.digital.ink_panel(ui, &mut self.editor, &assets, active.is_some_and(|t| t.session.as_ref().is_some_and(|s| s.editable)));
+                        if self.digital.has_ink_selection() {
+                            let name = assets.iter().find(|a| self.digital.ink_is_default(&a.id)).map(|a| a.name.as_str());
+                            self.sign_tools.placement_settings(ui, true, name);
+                        }
                     }
                     Panel::Signatures => {
-                        if !docked { self.sign_tools.placement_settings(ui, false); }
                         self.digital.signatures_panel(ui, &mut self.editor, &assets, &mut action, docked);
+                        if !docked && !self.digital.manager.editing && !self.digital.signatures.is_empty() {
+                            let name = self.digital.default_signature()
+                                .filter(|s| self.digital.signer_of(s).is_some() && s.layout().is_some())
+                                .map(|s| s.name.as_str());
+                            self.sign_tools.placement_settings(ui, false, name);
+                        }
                     }
                     Panel::Identities => {
                         self.digital.identities_panel(ui, &mut self.editor, &mut action);
-                        let mut cancel = false;
-                        if let Some(import) = &mut self.digital.import {
-                            ui::section(ui, "Unlock identity", |ui| {
-                                let name = import
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
-                                let r = ui::field(ui, &format!("Passphrase for {name}"), |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut *import.password)
-                                            .margin(ui::FIELD_MARGIN)
-                                            .password(true)
-                                            .desired_width(f32::INFINITY)
-                                            .hint_text("Identity passphrase")
-                                            .char_limit(1024),
-                                    )
-                                });
-                                self.editor.text_editing |= r.has_focus();
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .add(ActionButton::new(Icon::Check, "Unlock and import").primary())
-                                        .clicked()
-                                    {
-                                        action = Some(Action::Unlock);
-                                    }
-                                    cancel = ui
-                                        .add(ActionButton::new(Icon::Close, "Cancel import"))
-                                        .clicked();
-                                });
-                            });
-                        }
-                        if cancel {
-                            self.digital.import = None;
-                        }
                         if self.digital.creating {
                             ui::section(ui, "Create personal digital ID", |ui| {
                                 let mut focus = false;
@@ -1823,7 +1880,7 @@ impl Viewer {
                                 ui::callout(
                                     ui,
                                     ui::Tone::Info,
-                                    "Create a signature first: choose your digital ID and how it looks.",
+                                    "Create your digital signature first. You’ll choose a digital ID and preview how it looks.",
                                 );
                                 if ui.add(ActionButton::new(Icon::Plus, "Create a signature").primary()).clicked() {
                                     self.digital.panel = Panel::Signatures;
@@ -1904,6 +1961,7 @@ impl Viewer {
                                     );
                                     if ui.add(ActionButton::new(Icon::Pen, "Edit signature")).clicked() {
                                         self.digital.panel = Panel::Signatures;
+                                        self.digital.manager.editing = true;
                                         self.digital.manager.selected = Some(signature.id.clone());
                                     }
                                 }
@@ -2265,7 +2323,40 @@ impl Viewer {
                     }
                 });
             });
-            if !settings || docked || self.digital.panel == Panel::Signatures {
+            if standalone_editor {
+                ui::dialog_footer(ui, |ui| {
+                    if ui
+                        .add_enabled(
+                            !self.digital.busy,
+                            ActionButton::new(Icon::Check, "Done").primary(),
+                        )
+                        .clicked()
+                    {
+                        self.digital.save_if_dirty();
+                        self.digital.manager.editing = false;
+                        self.digital.message.clear();
+                    }
+                    if self.digital.error.is_none() && self.digital.catalogue_error.is_none() {
+                        ui.weak("Changes save automatically");
+                    }
+                });
+            } else if standalone && self.digital.panel == Panel::Signatures && !editing_design {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    for (target, icon, title) in [
+                        (Panel::Identities, Icon::Person, "Digital IDs"),
+                        (Panel::Trusted, Icon::Lock, "Trusted certificates"),
+                    ] {
+                        if ui
+                            .add_enabled(!self.digital.busy, ActionButton::new(icon, title))
+                            .clicked()
+                        {
+                            self.digital.panel = target;
+                            self.digital.message.clear();
+                        }
+                    }
+                });
+            } else if !settings || docked || editing_design {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if !settings
@@ -2274,6 +2365,7 @@ impl Viewer {
                             .clicked()
                     {
                         self.digital.manager.selected = self.digital.manager.sign_with.clone();
+                        self.digital.manager.editing = true;
                         self.digital.panel = Panel::Signatures;
                     }
                     if docked && settings && ui.button("Back to signing").clicked() {
@@ -2295,7 +2387,15 @@ impl Viewer {
                         {
                             action = Some(Action::Sign)
                         }
-                        Panel::Signatures => self.digital.signature_actions(ui),
+                        Panel::Signatures => {
+                            self.digital.signature_actions(ui);
+                            if !docked
+                                && self.digital.error.is_none()
+                                && self.digital.catalogue_error.is_none()
+                            {
+                                ui.weak("Changes save automatically");
+                            }
+                        }
                         Panel::Validate
                             if ui
                                 .add_enabled(
@@ -2335,7 +2435,11 @@ impl Viewer {
                     body(ui);
                 });
         } else {
-            let window = egui::Window::new(if settings {
+            let window = egui::Window::new(if standalone_editor {
+                "Edit digital signature"
+            } else if standalone {
+                "Manage signatures"
+            } else if settings {
                 "Settings"
             } else {
                 "Digital Signature"
@@ -2363,6 +2467,8 @@ impl Viewer {
         open &= !close;
         if !open {
             self.digital.save_if_dirty();
+            self.digital.manager.standalone = false;
+            self.digital.manager.editing = false;
             self.digital.sign_password = Zeroizing::new(String::new());
             self.digital.create_password = Zeroizing::new(String::new());
             self.digital.create_confirm = Zeroizing::new(String::new());
@@ -2374,8 +2480,12 @@ impl Viewer {
             self.digital.confirm_delete(ctx);
             self.digital.confirm_ink_delete(ctx, &mut self.editor);
         }
-        if let Some(asset) = ink_place {
+        if let Some(asset) = ink_place
+            && self.prepare_signing_tool("sign_ink")
+        {
             self.digital.open = false;
+            self.digital.manager.standalone = false;
+            self.digital.quick = false;
             self.home.visible = false;
             self.place_saved_signature(asset);
         }
@@ -2609,10 +2719,14 @@ impl Viewer {
             self.digital.open = true;
             self.digital.panel = Panel::Signatures;
             self.digital.error = Some(match self.digital.default_signature() {
-                None => "Quick Sign needs a signature. Create one: choose your digital ID and how it looks.".into(),
-                Some(s) => format!("“{}” needs a digital ID that is available now. Choose one under “Signs with”.", s.name),
+                None => "Create a digital signature to use Quick Sign.".into(),
+                Some(s) => format!(
+                    "Choose an available ID under “Digital ID” to use “{}” with Quick Sign.",
+                    s.name
+                ),
             });
             self.digital.manager.selected = self.digital.default_signature.clone();
+            self.digital.manager.editing = self.digital.manager.selected.is_some();
             return;
         };
         let nothing = self
@@ -2626,6 +2740,7 @@ impl Viewer {
             self.digital.open = true;
             self.digital.panel = Panel::Signatures;
             self.digital.manager.selected = self.digital.default_signature.clone();
+            self.digital.manager.editing = true;
             self.digital.error = Some(
                 "Choose what your signature shows: your name, the date, a note or an image.".into(),
             );
@@ -2781,6 +2896,73 @@ impl Viewer {
             None => {}
         }
     }
+    /// Shared by the signature editor (including docked placement) and Digital IDs.
+    fn import_id_prompt(&mut self, ctx: &egui::Context) {
+        let Some(draft) = &mut self.digital.import else {
+            return;
+        };
+        let busy = self.digital.busy;
+        let mut unlock = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::new("import_digital_id"))
+            .frame(ui::modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(ui::dialog_width(ctx, 380.));
+                ui::title(ui, "Unlock your digital ID", 17.);
+                ui.add_space(6.);
+                ui::dialog_body(ui, "import_id_body", 270., |ui| {
+                    let name = draft.path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.label(RichText::new(name).strong());
+                    ui.weak("Keep this file in place for future signing. Ashina does not save the password.");
+                    ui.add_space(6.);
+                    let field = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut *draft.password)
+                            .margin(ui::FIELD_MARGIN)
+                            .password(true)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("File password")
+                            .char_limit(1024),
+                    );
+                    if !busy && std::mem::take(&mut draft.focus) {
+                        field.request_focus();
+                    }
+                    // Prevent undo in a later prompt from restoring this password.
+                    if let Some(mut state) = egui::TextEdit::load_state(ctx, field.id) {
+                        state.clear_undoer();
+                    }
+                    self.editor.text_editing |= field.has_focus();
+                    unlock = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if busy {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Checking the file…");
+                        });
+                    } else if let Some(error) = &self.digital.error {
+                        ui::callout(ui, ui::Tone::Danger, error);
+                    }
+                });
+                ui::dialog_footer(ui, |ui| {
+                    unlock |= ui
+                        .add_enabled(
+                            !busy,
+                            ActionButton::new(Icon::Import, "Unlock and import").primary(),
+                        )
+                        .clicked();
+                    cancel = ui
+                        .add_enabled(!busy, ActionButton::new(Icon::Close, "Cancel"))
+                        .clicked();
+                });
+            });
+        if !busy {
+            if cancel || modal.should_close() {
+                self.digital.import = None;
+                self.digital.error = None;
+            } else if unlock {
+                self.digital_action(Action::Unlock, ctx);
+            }
+        }
+    }
     fn digital_action(&mut self, action: Action, ctx: &egui::Context) {
         if self.digital.busy {
             return;
@@ -2793,18 +2975,16 @@ impl Viewer {
                         .set_title("Import signing identity")
                         .add_filter("PKCS#12 identity", &["p12", "pfx"]),
                 ) {
-                    self.digital.import = Some(ImportDraft {
-                        path,
-                        password: Zeroizing::new(String::new()),
-                    });
+                    self.digital.begin_import(path);
                 }
             }
             Action::Unlock => {
                 if let Some(import) = &mut self.digital.import {
                     let path = import.path.clone();
                     let password = std::mem::take(&mut import.password);
+                    import.focus = true;
                     self.digital.spawn(ctx, move || {
-                        let data = bounded_read(&path, 16 * 1024 * 1024)?;
+                        let data = Zeroizing::new(bounded_read(&path, 16 * 1024 * 1024)?);
                         Ok(Event::Imported(
                             identity::inspect_pkcs12(&data, &password)?
                                 .into_iter()
@@ -3207,6 +3387,20 @@ impl DigitalState {
         self.open = false;
         self.quick_prompt = true;
     }
+    pub(super) fn preview_manager(&mut self, scene: &str) {
+        self.manager.standalone = true;
+        self.open = true;
+        self.panel = if scene == "ManageInk" || scene == "ManageEmpty" {
+            Panel::Ink
+        } else {
+            Panel::Signatures
+        };
+        self.manager.editing = scene == "MySignaturesEditor";
+        if scene == "ManageSetup" {
+            self.add_signature(None);
+        }
+    }
+
     /// Visual QA: three saved signatures using library images (newest first).
     pub(super) fn preview_signatures(&mut self, images: &[String]) {
         self.preview_identities(Panel::Signatures);
@@ -3567,6 +3761,129 @@ fn trust_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digital_id_import_unlocks_in_place_and_can_be_cancelled_or_retried() {
+        let temp = tempfile::tempdir().unwrap();
+        let password = "synthetic-import-test-password";
+        let created = identity::create("File Signer", password, true).unwrap();
+        let path = temp.path().join("Example ID.pfx");
+        std::fs::write(&path, &created.pkcs12).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.digital = DigitalState::at(temp.path().join("profile"));
+        app.digital.open = true;
+        let signature = app.digital.add_signature(None);
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(720., 480.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.digital_window(ctx),
+            )
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for panel in [Panel::Identities, Panel::Signatures] {
+            app.digital.panel = panel;
+            app.digital.begin_import(path.clone());
+            frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, node)| node.label() == Some("Unlock and import"))
+            );
+            if panel == Panel::Identities {
+                frame(&mut app, vec![key(egui::Key::Escape)]);
+                assert!(app.digital.import.is_none() && app.digital.entries.is_empty());
+            }
+        }
+        for input in ["wrong password", password] {
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![egui::Event::Text(input.into())]);
+            frame(&mut app, vec![key(egui::Key::Enter)]);
+            assert!(app.digital.busy);
+            assert!(app.digital.import.as_ref().unwrap().password.is_empty());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.digital.busy {
+                app.digital_events(&ctx);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if input != password {
+                assert!(app.digital.error.is_some() && app.digital.entries.is_empty());
+                assert!(app.digital.import.is_some());
+            }
+        }
+        assert!(app.digital.open && app.digital.panel == Panel::Signatures);
+        assert!(app.digital.error.is_none() && app.digital.import.is_none());
+        assert!(app.digital.system_trust.is_empty());
+        let persisted = std::fs::read_to_string(&app.digital.catalogue).unwrap();
+        assert!(!persisted.contains(password));
+        let state = DigitalState::at(temp.path().join("profile"));
+        let saved = state.signature(&signature).unwrap();
+        assert_eq!(state.signer_of(saved).unwrap().signer_name(), "File Signer");
+        assert_eq!(state.default_identity, saved.identity);
+    }
+
+    #[test]
+    fn digital_id_import_never_guesses_a_signer_or_overwrites_an_existing_choice() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut state = DigitalState::at(temp.path().join("profile"));
+        let first = state.add_signature(None);
+        let second = state.add_signature(None);
+        let path = temp.path().join("IDs.p12");
+        let id = identity::create("Signer", "synthetic-only-password", true).unwrap();
+        let entry = Entry {
+            id: "first".into(),
+            source: Source::File {
+                path: path.clone(),
+                alias: "Signer".into(),
+            },
+            info: identity::info(&id.certificate_der).unwrap(),
+            der: id.certificate_der,
+            eligible: true,
+            explanation: None,
+            token: false,
+        };
+        let mut other = entry.clone();
+        other.id = "other".into();
+        other.source = Source::File {
+            path: path.clone(),
+            alias: "Another signer".into(),
+        };
+        state.panel = Panel::Identities;
+        state.begin_import(path.clone());
+        state.finish_import(vec![entry.clone()]);
+        state.panel = Panel::Signatures;
+        state.begin_import(path.clone());
+        state.finish_import(vec![entry.clone(), other.clone()]);
+        assert!(state.signatures.iter().all(|s| s.identity.is_none()));
+        assert!(state.selected.is_none());
+        state.begin_import(path.clone());
+        state.manager.selected = Some(first.clone());
+        state.finish_import(vec![entry.clone()]);
+        assert!(state.signature(&first).unwrap().identity.is_none());
+        assert!(state.default_identity.is_none());
+        state.manager.selected = Some(second.clone());
+        state.begin_import(path);
+        state.finish_import(vec![other]);
+        assert_eq!(
+            state.signature(&second).unwrap().identity,
+            Some(entry.reference())
+        );
+        assert_eq!(state.entries.len(), 2);
+    }
 
     #[test]
     fn default_signature_survives_unavailable_store_and_ink_default_is_independent() {
@@ -5028,7 +5345,7 @@ mod tests {
                 app.digital.default_signature.as_deref(),
                 Some(first.as_str())
             );
-            click(&mut app, "Delete…", false);
+            click(&mut app, "Delete…", true);
             assert_eq!(
                 app.digital.manager.confirm_delete.as_deref(),
                 Some(first.as_str())
@@ -5036,7 +5353,7 @@ mod tests {
             click(&mut app, "Cancel", false);
             assert_eq!(app.digital.signatures.len(), 1);
             assert!(app.digital.manager.confirm_delete.is_none());
-            click(&mut app, "Delete…", false);
+            click(&mut app, "Delete…", true);
             click(&mut app, "Delete", false);
             assert!(app.digital.signatures.is_empty());
             assert!(app.digital.default_signature.is_none());

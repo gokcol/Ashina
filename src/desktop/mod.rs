@@ -792,9 +792,7 @@ impl Viewer {
             return;
         }
         if action == "settings" {
-            self.digital.save_if_dirty();
-            self.digital.open = true;
-            self.digital.panel = digital::Panel::Ink;
+            self.digital.open_settings(false);
             return;
         }
         if action == "paste" && self.editor.signature_open {
@@ -942,12 +940,11 @@ impl Viewer {
                 self.digital.open = true;
                 self.digital.panel = digital::Panel::Identities;
             }
-            "sign_manage" => {
-                self.workbench.paste = None;
-                self.editor.signature_open = false;
-                self.editor.pending_sign_rect = None;
-                self.editor.select_tool(editing::Tool::Select);
-                self.action("settings", ctx);
+            "sign_manage" if !self.digital.busy => {
+                if self.editor.mode == editing::Mode::Sign || self.editor.signature_open {
+                    self.cancel_signing_tool();
+                }
+                self.digital.open_settings(true);
             }
             "sign_ink" | "sign_digital" | "sign_quick" => self.signing_ribbon_action(action),
             "quick_sign" => self.quick_sign(),

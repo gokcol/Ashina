@@ -347,6 +347,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Find in PDF", "find", "search document text"),
     ("Quick Sign", "sign_quick", "default signature certificate"),
     (
+        "Manage signatures…",
+        "sign_manage",
+        "manage signs signatures ink handwritten digital ID certificate rename delete default",
+    ),
+    (
         "Document Properties",
         "document_properties",
         "metadata title author subject keywords creator producer dates PDF information",
@@ -434,11 +439,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "draw sign handwriting",
     ),
     ("Digital signature", "sign", "certificate keychain sign"),
-    (
-        "Settings",
-        "settings",
-        "preferences signatures ink digital rename delete default",
-    ),
+    ("Settings", "settings", "preferences appearance"),
     ("Recognize text (OCR)", "ocr", "scan searchable"),
     ("Watermark", "watermark", "background"),
     ("Header and footer", "hf_text", "page numbering"),
@@ -1400,6 +1401,7 @@ impl Viewer {
         match command {
             "new" | "open" | "insert_files" | "guides" | "recovery" | "workspace"
             | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates" => true,
+            "sign_manage" => !self.digital.busy,
             _ if self.home.visible || self.tabs.get(self.active).is_none() => false,
             "save" | "save_as" => self.can_save_document(),
             "sign_quick" => !self.digital.busy,
@@ -2295,6 +2297,8 @@ mod tests {
             ("print", "print"),
             ("quick sign", "sign_quick"),
             ("signature default", "sign_quick"),
+            ("manage signs", "sign_manage"),
+            ("signature rename", "sign_manage"),
             ("ocr", "ocr"),
             ("merge", "merge_files"),
         ] {

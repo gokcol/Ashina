@@ -56,23 +56,57 @@ impl State {
                 .err()
                 .map(|error| format!("Could not save signing options: {error}"));
     }
-    pub(super) fn placement_settings(&mut self, ui: &mut egui::Ui, ink: bool) {
-        ui.push_id(if ink { "ink_placement" } else { "quick_placement" }, |ui| {
-            ui::settings_group(ui, if ink { Icon::Pen } else { Icon::Sign }, if ink { "Ink signature placement" } else { "Quick Sign placement" }, |ui| {
-            let choice = if ink { &mut self.signing.ink_default } else { &mut self.signing.quick_default };
-            let mut changed = false;
+    pub(super) fn placement_settings(&mut self, ui: &mut egui::Ui, ink: bool, name: Option<&str>) {
+        let (title, use_default, review, choice) = if ink {
+            (
+                "When I choose Sign in ink",
+                "Use my default ink signature",
+                "Choose a signature each time",
+                &mut self.signing.ink_default,
+            )
+        } else {
+            (
+                "When I choose Quick Sign",
+                "Use my default digital signature",
+                "Review options after drawing",
+                &mut self.signing.quick_default,
+            )
+        };
+        let mut changed = false;
+        ui::settings_group(ui, if ink { Icon::Pen } else { Icon::Sign }, title, |ui| {
             ui.horizontal_wrapped(|ui| {
-                changed |= ui.radio_value(choice, true, if ink { "Use my default ink signature" } else { "Use my default digital signature" }).changed();
-                changed |= ui.radio_value(choice, false, if ink { "Choose a signature each time" } else { "Review options after drawing" }).changed();
+                changed |= ui
+                    .add_enabled_ui(name.is_some(), |ui| {
+                        ui.radio_value(choice, true, use_default)
+                    })
+                    .inner
+                    .changed();
+                changed |= ui.radio_value(choice, false, review).changed();
             });
-            ui.weak(if ink { "Choose the default with Make default below. You always place the signature yourself." } else { "Select a signature below and choose Use for Quick Sign." });
-            if changed { self.save_signing(); }
-            if let Some(error) = &self.preference_error {
-                ui.colored_label(theme::danger(), error);
-            }
-            });
-            ui.add_space(6.);
+            let hint = match (ink, *choice, name) {
+                (true, _, None) => {
+                    "Select Make default above, then choose whether to skip the picker.".into()
+                }
+                (true, true, Some(name)) => format!("Click on the PDF to place “{name}”."),
+                (true, false, _) => {
+                    "Choose the signature first, then click on the PDF to place it.".into()
+                }
+                (false, true, Some(name)) => {
+                    format!("Draw a box on the PDF to sign a copy with “{name}”.")
+                }
+                (false, true, None) => {
+                    "Finish setting up your default signature to use Quick Sign.".into()
+                }
+                (false, _, _) => "Draw a box, then review the signature before you sign.".into(),
+            };
+            ui.weak(hint);
         });
+        if changed {
+            self.save_signing();
+        }
+        if let Some(error) = &self.preference_error {
+            ui.colored_label(theme::danger(), error);
+        }
     }
 }
 
@@ -239,7 +273,7 @@ impl Viewer {
             (Icon::Pen, "Sign in ink", "sign_ink"),
             (Icon::Shield, "Digital Sign", "sign_digital"),
             (Icon::Sign, "Quick Sign", "sign_quick"),
-            (Icon::Settings, "Manage Signs", "sign_manage"),
+            (Icon::Settings, "Manage signatures", "sign_manage"),
         ] {
             let selected = self.signing_tool_selected(key);
             if ui
@@ -283,7 +317,7 @@ impl Viewer {
                 || self.editor.signature_open
                 || self.workbench.paste.is_some())
     }
-    fn cancel_signing_tool(&mut self) {
+    pub(super) fn cancel_signing_tool(&mut self) {
         self.sign_tools.armed = None;
         self.editor.signature_open = false;
         self.editor.pending_sign_rect = None;
@@ -293,9 +327,9 @@ impl Viewer {
         self.status = None;
     }
 
-    pub(super) fn signing_ribbon_action(&mut self, action: &str) {
+    pub(super) fn prepare_signing_tool(&mut self, action: &str) -> bool {
         if self.digital.busy || !self.apply_pending_annotation() {
-            return;
+            return false;
         }
         self.workbench.paste = None;
         self.editor.signature_open = false;
@@ -307,6 +341,13 @@ impl Viewer {
             "sign_digital" => Some("sign_digital"),
             _ => None,
         };
+        true
+    }
+
+    pub(super) fn signing_ribbon_action(&mut self, action: &str) {
+        if !self.prepare_signing_tool(action) {
+            return;
+        }
         match action {
             "sign_ink" => {
                 self.editor.tool = editing::Tool::Select;
@@ -489,6 +530,51 @@ mod tests {
         results
     }
     #[test]
+    fn managing_a_signature_never_arms_signing_or_revives_a_closed_placement() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        for _ in 0..500 {
+            frame(&mut app, &ctx, vec![]);
+            if app.tabs[0].session.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.signing_ribbon_action("sign_digital");
+        assert!(app.editor.tool == editing::Tool::SignArea);
+        app.action("sign_manage", &ctx);
+        let press = |app: &mut Viewer, label| {
+            let at = bounds(app, &ctx, label)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("Missing {label}"));
+            click(app, &ctx, at);
+        };
+        press(&mut app, "Digital signatures");
+        assert!(!app.digital_docked());
+        press(&mut app, "Create a signature");
+        assert!(!bounds(&mut app, &ctx, "Use a .p12 / .pfx file…").is_empty());
+        assert!(bounds(&mut app, &ctx, "Delete…").is_empty());
+        press(&mut app, "Done");
+        press(&mut app, "Finish setup");
+        press(&mut app, "Done");
+        press(&mut app, "Digital IDs");
+        assert!(app.digital.panel == digital::Panel::Identities);
+        press(&mut app, "Back to signatures");
+        press(&mut app, "Ink signatures");
+        press(&mut app, "New ink signature…");
+        assert!(app.editor.signature_manage_only);
+        press(&mut app, "Cancel");
+        assert!(app.digital.open && !app.editor.signature_open);
+        assert!(!bounds(&mut app, &ctx, "New ink signature…").is_empty());
+        assert!(app.editor.tool == editing::Tool::Select && app.sign_tools.armed.is_none());
+        assert!(app.workbench.paste.is_none() && app.editor.pending_sign_rect.is_none());
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+    }
+
+    #[test]
     fn ribbon_routes_actions_and_preserves_default_choices_without_signing() {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let profile = tempfile::tempdir().unwrap();
@@ -516,13 +602,43 @@ mod tests {
             let at = bounds(&mut app, &ctx, "Sign")[0];
             click(&mut app, &ctx, at);
             assert!(app.editor.mode == editing::Mode::Sign);
-            for label in ["Sign in ink", "Digital Sign", "Quick Sign", "Manage Signs"] {
+            for label in [
+                "Sign in ink",
+                "Digital Sign",
+                "Quick Sign",
+                "Manage signatures",
+            ] {
                 assert_eq!(bounds(&mut app, &ctx, label).len(), 1, "{label}");
             }
             assert!(bounds(&mut app, &ctx, "Use default").is_empty());
-            let at = bounds(&mut app, &ctx, "Manage Signs")[0];
+            let at = bounds(&mut app, &ctx, "Manage signatures")[0];
             click(&mut app, &ctx, at);
             assert!(app.digital.open);
+            assert!(!bounds(&mut app, &ctx, "New ink signature…").is_empty());
+            assert!(bounds(&mut app, &ctx, "Use my default ink signature").is_empty());
+            assert!(bounds(&mut app, &ctx, "Reusable styles").is_empty());
+            let at = bounds(&mut app, &ctx, "Digital signatures")[0];
+            click(&mut app, &ctx, at);
+            assert!(!bounds(&mut app, &ctx, "Create a signature").is_empty());
+            assert!(bounds(&mut app, &ctx, "Review options after drawing").is_empty());
+            let at = bounds(&mut app, &ctx, "Close window")[0];
+            click(&mut app, &ctx, at);
+
+            let mut ink = mypdf_milestone0::assets::Asset::new(
+                "My ink",
+                mypdf_milestone0::annotations::Kind::Text {
+                    text: "Test".into(),
+                },
+                Default::default(),
+                2.,
+            );
+            ink.signature = true;
+            app.editor.library.as_mut().unwrap().put(ink).unwrap();
+            app.digital.preview_identities(digital::Panel::Ink);
+            app.digital.open = false;
+            app.action("sign_manage", &ctx);
+            let at = bounds(&mut app, &ctx, "Make default")[0];
+            click(&mut app, &ctx, at);
             let at = bounds(&mut app, &ctx, "Use my default ink signature")[0];
             click(&mut app, &ctx, at);
             let at = bounds(&mut app, &ctx, "Digital signatures")[0];
@@ -557,13 +673,25 @@ mod tests {
                 assert!(app.editor.tool == editing::Tool::SignArea);
                 app.cancel_signing_tool();
             }
+            // Placing from Settings should arm a preview in Sign, even from Read.
+            let at = bounds(&mut app, &ctx, "Read")[0];
+            click(&mut app, &ctx, at);
+            assert!(app.editor.mode == editing::Mode::Read);
+            app.action("settings", &ctx);
+            let at = bounds(&mut app, &ctx, "Place signature")[0];
+            click(&mut app, &ctx, at);
+            assert!(app.editor.mode == editing::Mode::Sign && !app.digital.open);
+            assert!(app.signing_tool_selected("sign_ink") && app.workbench.paste.is_some());
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+            app.cancel_signing_tool();
             // An absent default opens the ink picker rather than dropping the action.
+            app.editor.library.as_mut().unwrap().entries.clear();
             let at = bounds(&mut app, &ctx, "Sign in ink")[0];
             click(&mut app, &ctx, at);
             assert!(app.editor.signature_open);
             assert!(app.workbench.paste.is_none());
             app.editor.signature_open = false;
-            let at = bounds(&mut app, &ctx, "Manage Signs")[0];
+            let at = bounds(&mut app, &ctx, "Manage signatures")[0];
             click(&mut app, &ctx, at);
             assert!(app.digital.open && app.digital.panel == digital::Panel::Ink);
             assert!(app.editor.tool == editing::Tool::Select);

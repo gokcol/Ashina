@@ -136,9 +136,14 @@ impl std::ops::Deref for SignaturePreview {
 pub(super) type PreviewResult = Result<SignaturePreview, String>;
 
 pub(super) struct ManagerState {
+    /// Sign > Manage signatures omits unrelated workspace settings.
+    pub standalone: bool,
+    /// Keep the saved designs separate from the controls for a single design.
+    pub editing: bool,
     pub selected: Option<String>,
     ink_selected: Option<String>,
     ink_name: String,
+    renaming_ink: bool,
     ink_delete: bool,
     /// Rendered previews by what they show, shared by cards and editors.
     previews: HashMap<u64, PreviewResult>,
@@ -170,9 +175,12 @@ impl ManagerState {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            standalone: false,
+            editing: false,
             selected: None,
             ink_selected: None,
             ink_name: String::new(),
+            renaming_ink: false,
             ink_delete: false,
             previews: HashMap::new(),
             pending: HashSet::new(),
@@ -668,6 +676,50 @@ pub(super) fn signature_card(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+fn first_signature_card(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    description: &str,
+    hint: &str,
+    button: &str,
+) -> bool {
+    egui::Frame::new()
+        .fill(theme::home_card())
+        .stroke(Stroke::new(1., theme::line()))
+        .corner_radius(14)
+        .inner_margin(18)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                if ui.ctx().content_rect().height() >= 600. {
+                    let (rect, _) = ui.allocate_exact_size(vec2(46., 46.), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(rect.center(), 23., theme::accent_soft());
+                    ui::draw_icon(ui.painter(), rect.shrink(11.), icon, theme::accent());
+                    ui.add_space(4.);
+                }
+                ui::title(ui, title, 17.);
+                ui.label(RichText::new(description).size(13.));
+                ui.add_space(6.);
+                let clicked = ui
+                    .add(ActionButton::new(Icon::Plus, button).primary())
+                    .clicked();
+                ui.add_space(4.);
+                ui.label(RichText::new(hint).color(theme::muted()).size(12.));
+                clicked
+            })
+            .inner
+        })
+        .inner
+}
+
+fn default_badge(ui: &mut egui::Ui, label: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), egui::Sense::hover());
+    ui::draw_icon(ui.painter(), rect, Icon::Star, theme::warning());
+    ui.label(RichText::new(label).font(ui::strong(ui, 12.5)));
+}
+
 /// The dashed card that adds a signature.
 fn new_card(ui: &mut egui::Ui, size: egui::Vec2, label: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -985,6 +1037,185 @@ pub(super) fn name_field_controls(
 }
 
 impl DigitalState {
+    pub(in crate::desktop) fn open_settings(&mut self, standalone: bool) {
+        self.save_if_dirty();
+        self.open = true;
+        self.panel = Panel::Ink;
+        self.manager.standalone = standalone;
+        self.manager.editing = false;
+        self.manager.renaming_ink = false;
+        // The last PDF placement can still have a rectangle. It must never
+        // turn a new settings visit into an on-page signing session.
+        self.document = None;
+        self.request.rect = None;
+        self.target_field = None;
+        self.exact = false;
+        self.message.clear();
+    }
+
+    pub(super) fn editing_signature(&self) -> bool {
+        self.panel == Panel::Signatures && self.manager.editing && !self.signatures.is_empty()
+    }
+
+    pub(super) fn signature_navigation(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.panel, Panel::Identities | Panel::Trusted) {
+            ui.horizontal(|ui| {
+                if ui
+                    .add(ActionButton::new(Icon::Left, "Back to signatures"))
+                    .clicked()
+                {
+                    self.panel = Panel::Signatures;
+                }
+                ui.label(
+                    RichText::new(if self.panel == Panel::Trusted {
+                        "Trusted certificates"
+                    } else {
+                        "Digital IDs"
+                    })
+                    .font(ui::bold(ui, 16.)),
+                );
+            });
+            return;
+        }
+        let choices = [
+            (
+                Panel::Ink,
+                Icon::Pen,
+                "Ink signatures",
+                "Draw, type or use an image",
+            ),
+            (
+                Panel::Signatures,
+                Icon::Shield,
+                "Digital signatures",
+                "Sign with a certificate",
+            ),
+        ];
+        let selected = usize::from(self.panel == Panel::Signatures);
+        if ui.available_width() < 580. || ui.ctx().content_rect().height() < 560. {
+            if let Some(i) = ui::settings_tabs(
+                ui,
+                &choices.map(|(_, icon, label, _)| (icon, label)),
+                selected,
+                false,
+            ) {
+                self.panel = choices[i].0;
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+            for (i, (panel, icon, title, hint)) in choices.into_iter().enumerate() {
+                let active = i == selected;
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(width, 68.), egui::Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Button,
+                        ui.is_enabled(),
+                        active,
+                        title,
+                    )
+                });
+                let hover = response.hovered() || response.has_focus();
+                let p = ui.painter();
+                p.rect(
+                    rect,
+                    12,
+                    if active {
+                        theme::accent_soft()
+                    } else if hover {
+                        theme::hover()
+                    } else {
+                        theme::home_card()
+                    },
+                    Stroke::new(
+                        if active || hover { 1.5 } else { 1. },
+                        if active || hover {
+                            theme::accent()
+                        } else {
+                            theme::line()
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                let badge = Rect::from_center_size(
+                    pos2(rect.left() + 32., rect.center().y),
+                    vec2(36., 36.),
+                );
+                p.rect_filled(
+                    badge,
+                    10,
+                    if active {
+                        theme::accent()
+                    } else {
+                        theme::raised()
+                    },
+                );
+                ui::draw_icon(
+                    p,
+                    badge.shrink(8.),
+                    icon,
+                    if active {
+                        theme::on_accent()
+                    } else {
+                        theme::muted()
+                    },
+                );
+                let start = pos2(rect.left() + 62., rect.center().y);
+                p.text(
+                    start - vec2(0., 10.),
+                    egui::Align2::LEFT_CENTER,
+                    title,
+                    ui::bold(ui, 14.),
+                    if active {
+                        theme::accent()
+                    } else {
+                        theme::ink()
+                    },
+                );
+                p.text(
+                    start + vec2(0., 10.),
+                    egui::Align2::LEFT_CENTER,
+                    hint,
+                    FontId::proportional(12.),
+                    theme::muted(),
+                );
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.panel = panel;
+                }
+            }
+        });
+        ui.add_space(6.);
+    }
+
+    pub(super) fn back_to_library(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(ActionButton::new(Icon::Left, "Back to signatures"))
+                .clicked()
+            {
+                self.save_if_dirty();
+                self.manager.editing = false;
+            }
+            if let Some(signature) = self
+                .manager
+                .selected
+                .as_deref()
+                .and_then(|id| self.signature(id))
+            {
+                ui.separator();
+                ui.add(
+                    egui::Label::new(RichText::new(&signature.name).font(ui::bold(ui, 14.)))
+                        .truncate(),
+                );
+            }
+        });
+    }
+
     /// The digital ID a signature signs with, if it is available now.
     pub(super) fn signer_of(&self, signature: &SavedSignature) -> Option<&Entry> {
         let reference = signature.identity.as_ref()?;
@@ -1068,7 +1299,7 @@ impl DigitalState {
             .or_else(|| {
                 let mut ids = self.signing_entries();
                 match (ids.next(), ids.next()) {
-                    (Some(only), None) => Some(only.reference()),
+                    (Some(only), None) if !only.purpose().other_purpose() => Some(only.reference()),
                     _ => None,
                 }
             });
@@ -1083,6 +1314,7 @@ impl DigitalState {
             self.default_signature = Some(id.clone());
         }
         self.manager.selected = Some(id.clone());
+        self.manager.editing = true;
         self.commit_signatures();
         id
     }
@@ -1112,6 +1344,7 @@ impl DigitalState {
                 .or_else(|| self.signatures.first().map(|s| s.id.clone()));
         }
         self.manager.confirm_delete = None;
+        self.manager.editing = false;
         if self.manager.sign_with.as_deref() == Some(id) {
             self.manager.sign_with = None;
         }
@@ -1127,6 +1360,7 @@ impl DigitalState {
             ..original
         };
         self.manager.selected = Some(copy.id.clone());
+        self.manager.editing = true;
         self.signatures.push(copy);
         self.commit_signatures();
     }
@@ -1210,61 +1444,10 @@ impl DigitalState {
         ui.separator();
     }
 
-    /// My signatures: cards for each saved signature, then the editor.
-    pub(super) fn signatures_panel(
-        &mut self,
-        ui: &mut egui::Ui,
-        editor: &mut editing::EditorState,
-        assets: &[Asset],
-        action: &mut Option<Action>,
-        compact: bool,
-    ) {
-        if self.signatures.is_empty() {
-            self.first_signature(ui);
-            return;
-        }
-        if self
-            .manager
-            .selected
-            .as_ref()
-            .is_none_or(|id| self.signature(id).is_none())
-        {
-            self.manager.selected = self
-                .default_signature
-                .clone()
-                .or_else(|| self.signatures.first().map(|s| s.id.clone()));
-        }
+    /// Selecting a saved design does not edit it or change the Quick Sign default.
+    fn digital_library(&mut self, ui: &mut egui::Ui, assets: &[Asset]) {
         let ctx = ui.ctx().clone();
-        if compact {
-            let selected_name = self
-                .manager
-                .selected
-                .as_ref()
-                .and_then(|id| self.signature(id))
-                .map(|s| s.name.as_str())
-                .unwrap_or("Signature");
-            egui::ComboBox::from_id_salt("placed_signature_choice")
-                .selected_text(selected_name)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for signature in self.signatures.clone() {
-                        if ui
-                            .selectable_label(
-                                self.manager.selected.as_ref() == Some(&signature.id),
-                                &signature.name,
-                            )
-                            .clicked()
-                        {
-                            self.save_if_dirty();
-                            self.manager.selected = Some(signature.id);
-                        }
-                    }
-                });
-        } else {
-            ui.label(
-            RichText::new("A signature is your digital ID plus how it looks on the page. The one with a star is used by Quick Sign.")
-                .color(theme::muted()),
-        );
+        ui::section(ui, "Saved digital signatures", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10., 10.);
                 for signature in self.signatures.clone() {
@@ -1293,6 +1476,119 @@ impl DigitalState {
                     self.add_signature(None);
                 }
             });
+            let Some(signature) = self
+                .manager
+                .selected
+                .as_deref()
+                .and_then(|id| self.signature(id))
+                .cloned()
+            else {
+                return;
+            };
+            ui.add_space(4.);
+            let signer = self.signer_of(&signature);
+            let ready = signer.is_some() && signature.layout().is_some();
+            if let Some(entry) = signer {
+                ui.label(
+                    RichText::new(format!(
+                        "Signs with {} · {}",
+                        entry.signer_name(),
+                        place(entry)
+                    ))
+                    .color(theme::muted()),
+                );
+                if signature.layout().is_none() {
+                    ui.colored_label(
+                        theme::warning(),
+                        "Choose a name, date or image to show on the PDF.",
+                    );
+                }
+            } else {
+                ui.label("Choose a digital ID before using this signature.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        ActionButton::new(
+                            Icon::Pen,
+                            if ready {
+                                "Edit signature"
+                            } else {
+                                "Finish setup"
+                            },
+                        )
+                        .primary(),
+                    )
+                    .clicked()
+                {
+                    self.manager.editing = true;
+                }
+                if self.default_signature.as_ref() == Some(&signature.id) {
+                    default_badge(ui, "Quick Sign default");
+                } else if ui
+                    .add_enabled(ready, ActionButton::new(Icon::Star, "Use for Quick Sign"))
+                    .on_disabled_hover_text("Finish setup before choosing this as your default.")
+                    .clicked()
+                {
+                    self.make_default(&signature.id);
+                }
+                self.signature_actions(ui);
+            });
+        });
+    }
+
+    /// A placed signature goes directly to the editor and keeps its on-page preview.
+    pub(super) fn signatures_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &mut editing::EditorState,
+        assets: &[Asset],
+        action: &mut Option<Action>,
+        compact: bool,
+    ) {
+        if self.signatures.is_empty() {
+            self.first_signature(ui);
+            return;
+        }
+        if self
+            .manager
+            .selected
+            .as_ref()
+            .is_none_or(|id| self.signature(id).is_none())
+        {
+            self.manager.selected = self
+                .default_signature
+                .clone()
+                .or_else(|| self.signatures.first().map(|s| s.id.clone()));
+        }
+        if compact {
+            let selected_name = self
+                .manager
+                .selected
+                .as_ref()
+                .and_then(|id| self.signature(id))
+                .map(|s| s.name.as_str())
+                .unwrap_or("Signature");
+            egui::ComboBox::from_id_salt("placed_signature_choice")
+                .selected_text(selected_name)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for signature in self.signatures.clone() {
+                        if ui
+                            .selectable_label(
+                                self.manager.selected.as_ref() == Some(&signature.id),
+                                &signature.name,
+                            )
+                            .clicked()
+                        {
+                            self.save_if_dirty();
+                            self.manager.selected = Some(signature.id);
+                        }
+                    }
+                });
+        } else if !self.manager.editing {
+            self.digital_library(ui, assets);
+            return;
         }
         let Some(id) = self.manager.selected.clone() else {
             return;
@@ -1303,100 +1599,180 @@ impl DigitalState {
         let mut signature = before.clone();
         let mut typing = false;
         let mut make_default = false;
-        ui::section(
-            ui,
-            if compact {
-                "Appearance"
-            } else {
-                "Edit signature"
-            },
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 6.;
-                ui.spacing_mut().slider_width = 120.;
-                if design_choices(
-                    ui,
-                    &mut signature.design,
-                    &mut signature.background,
-                    &mut signature.transform,
-                    &mut signature.text_style,
-                ) && signature.layout().is_none()
-                {
-                    signature.show_name = true;
-                }
+        ui::settings_group(ui, Icon::Person, "Digital ID", |ui| {
+            self.signs_with(ui, &mut signature, action);
+            if !compact {
+                ui.separator();
                 ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Saved as").color(theme::muted()));
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut signature.name)
+                                .margin(ui::FIELD_MARGIN)
+                                .desired_width(180.)
+                                .hint_text("Work, initials, approval…")
+                                .char_limit(80),
+                        )
+                        .on_hover_text("This name is only for your signature library.");
+                    typing |= r.has_focus();
+                    if !r.has_focus() {
+                        signature.name = signature.name.trim().to_owned();
+                        if signature.name.is_empty() {
+                            signature.name = self.fresh_name("My signature");
+                        }
+                    }
                     if self.default_signature.as_ref() == Some(&id) {
-                        let (r, _) = ui.allocate_exact_size(vec2(16., 16.), egui::Sense::hover());
-                        ui::draw_icon(ui.painter(), r, Icon::Star, theme::warning());
-                        ui.label(RichText::new("Used by Quick Sign").color(theme::ink()));
+                        default_badge(ui, "Quick Sign default");
                     } else {
                         make_default = ui
                             .add(ActionButton::new(Icon::Star, "Use for Quick Sign"))
                             .clicked();
                     }
                 });
-                egui::CollapsingHeader::new("Saved signature details")
+            } else if self.default_signature.as_ref() != Some(&id) {
+                make_default = ui
+                    .add(ActionButton::new(Icon::Star, "Use for Quick Sign"))
+                    .clicked();
+            }
+        });
+        ui::settings_group(ui, Icon::Sign, "On the PDF", |ui| {
+            ui.spacing_mut().item_spacing.y = 6.;
+            ui.spacing_mut().slider_width = 120.;
+            if design_choices(
+                ui,
+                &mut signature.design,
+                &mut signature.background,
+                &mut signature.transform,
+                &mut signature.text_style,
+            ) && signature.layout().is_none()
+            {
+                signature.show_name = true;
+            }
+            if signature.design.template.uses_artwork() {
+                egui::CollapsingHeader::new("Handwriting or image")
                     .default_open(!compact)
                     .show(ui, |ui| {
-                        ui::field(ui, "Name", |ui| {
-                            ui.horizontal(|ui| {
-                                let response = ui.add(
-                                    egui::TextEdit::singleline(&mut signature.name)
-                                        .desired_width((ui.available_width() - 110.).max(80.))
-                                        .hint_text("For example: Work, Initials, Approval")
-                                        .char_limit(80),
-                                );
-                                typing |= response.has_focus();
-                                if ui
-                                    .add_enabled(
-                                        !signature.name.trim().is_empty(),
-                                        ActionButton::new(Icon::Pen, "Rename"),
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8., 8.);
+                            if no_image_card(ui, signature.asset_id.is_none()) {
+                                signature.asset_id = None;
+                            }
+                            // General library artwork is only offered when explicitly requested.
+                            for asset in assets.iter().rev().filter(|a| self.is_signature_image(a))
+                            {
+                                let selected = signature.asset_id.as_ref() == Some(&asset.id);
+                                if artwork_card(ui, editor, asset, selected) {
+                                    signature.asset_id = Some(asset.id.clone());
+                                }
+                            }
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.menu_button("Choose from library…", |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(240.)
+                                    .show(ui, |ui| {
+                                        for asset in assets {
+                                            if ui
+                                                .selectable_label(
+                                                    signature.asset_id.as_ref() == Some(&asset.id),
+                                                    &asset.name,
+                                                )
+                                                .clicked()
+                                            {
+                                                signature.asset_id = Some(asset.id.clone());
+                                                ui.close();
+                                            }
+                                        }
+                                        if assets.is_empty() {
+                                            ui.weak("Your library is empty.");
+                                        }
+                                    });
+                            });
+                            if let Some(asset) = assets
+                                .iter()
+                                .find(|a| signature.asset_id.as_ref() == Some(&a.id))
+                                && ui
+                                    .add(ActionButton::new(Icon::Settings, "Manage image…"))
+                                    .on_hover_text(
+                                        "Rename or delete this saved image in Ink signatures",
                                     )
                                     .clicked()
-                                {
-                                    signature.name = signature.name.trim().to_owned();
-                                    response.surrender_focus();
-                                    typing = false;
-                                }
-                            });
+                            {
+                                self.manage_signature_image(asset);
+                            }
+                            if ui
+                                .add(ActionButton::new(Icon::Pen, "Draw or type…"))
+                                .on_hover_text("Draw your handwritten signature, or type it")
+                                .clicked()
+                            {
+                                self.manager.adopt_into = Some(id.clone());
+                                *action = Some(Action::DrawArtwork);
+                            }
+                            if ui
+                            .add(ActionButton::new(Icon::Import, "Use a picture…"))
+                            .on_hover_text(
+                                "A scan or photo of your signature, or a logo (PNG, JPEG or SVG)",
+                            )
+                            .clicked()
+                        {
+                            self.manager.adopt_into = Some(id.clone());
+                            *action = Some(Action::ImportArtwork);
+                        }
+                            if let Some(asset) = assets
+                                .iter()
+                                .find(|a| Some(&a.id) == signature.asset_id.as_ref())
+                                && matches!(
+                                    asset.kind,
+                                    mypdf_milestone0::annotations::Kind::Image { .. }
+                                )
+                                && ui
+                                    .add(ActionButton::new(Icon::FieldImage, "Remove background…"))
+                                    .clicked()
+                            {
+                                *action = Some(Action::RemoveArtworkBackground(
+                                    id.clone(),
+                                    asset.clone(),
+                                ));
+                            }
                         });
-                        ui.separator();
-                        self.signs_with(ui, &mut signature, action);
                     });
-                ui::field(ui, "Show on the signature", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut signature.show_name, "Your name");
-                        ui.checkbox(&mut signature.show_date, "Date and time");
-                    });
-                    if signature.show_name {
-                        let certificate = self.signer_of(&signature).map_or_else(
-                            || "The name in your digital ID".to_owned(),
-                            Entry::signer_name,
-                        );
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Name shown").color(theme::muted()));
-                            typing |=
-                                text_field(ui, &mut signature.display_name, &certificate, 200)
-                                    .on_hover_text("Leave empty to use the name in your digital ID")
-                                    .has_focus();
-                        });
-                        let name = if signature.display_name.trim().is_empty() {
-                            &certificate
-                        } else {
-                            &signature.display_name
-                        };
-                        typing |= name_field_controls(ui, &mut signature.design, name);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Note").color(theme::muted()));
-                        typing |= text_field(
-                            ui,
-                            &mut signature.note,
-                            "Optional, such as “Approved”",
-                            300,
-                        )
-                        .has_focus();
-                    });
+            }
+            ui::field(ui, "Show on the signature", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut signature.show_name, "Your name");
+                    ui.checkbox(&mut signature.show_date, "Date and time");
                 });
+                if signature.show_name {
+                    let certificate = self.signer_of(&signature).map_or_else(
+                        || "The name in your digital ID".to_owned(),
+                        Entry::signer_name,
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Name shown").color(theme::muted()));
+                        typing |= text_field(ui, &mut signature.display_name, &certificate, 200)
+                            .on_hover_text("Leave empty to use the name in your digital ID")
+                            .has_focus();
+                    });
+                    let name = if signature.display_name.trim().is_empty() {
+                        &certificate
+                    } else {
+                        &signature.display_name
+                    };
+                    typing |= name_field_controls(ui, &mut signature.design, name);
+                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Note").color(theme::muted()));
+                    typing |=
+                        text_field(ui, &mut signature.note, "Optional, such as “Approved”", 300)
+                            .has_focus();
+                });
+            });
+            ui::field(ui, "Background", |ui| {
+                background_choices(ui, &mut signature.background);
+            });
+            ui.separator();
+            ui.collapsing("Size and spacing", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut signature.transform.fit_to_content, "Fit box to content")
                         .on_hover_text("Trim empty outer space without stretching the image or text. The page preview and saved signature use the same fitted box.");
@@ -1425,266 +1801,176 @@ impl DigitalState {
                 )
                 .response
                 .on_hover_text("Space between the artwork and the signing details.");
-                egui::CollapsingHeader::new("Text appearance & position")
-                    .default_open(compact)
-                    .show(ui, |ui| {
-                        let style = &mut signature.text_style;
-                        ui.spacing_mut().item_spacing = vec2(6., 4.);
-                        ui.spacing_mut().interact_size.y = 24.;
-                        ui.spacing_mut().button_padding.y = 3.;
-                        ui.horizontal_wrapped(|ui| {
-                            egui::ComboBox::from_id_salt("signature_text_family")
-                                .width(130.)
-                                .selected_text(if style.family.is_empty() {
-                                    "Default font"
-                                } else {
-                                    &style.family
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut style.family,
-                                        String::new(),
-                                        "Default font",
-                                    );
-                                    let mut families = std::collections::BTreeSet::new();
-                                    for font in mypdf_milestone0::text_style::fonts() {
-                                        if families.insert(&font.family) {
-                                            ui.selectable_value(
-                                                &mut style.family,
-                                                font.family.clone(),
-                                                &font.family,
-                                            );
-                                        }
-                                    }
-                                });
-                            ui::numeric_value(
-                                ui,
-                                egui::DragValue::new(&mut style.size)
-                                    .range(6. ..=36.)
-                                    .speed(0.25)
-                                    .suffix(" pt"),
-                            )
-                            .on_hover_text("Font size: drag to adjust or click to type");
-                            ui.menu_button("▾", |ui| {
-                                for size in
-                                    [6., 8., 9., 10., 11., 12., 14., 16., 18., 24., 30., 36.]
-                                {
-                                    if ui
-                                        .selectable_label(style.size == size, format!("{size} pt"))
-                                        .clicked()
-                                    {
-                                        style.size = size;
-                                        ui.close();
-                                    }
-                                }
-                            })
-                            .response
-                            .on_hover_text("Common font sizes");
-                            ui::color_swatch(ui, &mut style.color, "Signature text color");
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.toggle_value(&mut style.bold, RichText::new("B").strong())
-                                .on_hover_text("Bold");
-                            ui.toggle_value(&mut style.italic, RichText::new("I").italics())
-                                .on_hover_text("Italic");
-                            ui.separator();
-                            for (index, label) in ["Left", "Center", "Right"].iter().enumerate() {
-                                ui.selectable_value(&mut style.alignment, index as u8, *label);
-                            }
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().slider_width = 64.;
-                            ui.label("X").on_hover_text("Horizontal position");
-                            ui::numeric_slider(
-                                ui,
-                                egui::Slider::new(&mut style.offset[0], -100. ..=100.).suffix("%"),
-                            )
-                            .on_hover_text("Horizontal position within the signature box");
-                            ui.label("Y").on_hover_text("Vertical position");
-                            ui::numeric_slider(
-                                ui,
-                                egui::Slider::new(&mut style.offset[1], -100. ..=100.).suffix("%"),
-                            )
-                            .on_hover_text("Vertical position within the signature box");
-                        });
-                        ui.label("Text edge spacing");
-                        edge_spacing(ui, "text_edges", &mut style.insets);
-                    });
-                if signature.design.template.uses_artwork() {
-                    egui::CollapsingHeader::new("Image artwork").default_open(!compact).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(8., 8.);
-                        if no_image_card(ui, signature.asset_id.is_none()) {
-                            signature.asset_id = None;
-                        }
-                        // General library artwork is only offered when explicitly requested.
-                        for asset in assets.iter().rev().filter(|a| self.is_signature_image(a)) {
-                            let selected = signature.asset_id.as_ref() == Some(&asset.id);
-                            if artwork_card(ui, editor, asset, selected) {
-                                signature.asset_id = Some(asset.id.clone());
-                            }
-                        }
-                    });
-                    ui.weak("Saved signature artwork. Choose from library to use another image, stamp or drawing.");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.menu_button("Choose from library…", |ui| {
-                            egui::ScrollArea::vertical()
-                                .max_height(240.)
-                                .show(ui, |ui| {
-                                    for asset in assets {
-                                        if ui
-                                            .selectable_label(
-                                                signature.asset_id.as_ref() == Some(&asset.id),
-                                                &asset.name,
-                                            )
-                                            .clicked()
-                                        {
-                                            signature.asset_id = Some(asset.id.clone());
-                                            ui.close();
-                                        }
-                                    }
-                                    if assets.is_empty() {
-                                        ui.weak("Your library is empty.");
-                                    }
-                                });
-                        });
-                        if let Some(asset) = assets
-                            .iter()
-                            .find(|a| signature.asset_id.as_ref() == Some(&a.id))
-                            && ui
-                                .add(ActionButton::new(Icon::Settings, "Manage image…"))
-                                .on_hover_text("Rename or delete this saved image in Ink signatures")
-                                .clicked()
-                        {
-                            self.manage_signature_image(asset);
-                        }
-                        if ui
-                            .add(ActionButton::new(Icon::Pen, "Draw or type…"))
-                            .on_hover_text("Draw your handwritten signature, or type it")
-                            .clicked()
-                        {
-                            self.manager.adopt_into = Some(id.clone());
-                            *action = Some(Action::DrawArtwork);
-                        }
-                        if ui
-                            .add(ActionButton::new(Icon::Import, "Use a picture…"))
-                            .on_hover_text(
-                                "A scan or photo of your signature, or a logo (PNG, JPEG or SVG)",
-                            )
-                            .clicked()
-                        {
-                            self.manager.adopt_into = Some(id.clone());
-                            *action = Some(Action::ImportArtwork);
-                        }
-                        if let Some(asset) = assets
-                            .iter()
-                            .find(|a| Some(&a.id) == signature.asset_id.as_ref())
-                            && matches!(
-                                asset.kind,
-                                mypdf_milestone0::annotations::Kind::Image { .. }
-                            )
-                            && ui
-                                .add(ActionButton::new(Icon::FieldImage, "Remove background…"))
-                                .clicked()
-                        {
-                            *action = Some(Action::RemoveArtworkBackground(id.clone(), asset.clone()));
-                        }
-                    });
                 });
-                }
-                if signature.asset_id.is_some() && signature.design.template.uses_artwork() {
-                    ui::field(ui, "Image layout", |ui| {
-                        ui.add_enabled_ui(
-                            signature.design.template.artwork_beside_details()
-                                && (signature.show_name
-                                    || signature.show_date
-                                    || !signature.note.trim().is_empty()),
-                            |ui| {
-                                let selected = usize::from(signature.transform.image_overlay);
-                                if let Some(index) =
-                                    ui::segmented(ui, &["Beside details", "Over details"], selected)
-                                {
-                                    signature.transform.image_overlay = index == 1;
+            egui::CollapsingHeader::new("Text appearance & position")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let style = &mut signature.text_style;
+                    ui.spacing_mut().item_spacing = vec2(6., 4.);
+                    ui.spacing_mut().interact_size.y = 24.;
+                    ui.spacing_mut().button_padding.y = 3.;
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_id_salt("signature_text_family")
+                            .width(130.)
+                            .selected_text(if style.family.is_empty() {
+                                "Default font"
+                            } else {
+                                &style.family
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut style.family,
+                                    String::new(),
+                                    "Default font",
+                                );
+                                let mut families = std::collections::BTreeSet::new();
+                                for font in mypdf_milestone0::text_style::fonts() {
+                                    if families.insert(&font.family) {
+                                        ui.selectable_value(
+                                            &mut style.family,
+                                            font.family.clone(),
+                                            &font.family,
+                                        );
+                                    }
                                 }
-                            },
-                        );
+                            });
+                        ui::numeric_value(
+                            ui,
+                            egui::DragValue::new(&mut style.size)
+                                .range(6. ..=36.)
+                                .speed(0.25)
+                                .suffix(" pt"),
+                        )
+                        .on_hover_text("Font size: drag to adjust or click to type");
+                        ui.menu_button("▾", |ui| {
+                            for size in [6., 8., 9., 10., 11., 12., 14., 16., 18., 24., 30., 36.] {
+                                if ui
+                                    .selectable_label(style.size == size, format!("{size} pt"))
+                                    .clicked()
+                                {
+                                    style.size = size;
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Common font sizes");
+                        ui::color_swatch(ui, &mut style.color, "Signature text color");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.toggle_value(&mut style.bold, RichText::new("B").strong())
+                            .on_hover_text("Bold");
+                        ui.toggle_value(&mut style.italic, RichText::new("I").italics())
+                            .on_hover_text("Italic");
+                        ui.separator();
+                        for (index, label) in ["Left", "Center", "Right"].iter().enumerate() {
+                            ui.selectable_value(&mut style.alignment, index as u8, *label);
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().slider_width = 64.;
+                        ui.label("X").on_hover_text("Horizontal position");
                         ui::numeric_slider(
                             ui,
-                            egui::Slider::new(&mut signature.transform.image_opacity, 0.0..=1.0)
-                                .text("Image opacity")
-                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.))
-                                .custom_parser(|s| {
-                                    s.trim()
-                                        .trim_end_matches('%')
-                                        .trim()
-                                        .parse::<f64>()
-                                        .ok()
-                                        .map(|v| v / 100.)
-                                }),
-                        );
+                            egui::Slider::new(&mut style.offset[0], -100. ..=100.).suffix("%"),
+                        )
+                        .on_hover_text("Horizontal position within the signature box");
+                        ui.label("Y").on_hover_text("Vertical position");
+                        ui::numeric_slider(
+                            ui,
+                            egui::Slider::new(&mut style.offset[1], -100. ..=100.).suffix("%"),
+                        )
+                        .on_hover_text("Vertical position within the signature box");
                     });
-                }
-                ui.add_enabled_ui(
-                    signature.asset_id.is_some() && signature.design.template.uses_artwork(),
-                    |ui| {
-                        ui.collapsing("Image rotation & edge spacing", |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add(ActionButton::new(Icon::RotateLeft, "−30°"))
-                                    .clicked()
-                                {
-                                    signature.transform.rotation =
-                                        (signature.transform.rotation + 150.).rem_euclid(360.)
-                                            - 180.;
-                                }
-                                if ui
-                                    .add(ActionButton::new(Icon::RotateRight, "+30°"))
-                                    .clicked()
-                                {
-                                    signature.transform.rotation =
-                                        (signature.transform.rotation + 210.).rem_euclid(360.)
-                                            - 180.;
-                                }
-                                ui::numeric_slider(
-                                    ui,
-                                    egui::Slider::new(
-                                        &mut signature.transform.rotation,
-                                        -180.0..=180.0,
-                                    )
-                                    .show_value(false),
-                                );
-                                egui::ComboBox::from_id_salt("image_rotation_presets")
-                                    .width(66.)
-                                    .selected_text(format!("{:.0}°", signature.transform.rotation))
-                                    .show_ui(ui, |ui| {
-                                        for angle in [
-                                            -180., -90., -45., -30., -15., 0., 15., 30., 45., 90.,
-                                            180.,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut signature.transform.rotation,
-                                                angle,
-                                                format!("{angle}°"),
-                                            );
-                                        }
-                                        ui.separator();
-                                        ui::numeric_value(
-                                            ui,
-                                            egui::DragValue::new(&mut signature.transform.rotation)
-                                                .range(-180. ..=180.)
-                                                .suffix("°"),
-                                        );
-                                    });
-                            });
-                            edge_spacing(ui, "image_edges", &mut signature.transform.image_insets);
-                        });
-                    },
-                );
-                ui::field(ui, "Background", |ui| {
-                    background_choices(ui, &mut signature.background);
+                    ui.label("Text edge spacing");
+                    edge_spacing(ui, "text_edges", &mut style.insets);
                 });
-            },
-        );
+            if signature.asset_id.is_some() && signature.design.template.uses_artwork() {
+                ui.collapsing("Image layout", |ui| {
+                    ui.add_enabled_ui(
+                        signature.design.template.artwork_beside_details()
+                            && (signature.show_name
+                                || signature.show_date
+                                || !signature.note.trim().is_empty()),
+                        |ui| {
+                            let selected = usize::from(signature.transform.image_overlay);
+                            if let Some(index) =
+                                ui::segmented(ui, &["Beside details", "Over details"], selected)
+                            {
+                                signature.transform.image_overlay = index == 1;
+                            }
+                        },
+                    );
+                    ui::numeric_slider(
+                        ui,
+                        egui::Slider::new(&mut signature.transform.image_opacity, 0.0..=1.0)
+                            .text("Image opacity")
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.))
+                            .custom_parser(|s| {
+                                s.trim()
+                                    .trim_end_matches('%')
+                                    .trim()
+                                    .parse::<f64>()
+                                    .ok()
+                                    .map(|v| v / 100.)
+                            }),
+                    );
+                });
+            }
+            ui.add_enabled_ui(
+                signature.asset_id.is_some() && signature.design.template.uses_artwork(),
+                |ui| {
+                    ui.collapsing("Image rotation & edge spacing", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add(ActionButton::new(Icon::RotateLeft, "−30°"))
+                                .clicked()
+                            {
+                                signature.transform.rotation =
+                                    (signature.transform.rotation + 150.).rem_euclid(360.) - 180.;
+                            }
+                            if ui
+                                .add(ActionButton::new(Icon::RotateRight, "+30°"))
+                                .clicked()
+                            {
+                                signature.transform.rotation =
+                                    (signature.transform.rotation + 210.).rem_euclid(360.) - 180.;
+                            }
+                            ui::numeric_slider(
+                                ui,
+                                egui::Slider::new(
+                                    &mut signature.transform.rotation,
+                                    -180.0..=180.0,
+                                )
+                                .show_value(false),
+                            );
+                            egui::ComboBox::from_id_salt("image_rotation_presets")
+                                .width(66.)
+                                .selected_text(format!("{:.0}°", signature.transform.rotation))
+                                .show_ui(ui, |ui| {
+                                    for angle in [
+                                        -180., -90., -45., -30., -15., 0., 15., 30., 45., 90., 180.,
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut signature.transform.rotation,
+                                            angle,
+                                            format!("{angle}°"),
+                                        );
+                                    }
+                                    ui.separator();
+                                    ui::numeric_value(
+                                        ui,
+                                        egui::DragValue::new(&mut signature.transform.rotation)
+                                            .range(-180. ..=180.)
+                                            .suffix("°"),
+                                    );
+                                });
+                        });
+                        edge_spacing(ui, "image_edges", &mut signature.transform.image_insets);
+                    });
+                },
+            );
+        });
         editor.text_editing |= typing;
         if signature != before {
             if let Some(slot) = self.signatures.iter_mut().find(|s| s.id == id) {
@@ -1708,15 +1994,15 @@ impl DigitalState {
             .filter(|id| self.signature(id).is_some())
             .or_else(|| self.signatures.first().map(|s| s.id.clone()));
         if let Some(id) = selected {
+            if ui.add(ActionButton::new(Icon::Copy, "Duplicate")).clicked() {
+                self.save_if_dirty();
+                self.duplicate_signature(&id);
+            }
             if ui
                 .add(ActionButton::new(Icon::Trash, "Delete…").tint(theme::danger()))
                 .clicked()
             {
-                self.manager.confirm_delete = Some(id.clone());
-            }
-            if ui.add(ActionButton::new(Icon::Copy, "Duplicate")).clicked() {
-                self.save_if_dirty();
-                self.duplicate_signature(&id);
+                self.manager.confirm_delete = Some(id);
             }
         }
     }
@@ -1727,43 +2013,22 @@ impl DigitalState {
         }
     }
 
-    /// The first-run card: what a signature is, and one button to start.
     fn first_signature(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new()
-            .fill(theme::paper())
-            .stroke(Stroke::new(1., theme::line()))
-            .corner_radius(14)
-            .inner_margin(24)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(56., 56.), egui::Sense::hover());
-                    ui::badge(ui.painter(), r, Icon::Sign, ui::Fill::Brand, Color32::WHITE);
-                    ui.add_space(10.);
-                    ui::title(ui, "Create your signature", 17.);
-                    ui.add_space(4.);
-                    ui.label(
-                        RichText::new("A signature joins your digital ID, which proves the signature is yours, with how it looks on the page: your name, the date and, if you like, your handwriting.")
-                            .size(13.)
-                            .color(theme::muted()),
-                    );
-                    if self.signing_entries().next().is_none() {
-                        ui.add_space(4.);
-                        ui.label(
-                            RichText::new("No digital ID yet? Ashina can create one for you in the next step.")
-                                .size(12.)
-                                .color(theme::muted()),
-                        );
-                    }
-                    ui.add_space(14.);
-                    if ui
-                        .add(ActionButton::new(Icon::Plus, "Create a signature").primary())
-                        .clicked()
-                    {
-                        self.add_signature(None);
-                    }
-                });
-            });
+        let hint = if self.signing_entries().next().is_some() {
+            "Choose a digital ID and customize the name, date and signature image."
+        } else {
+            "Next, create a personal digital ID or import a file supplied by your organization."
+        };
+        if first_signature_card(
+            ui,
+            Icon::Shield,
+            "Set up a digital signature",
+            "A certificate lets readers check who signed and whether the PDF has changed.",
+            hint,
+            "Create a signature",
+        ) {
+            self.add_signature(None);
+        }
     }
 
     /// "Signs with": the digital ID, or the ways to get one.
@@ -1773,34 +2038,30 @@ impl DigitalState {
         signature: &mut SavedSignature,
         action: &mut Option<Action>,
     ) {
-        ui::field(ui, "Signs with", |ui| {
+        ui.vertical(|ui| {
             let ids: Vec<_> = self.signing_entries().map(IdentityChoice::new).collect();
-            if ids.is_empty() {
-                ui::callout(
-                    ui,
-                    ui::Tone::Info,
-                    "You need a digital ID to sign. It proves that the signature is yours.",
-                );
+            let add_id = |ui: &mut egui::Ui, action: &mut Option<Action>| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add(ActionButton::new(Icon::Shield, "Create my digital ID…").primary())
-                        .clicked()
-                    {
+                    if ui.add(ActionButton::new(Icon::Shield, "Create my digital ID…").primary()).clicked() {
                         *action = Some(Action::NewId(Some(signature.id.clone())));
                     }
-                    if ui
-                        .add(ActionButton::new(Icon::Import, "Use a .p12 / .pfx file…"))
-                        .on_hover_text("A digital ID you received as a file")
-                        .clicked()
-                    {
+                    if ui.add(ActionButton::new(Icon::Import, "Use a .p12 / .pfx file…")).clicked() {
                         *action = Some(Action::Import);
                     }
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    if ui.add_enabled(!self.scanning, ActionButton::new(Icon::Reload, "Refresh")).on_hover_text("Look for a smart card or USB token").clicked() {
+                        *action = Some(Action::Keychain);
+                    }
                 });
-                ui.label(
-                    RichText::new("Using an e-signature smart card or USB token? Insert it and choose Refresh on the Digital IDs tab.")
-                        .size(11.5)
-                        .color(theme::muted()),
-                );
+            };
+            if ids.is_empty() {
+                ui.label(if signature.identity.is_some() {
+                    "Your digital ID is unavailable. Connect your card or token and refresh, or import your ID again."
+                } else {
+                    "Create a personal ID or use a certificate file from your organization."
+                });
+                add_id(ui, action);
+                ui.weak("A personal ID is self-signed. Recipients may need to trust your certificate separately.");
                 return;
             }
             let current = ids
@@ -1887,12 +2148,13 @@ impl DigitalState {
                 }
                 if entry.info.self_issued {
                     ui.label(
-                        RichText::new("This is a personal (self-signed) ID. People who receive your PDF see it as trusted after they trust your certificate.")
+                        RichText::new("This ID is self-signed. Recipients may need to trust your certificate separately.")
                             .size(11.5)
                             .color(theme::muted()),
                     );
                 }
             }
+            ui.collapsing("Add or refresh a digital ID", |ui| add_id(ui, action));
         });
     }
 
@@ -1934,7 +2196,7 @@ impl DigitalState {
         action: &mut Option<Action>,
     ) {
         ui.label(
-            RichText::new("A digital ID proves who signed. It holds a certificate with your name and a private key that never leaves your computer, card or token.")
+            RichText::new("Choose a digital ID to use for signing. You can add a certificate file or connect a smart card or USB token.")
                 .color(theme::muted()),
         );
         ui.horizontal_wrapped(|ui| {
@@ -2353,24 +2615,26 @@ impl DigitalState {
                 .iter()
                 .any(|s| s.asset_id.as_deref() == Some(&asset.id))
     }
-    fn manage_signature_image(&mut self, asset: &Asset) {
+    pub(in crate::desktop) fn select_saved_ink(&mut self, asset: &Asset) {
         self.manager.ink_selected = Some(asset.id.clone());
         self.manager.ink_name = asset.name.clone();
+        self.manager.renaming_ink = false;
         self.manager.ink_delete = false;
+    }
+    fn manage_signature_image(&mut self, asset: &Asset) {
+        self.select_saved_ink(asset);
         self.panel = Panel::Ink;
     }
+    fn ink_candidate(&self, asset: &Asset) -> bool {
+        self.is_signature_image(asset)
+            || matches!(asset.kind, mypdf_milestone0::annotations::Kind::Ink { .. })
+            || asset.name.to_lowercase().contains("signature")
+    }
+
     pub(in crate::desktop) fn ink_assets(&self, assets: &[Asset]) -> Vec<Asset> {
         let mut choices: Vec<_> = assets
             .iter()
-            .filter(|a| {
-                a.signature
-                    || matches!(a.kind, mypdf_milestone0::annotations::Kind::Ink { .. })
-                    || a.name.to_lowercase().contains("signature")
-                    || self
-                        .signatures
-                        .iter()
-                        .any(|s| s.asset_id.as_deref() == Some(&a.id))
-            })
+            .filter(|asset| self.ink_candidate(asset))
             .cloned()
             .collect();
         choices.sort_by_key(|a| self.default_ink.as_deref() != Some(&a.id));
@@ -2478,6 +2742,41 @@ impl DigitalState {
         }
     }
 
+    pub(super) fn has_ink_selection(&self) -> bool {
+        self.manager.ink_selected.is_some()
+    }
+
+    fn existing_ink_artwork(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor: &mut editing::EditorState,
+        assets: &[Asset],
+    ) {
+        let unused: Vec<_> = assets
+            .iter()
+            .filter(|asset| !self.ink_candidate(asset))
+            .collect();
+        if !unused.is_empty() {
+            ui.menu_button("Use existing artwork…", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| {
+                        for asset in unused {
+                            if ui.button(&asset.name).clicked() {
+                                let mut asset = asset.clone();
+                                asset.signature = true;
+                                match editor.add_asset(asset.clone()) {
+                                    Ok(()) => self.select_saved_ink(&asset),
+                                    Err(e) => self.error = Some(e),
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+            });
+        }
+    }
+
     pub(super) fn ink_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -2485,123 +2784,128 @@ impl DigitalState {
         assets: &[Asset],
         can_place: bool,
     ) -> Option<Asset> {
-        ui.heading("Ink signatures");
-        ui.weak("Drawn, typed or image signatures. These are visual marks, without a digital certificate.");
         let choices = self.ink_assets(assets);
-        if self
-            .manager
-            .ink_selected
-            .as_ref()
-            .is_none_or(|id| !choices.iter().any(|a| &a.id == id))
-        {
-            self.manager.ink_selected = choices.first().map(|a| a.id.clone());
-            self.manager.ink_name = choices.first().map(|a| a.name.clone()).unwrap_or_default();
-            self.manager.ink_delete = false;
-        }
-        ui.horizontal_wrapped(|ui| {
-            for asset in &choices {
-                ui.vertical(|ui| {
-                    if artwork_card(
-                        ui,
-                        editor,
-                        asset,
-                        self.manager.ink_selected.as_ref() == Some(&asset.id),
-                    ) {
-                        self.manager.ink_selected = Some(asset.id.clone());
-                        self.manager.ink_name = asset.name.clone();
-                        self.manager.ink_delete = false;
-                    }
-                    if self.ink_is_default(&asset.id) {
-                        ui.weak("★ Default");
-                    }
-                });
-            }
-        });
-        let mut place = None;
-        if let Some(asset) = choices
+        if !choices
             .iter()
-            .find(|a| Some(&a.id) == self.manager.ink_selected.as_ref())
+            .any(|a| self.manager.ink_selected.as_ref() == Some(&a.id))
         {
-            ui.separator();
-            ui.horizontal(|ui| {
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.manager.ink_name)
-                        .hint_text("Signature name")
-                        .char_limit(200),
-                );
-                editor.text_editing |= response.has_focus();
-                if ui
-                    .add_enabled(
-                        !self.manager.ink_name.trim().is_empty(),
-                        ActionButton::new(Icon::Save, "Rename"),
-                    )
-                    .clicked()
-                {
-                    let mut updated = asset.clone();
-                    updated.name = self.manager.ink_name.trim().into();
-                    updated.signature = true;
-                    if let Err(e) = editor.add_asset(updated) {
-                        self.error = Some(e);
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        can_place,
-                        ActionButton::new(Icon::Sign, "Place signature").primary(),
-                    )
-                    .clicked()
-                {
-                    place = Some(asset.clone());
-                }
-                if ui
-                    .add_enabled(
-                        !self.ink_is_default(&asset.id),
-                        ActionButton::new(Icon::Star, "Make default"),
-                    )
-                    .clicked()
-                {
-                    self.default_ink = Some(asset.id.clone());
-                    if let Err(e) = self.save_catalogue() {
-                        self.error = Some(format!("{e:#}"));
-                    }
-                }
-                if ui
-                    .add(ActionButton::new(Icon::Trash, "Delete…").tint(theme::danger()))
-                    .clicked()
-                {
-                    self.manager.ink_delete = true;
-                }
-            });
-        } else {
-            ui.weak(
-                "Create your first signature below, or choose artwork already in your library.",
-            );
+            self.manager.ink_selected = None;
+            self.manager.renaming_ink = false;
+            self.manager.ink_delete = false;
+            if let Some(asset) = choices.first() {
+                self.select_saved_ink(asset);
+            }
         }
-        ui.separator();
-        if ui
-            .add(ActionButton::new(Icon::Plus, "New ink signature…").primary())
-            .clicked()
-        {
+        let mut place = None;
+        let mut create = false;
+        if choices.is_empty() {
+            create = first_signature_card(
+                ui,
+                Icon::Pen,
+                "Create your first ink signature",
+                "Add your handwriting, type your name or import a picture. You can reuse it on any PDF.",
+                "An ink signature is a visual mark. Choose Digital signatures if you need a certificate.",
+                "New ink signature…",
+            );
+            self.existing_ink_artwork(ui, editor, assets);
+        } else {
+            ui::section(ui, "Saved ink signatures", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(10., 10.);
+                    for asset in &choices {
+                        let selected = self.manager.ink_selected.as_ref() == Some(&asset.id);
+                        if artwork_card(ui, editor, asset, selected) {
+                            self.select_saved_ink(asset);
+                        }
+                    }
+                    create = new_card(ui, vec2(112., 78.), "New signature").clicked();
+                });
+                ui.add_space(4.);
+                if let Some(asset) = choices
+                    .iter()
+                    .find(|a| self.manager.ink_selected.as_ref() == Some(&a.id))
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        if can_place
+                            && ui
+                                .add(ActionButton::new(Icon::Sign, "Place signature").primary())
+                                .clicked()
+                        {
+                            place = Some(asset.clone());
+                        }
+                        if self.ink_is_default(&asset.id) {
+                            default_badge(ui, "Default ink signature");
+                        } else if ui
+                            .add(ActionButton::new(Icon::Star, "Make default"))
+                            .clicked()
+                        {
+                            let previous = self.default_ink.replace(asset.id.clone());
+                            if let Err(e) = self.save_catalogue() {
+                                self.default_ink = previous;
+                                self.error = Some(format!("{e:#}"));
+                            }
+                        }
+                        if ui
+                            .add(
+                                ActionButton::new(Icon::Pen, "Rename")
+                                    .selected(self.manager.renaming_ink),
+                            )
+                            .clicked()
+                        {
+                            self.manager.renaming_ink = !self.manager.renaming_ink;
+                            self.manager.ink_name = asset.name.clone();
+                        }
+                        if ui
+                            .add(ActionButton::new(Icon::Trash, "Delete…").tint(theme::danger()))
+                            .clicked()
+                        {
+                            self.manager.ink_delete = true;
+                        }
+                        self.existing_ink_artwork(ui, editor, assets);
+                    });
+                    if self.manager.renaming_ink {
+                        ui.horizontal_wrapped(|ui| {
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut self.manager.ink_name)
+                                    .desired_width(220.)
+                                    .margin(ui::FIELD_MARGIN)
+                                    .hint_text("Signature name")
+                                    .char_limit(200),
+                            );
+                            editor.text_editing |= response.has_focus();
+                            let name = self.manager.ink_name.trim();
+                            let save = ui
+                                .add_enabled(
+                                    !name.is_empty(),
+                                    ActionButton::new(Icon::Check, "Save name").primary(),
+                                )
+                                .clicked();
+                            if !name.is_empty()
+                                && (save
+                                    || response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            {
+                                let mut updated = asset.clone();
+                                updated.name = name.into();
+                                updated.signature = true;
+                                match editor.add_asset(updated) {
+                                    Ok(()) => self.manager.renaming_ink = false,
+                                    Err(error) => self.error = Some(error),
+                                }
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.manager.renaming_ink = false;
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        if create {
             self.adopt_asset = false;
             editor.open_signature();
             editor.signature_manage_only = true;
         }
-        ui.menu_button("Use existing artwork…", |ui| {
-            for asset in assets {
-                if ui.button(&asset.name).clicked() {
-                    let mut asset = asset.clone();
-                    asset.signature = true;
-                    self.manager.ink_selected = Some(asset.id.clone());
-                    self.manager.ink_name = asset.name.clone();
-                    if let Err(e) = editor.add_asset(asset) {
-                        self.error = Some(e);
-                    }
-                    ui.close();
-                }
-            }
-        });
         place
     }
 }

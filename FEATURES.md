@@ -115,7 +115,8 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 ## Sign and protect
 
-- Visual signatures from handwriting, typed names or imported images, with a local reusable library.
+- **Manage signatures** separates ink and digital signatures, with their own defaults and placement options.
+- Draw, type, generate handwriting from your name or import an image. Reuse saved signatures from **Sign in ink**.
 - Certificate-based digital signing, signature inspection and verification reporting.
 - Four digital signature templates with a live page preview and English, Turkish or German signing details.
 - Quick Sign with a chosen default identity and visual appearance.
