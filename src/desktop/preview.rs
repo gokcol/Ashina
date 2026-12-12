@@ -522,6 +522,8 @@ const SCENES: &[&str] = &[
     "ImageEffects",
     "CropImage",
     "ReviewComments",
+    "ShareMenu",
+    "SignFields",
     "BookmarkEditor",
     "Workspace",
     "Objects",
@@ -697,6 +699,20 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         } else {
             bytes
         }
+    } else if collection == "SignFields" {
+        use mypdf_milestone0::form_design::{self, FieldType, Properties};
+        let mut pdf = source;
+        for (name, y) in [("Reviewer", 570.), ("Approval", 660.)] {
+            (pdf, _) = form_design::add(
+                &pdf,
+                0,
+                [72., y, 270., y + 54.],
+                FieldType::Signature,
+                &Properties::new(FieldType::Signature, name),
+            )
+            .unwrap();
+        }
+        pdf
     } else if collection == "DocumentSearch" {
         mypdf_milestone0::convert::text_to_pdf(PREVIEW_AGREEMENT, true).unwrap()
     } else if collection == "RepeatArtwork" {
@@ -822,6 +838,52 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     if collection == "Viewer" {
         app.editor.mode = editing::Mode::Read;
     }
+    if collection == "SignFields" {
+        app.editor.mode = editing::Mode::Sign;
+        while app.tabs[0].empty_signature_fields().count() < 2 {
+            assert!(std::time::Instant::now() < deadline);
+            preview.capture(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        preview.settle(&mut app, &ctx);
+    }
+    if matches!(collection, "ReviewComments" | "ShareMenu") {
+        use mypdf_milestone0::annotations::{Annotation, Kind};
+        let note = |author: &str, text: &str, y: f32| {
+            let mut a = Annotation::new(
+                0,
+                [505., y, 529., y + 24.],
+                Kind::Note { text: text.into() },
+                Default::default(),
+            );
+            a.object.review.author = author.into();
+            a.object.review.created = 1794655800;
+            a
+        };
+        let mut approval = note(
+            "Deniz Kaya",
+            "Can we confirm the invoice total before signing?",
+            150.,
+        );
+        approval
+            .object
+            .review
+            .replies
+            .push(mypdf_milestone0::review::Reply {
+                author: "Alex Chen".into(),
+                created: 1794656520,
+                text: "I’ll check it against the approved quote.".into(),
+            });
+        let mut translation = note("Alex Chen", "The translation is approved.", 200.);
+        translation.object.review.resolved = true;
+        app.review.selected = Some(approval.id.clone());
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![approval, translation])
+            .unwrap();
+    }
     if collection == "DocumentSearch" {
         app.editor.mode = editing::Mode::Read;
         app.editor.annotation_sidebar = false;
@@ -874,13 +936,7 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     }
     if matches!(
         collection,
-        "ImageEffects"
-            | "CropImage"
-            | "Objects"
-            | "ToolSearch"
-            | "History"
-            | "RepeatArtwork"
-            | "ReviewComments"
+        "ImageEffects" | "CropImage" | "Objects" | "ToolSearch" | "History" | "RepeatArtwork"
     ) {
         use mypdf_milestone0::annotations::{Annotation, Kind, StrokeStyle, Style};
         let image = image::RgbaImage::from_fn(320, 200, |x, y| {
@@ -1485,9 +1541,7 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         _ => None,
     } {
         app.workbench_action(action, &ctx);
-        for _ in 0..3 {
-            preview.capture(&mut app, &ctx);
-        }
+        preview.settle(&mut app, &ctx);
     }
     if collection.starts_with("Context") {
         // The inspector changes the viewport after its async content arrives.
@@ -1586,15 +1640,21 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
             preview.settle(&mut app, &ctx);
         }
     }
-    if collection == "AnnotationMore" {
+    if matches!(collection, "AnnotationMore" | "ShareMenu") {
         ctx.enable_accesskit();
         preview.settle(&mut app, &ctx);
         let output = preview.capture(&mut app, &ctx);
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
         let rect = nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("More") && node.has_popup().is_some())
-            .expect("Annotate More menu trigger")
+            .find(|(_, node)| {
+                if collection == "ShareMenu" {
+                    node.label() == Some("Share")
+                } else {
+                    node.label() == Some("More") && node.has_popup().is_some()
+                }
+            })
+            .expect("Toolbar menu trigger")
             .1
             .bounds()
             .unwrap();
@@ -1723,6 +1783,12 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
         "{scene}: Home visibility"
     );
     let text = rendered_text(output);
+    if scene == "ShareMenu" {
+        assert!(text.iter().any(|s| s.contains("Review comments (2)")));
+    }
+    if scene == "SignFields" {
+        assert!(text.iter().any(|s| s.contains("2 empty signature fields")));
+    }
     if scene == "AnnotationMore" {
         for label in [
             "More",

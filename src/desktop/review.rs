@@ -1,12 +1,12 @@
 //! Review threads stay with the annotation and share document Undo and safe saving.
 use super::*;
-use mypdf_milestone0::annotations::Annotation;
+use mypdf_milestone0::{annotations::Annotation, review_tools::is_comment};
 #[derive(Default)]
 pub(super) struct State {
     pub open: bool,
     pub selected: Option<String>,
     filter: String,
-    status: u8,
+    status: usize,
     color: Option<[f32; 3]>,
     error: Option<String>,
     job: Option<std::sync::mpsc::Receiver<Result<JobResult, String>>>,
@@ -27,7 +27,275 @@ impl State {
     pub(super) fn owns_input(&self) -> bool {
         self.pending.is_some()
     }
+    fn filtered<'a>(&self, marks: &'a [Annotation]) -> Vec<&'a Annotation> {
+        let author = self.filter.trim().to_lowercase();
+        marks
+            .iter()
+            .filter(|a| {
+                is_comment(a)
+                    && self.color.is_none_or(|color| a.style.color == color)
+                    && (author.is_empty()
+                        || a.object.review.author.to_lowercase().contains(&author)
+                        || a.object
+                            .review
+                            .replies
+                            .iter()
+                            .any(|reply| reply.author.to_lowercase().contains(&author)))
+            })
+            .collect()
+    }
+
+    fn has_filters(&self) -> bool {
+        self.status != 0 || self.color.is_some() || !self.filter.is_empty()
+    }
+
+    fn clear_filters(&mut self) {
+        self.status = 0;
+        self.color = None;
+        self.filter.clear();
+    }
+
+    fn filters(&mut self, ui: &mut egui::Ui, marks: &[Annotation]) -> egui::Response {
+        ui.horizontal(|ui| {
+            let clear = ActionButton::new(Icon::Reload, "Clear filters");
+            let actions = ActionButton::new(Icon::More, "Review actions").dropdown();
+            let clear = if ui.available_width() < 552. {
+                clear.compact()
+            } else {
+                clear
+            };
+            let color_width = 126.;
+            let space = clear.width(ui)
+                + actions.width(ui)
+                + color_width
+                + 3. * ui.spacing().item_spacing.x;
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter by author…")
+                    .desired_width(
+                        (ui.available_width() - space - 2. * ui::FIELD_MARGIN.x).max(24.),
+                    )
+                    .min_size(vec2(0., ui::control_height()))
+                    .margin(ui::FIELD_MARGIN)
+                    .vertical_align(egui::Align::Center),
+            )
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Filter by author")
+            });
+            egui::ComboBox::from_id_salt("review_color")
+                .selected_text(self.color.map_or_else(|| "All colors".into(), color_label))
+                .width(color_width)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.color, None, "All colors");
+                    let mut colors = vec![];
+                    for a in marks.iter().filter(|a| is_comment(a)) {
+                        if !colors.contains(&a.style.color) {
+                            colors.push(a.style.color);
+                            ui.selectable_value(
+                                &mut self.color,
+                                Some(a.style.color),
+                                color_label(a.style.color),
+                            );
+                        }
+                    }
+                });
+            if ui.add_enabled(self.has_filters(), clear).clicked() {
+                self.clear_filters();
+            }
+            ui.add_enabled(self.job.is_none() && self.pending.is_none(), actions)
+        })
+        .inner
+    }
+
+    fn comments<'a>(&mut self, ui: &mut egui::Ui, marks: &'a [Annotation]) -> Vec<&'a Annotation> {
+        // Compute counts after author/color input but before narrowing by status.
+        let mut shown = self.filtered(marks);
+        let resolved = shown.iter().filter(|a| a.object.review.resolved).count();
+        if let Some(status) = ui::segmented(
+            ui,
+            &[
+                &format!("All ({})", shown.len()),
+                &format!("Open ({})", shown.len() - resolved),
+                &format!("Resolved ({resolved})"),
+            ],
+            self.status,
+        ) {
+            self.status = status;
+        }
+        if self.status != 0 {
+            shown.retain(|a| a.object.review.resolved == (self.status == 2));
+        }
+        shown
+    }
 }
+
+fn color_label(rgb: [f32; 3]) -> egui::WidgetText {
+    let [r, g, b] = rgb.map(|c| (c * 255.).round() as u8);
+    let mut label = egui::text::LayoutJob::default();
+    let font = FontId::proportional(12.);
+    label.append(
+        "●",
+        0.,
+        egui::TextFormat::simple(font.clone(), Color32::from_rgb(r, g, b)),
+    );
+    label.append(
+        &format!("#{r:02X}{g:02X}{b:02X}"),
+        5.,
+        egui::TextFormat::simple(font, theme::ink()),
+    );
+    label.into()
+}
+
+fn review_actions(button: &egui::Response, editable: bool, count: usize) -> Option<&'static str> {
+    let mut action = None;
+    egui::Popup::menu(button).show(|ui| {
+        for (key, label) in [
+            ("pdf", "Save PDF summary…"),
+            ("csv", "Save CSV summary…"),
+            ("export", "Export comments…"),
+            ("import", "Import comments…"),
+        ] {
+            let import = key == "import";
+            if ui
+                .add_enabled(
+                    if import { editable } else { count > 0 },
+                    ActionButton::new(if import { Icon::Import } else { Icon::Export }, label),
+                )
+                .clicked()
+            {
+                action = Some(key);
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.weak("Summaries and exports use the filtered list.");
+        ui.weak("Comment exchange uses Ashina review files.");
+    });
+    action
+}
+
+fn comment_row(ui: &mut egui::Ui, a: &Annotation, selected: bool, height: f32) -> egui::Response {
+    let review = &a.object.review;
+    let author = review.author.trim();
+    let author = if author.is_empty() {
+        "Unknown author"
+    } else {
+        author
+    };
+    let status = if review.resolved { "Resolved" } else { "Open" };
+    let summary = format!("Page {} · {status} · {author}", a.page + 1);
+    let text = a.kind.text().unwrap_or("").trim();
+    let text = if text.is_empty() {
+        a.kind.label()
+    } else {
+        text.lines().next().unwrap_or_default()
+    };
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    let response = ui.interact(row, ui.id().with(&a.id), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            true,
+            selected,
+            format!("{summary} · {text}"),
+        )
+    });
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            row,
+            8.,
+            if selected {
+                theme::accent_soft()
+            } else {
+                theme::hover()
+            },
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            row,
+            8.,
+            Stroke::new(1.5, theme::accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let [r, g, b] = a.style.color.map(|c| (c * 255.).round() as u8);
+    ui.painter().circle(
+        row.left_top() + vec2(14., 16.),
+        5.,
+        Color32::from_rgb(r, g, b),
+        Stroke::new(1., theme::line()),
+    );
+    for (value, y, font, color) in [
+        (
+            summary.as_str(),
+            8.,
+            FontId::proportional(12.),
+            if selected {
+                theme::accent()
+            } else {
+                theme::muted()
+            },
+        ),
+        (text, 26., ui::strong(ui, 13.), theme::ink()),
+    ] {
+        let mut job = egui::text::LayoutJob::simple_singleline(value.into(), font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - 36.).max(1.));
+        ui.painter().galley(
+            row.left_top() + vec2(27., y),
+            ui.painter().layout_job(job),
+            color,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn thread(
+    ui: &mut egui::Ui,
+    composer: &mut comment_thread::State,
+    id: u64,
+    a: &Annotation,
+    editable: bool,
+) -> Option<comment_thread::Action> {
+    let review = &a.object.review;
+    // Keep ordinary replies and both actions visible even at touch density. An
+    // unusually long, unfinished reply can scroll independently of the thread.
+    let reserve = ui::control_height() * 2. + 66.;
+    let height = (ui.available_height() - reserve).max(60.);
+    egui::ScrollArea::vertical()
+        .id_salt(("review_replies", id, &a.id))
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 20.;
+                ui.horizontal(|ui| {
+                    if review.resolved {
+                        pill(ui, "Resolved", theme::success());
+                    } else {
+                        pill(ui, "Open", theme::accent());
+                    }
+                    ui.label(
+                        RichText::new(format!("{} · Page {}", a.kind.label(), a.page + 1)).strong(),
+                    );
+                });
+                comment_thread::author_header(ui, &review.author, review.created);
+            });
+            if let Some(text) = a.kind.text().filter(|text| !text.is_empty()) {
+                ui.add(egui::Label::new(text).wrap().selectable(true));
+            }
+            comment_thread::replies(ui, a);
+        });
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .id_salt(("review_composer", id, &a.id))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            composer.composer(ui, id, a, editable && !a.object.locked)
+        })
+        .inner
+}
+
 impl Viewer {
     pub(super) fn review_window(&mut self, ctx: &egui::Context) {
         self.review_jobs(ctx);
@@ -41,194 +309,82 @@ impl Viewer {
         let Some(s) = &t.session else { return };
         let id = t.id;
         let marks = &s.annotations;
-        let author_filter = self.review.filter.to_lowercase();
         let editable = s.editable && !self.content.busy && !self.organizer.busy;
-        let filtered: Vec<&Annotation> = marks
-            .iter()
-            .filter(|a| {
-                if !mypdf_milestone0::review_tools::is_comment(a) {
-                    return false;
-                }
-                let r = &a.object.review;
-                (self.review.status == 0
-                    || (self.review.status == 1 && !r.resolved)
-                    || (self.review.status == 2 && r.resolved))
-                    && (self.review.filter.is_empty()
-                        || r.author.to_lowercase().contains(&author_filter)
-                        || r.replies
-                            .iter()
-                            .any(|r| r.author.to_lowercase().contains(&author_filter)))
-                    && self.review.color.is_none_or(|c| c == a.style.color)
-            })
-            .collect();
         let mut open = true;
         let mut change = None;
         let mut jump = None;
-        let mut action = None;
+        let mut export = None;
+        let max_size = (ctx.content_rect().size() - vec2(48., 112.)).max(vec2(480., 270.));
         egui::Window::new("Review comments")
             .open(&mut open)
-            .default_size(vec2(700., 480.))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .frame(egui::Frame::window(&ctx.style()).inner_margin(12))
+            .default_size(vec2(700., 480.).min(max_size))
+            .min_size(vec2(480., 320.).min(max_size))
+            .max_size(max_size)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Author");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.review.filter)
-                            .hint_text("All authors")
-                            .desired_width(130.),
-                    );
-                    egui::ComboBox::from_id_salt("review_status")
-                        .selected_text(["All", "Open", "Resolved"][self.review.status as usize])
-                        .show_ui(ui, |ui| {
-                            for (i, label) in ["All", "Open", "Resolved"].iter().enumerate() {
-                                ui.selectable_value(&mut self.review.status, i as u8, *label);
-                            }
-                        });
-                    egui::ComboBox::from_id_salt("review_color")
-                        .selected_text(if self.review.color.is_some() {
-                            "Selected color"
-                        } else {
-                            "All colors"
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.review.color, None, "All colors");
-                            let mut colors = vec![];
-                            for a in marks {
-                                if !colors.contains(&a.style.color) {
-                                    colors.push(a.style.color);
-                                }
-                            }
-                            for c in colors {
-                                if ui
-                                    .colored_label(
-                                        Color32::from_rgb(
-                                            (c[0] * 255.) as u8,
-                                            (c[1] * 255.) as u8,
-                                            (c[2] * 255.) as u8,
-                                        ),
-                                        "● Select color",
-                                    )
-                                    .interact(egui::Sense::click())
-                                    .clicked()
-                                {
-                                    self.review.color = Some(c);
-                                    ui.close();
-                                }
-                            }
-                        });
-                    let actions = ui.add_enabled(
-                        self.review.job.is_none() && self.review.pending.is_none(),
-                        ActionButton::new(Icon::More, "Review actions").dropdown(),
-                    );
-                    egui::Popup::menu(&actions).show(|ui| {
-                        for (key, label) in [
-                            ("pdf", "Save PDF summary…"),
-                            ("csv", "Save CSV summary…"),
-                            ("export", "Export comments…"),
-                            ("import", "Import comments…"),
-                        ] {
-                            if ui
-                                .add_enabled(
-                                    (key != "import" || editable)
-                                        && (key == "import" || !filtered.is_empty()),
-                                    ActionButton::new(
-                                        if key == "import" {
-                                            Icon::Open
-                                        } else {
-                                            Icon::Export
-                                        },
-                                        label,
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                action = Some(key);
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        ui.weak("Comment exchange uses Ashina review files.");
-                    });
-                    if self.review.job.is_some() {
+                ui.spacing_mut().item_spacing = vec2(8., 6.);
+                let actions = self.review.filters(ui, marks);
+                let filtered = self.review.comments(ui, marks);
+                if let Some(action) = review_actions(&actions, editable, filtered.len()) {
+                    export = Some((action, filtered.iter().copied().cloned().collect()));
+                }
+                if self.review.job.is_some() {
+                    ui.horizontal(|ui| {
                         ui.spinner();
-                    }
-                });
-                ui.separator();
+                        ui.weak("Processing comments…");
+                    });
+                }
+                if let Some(e) = &self.review.error {
+                    ui.colored_label(theme::danger(), e);
+                }
+                if filtered.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(24.);
+                        if self.review.has_filters() {
+                            ui::title(ui, "No matching comments", 16.);
+                            ui.weak("Clear filters to show all comments.");
+                        } else {
+                            ui::title(ui, "No comments yet", 16.);
+                            ui.weak("Choose Annotate → Comment to add the first one.");
+                        }
+                    });
+                    return;
+                }
+                // The detail pane and exports must always refer to the same list.
+                // Keep the preferred ID so clearing a filter restores its draft.
+                let mut selected = filtered
+                    .iter()
+                    .copied()
+                    .find(|a| Some(&a.id) == self.review.selected.as_ref())
+                    .unwrap_or(filtered[0]);
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 ui.columns(2, |cols| {
+                    let row_height = ui::target_size(51.);
                     egui::ScrollArea::vertical()
-                        .id_salt("review_list")
-                        .max_height(440.)
-                        .show(&mut cols[0], |ui| {
-                            if filtered.is_empty() {
-                                ui.weak("No annotations match these filters.");
-                            }
-                            for a in &filtered {
-                                let title = a
-                                    .kind
-                                    .text()
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(a.kind.label());
-                                let title: String = title.chars().take(65).collect();
-                                let label = format!(
-                                    "{}  Page {} · {}",
-                                    if a.object.review.resolved {
-                                        "✓"
-                                    } else {
-                                        "○"
-                                    },
-                                    a.page + 1,
-                                    title
-                                );
-                                if ui
-                                    .selectable_label(
-                                        self.review.selected.as_ref() == Some(&a.id),
-                                        label,
-                                    )
-                                    .clicked()
-                                {
+                        .id_salt(("review_list", id))
+                        .auto_shrink([false, false])
+                        .show_rows(&mut cols[0], row_height, filtered.len(), |ui, range| {
+                            for &a in &filtered[range] {
+                                if comment_row(ui, a, selected.id == a.id, row_height).clicked() {
                                     self.review.selected = Some(a.id.clone());
+                                    selected = a;
                                     jump = Some(a.page);
                                 }
                             }
                         });
-                    let ui = &mut cols[1];
-                    if let Some(a) = marks
-                        .iter()
-                        .find(|a| Some(&a.id) == self.review.selected.as_ref())
-                    {
-                        ui::title(ui, a.kind.label(), 17.);
-                        egui::ScrollArea::vertical()
-                            .id_salt("review_replies")
-                            .max_height(260.)
-                            .show(ui, |ui| {
-                                comment_thread::author_header(
-                                    ui,
-                                    &a.object.review.author,
-                                    a.object.review.created,
-                                );
-                                if let Some(text) = a.kind.text() {
-                                    ui.label(text);
-                                }
-                                ui.weak(format!("Page {}", a.page + 1));
-                                comment_thread::replies(ui, a);
-                            });
-                        ui.separator();
-                        if let Some(action) = self.editor.comment_thread.composer(
-                            ui,
-                            id,
-                            a,
-                            editable && !a.object.locked,
-                        ) {
-                            change = Some((a.id.clone(), action));
-                        }
-                    } else {
-                        ui.weak("Select an annotation to read or reply.");
+                    if let Some(action) = thread(
+                        &mut cols[1],
+                        &mut self.editor.comment_thread,
+                        id,
+                        selected,
+                        editable,
+                    ) {
+                        change = Some((selected.id.clone(), action));
                     }
                 });
-                if let Some(e) = &self.review.error {
-                    ui.colored_label(theme::danger(), e);
-                }
             });
-        let export = action.map(|action| (action, filtered.into_iter().cloned().collect()));
         self.review.open = open;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
             && let Some(page) = jump
@@ -397,5 +553,179 @@ impl Viewer {
         } else if cancel {
             self.review.pending = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mypdf_milestone0::{
+        annotations::{Kind, Style},
+        review::Reply,
+    };
+
+    fn note(author: &str, message: &str, resolved: bool) -> Annotation {
+        let mut note = Annotation::new(
+            0,
+            [40., 70., 62., 92.],
+            Kind::Note {
+                text: message.into(),
+            },
+            Style::default(),
+        );
+        note.object.review.author = author.into();
+        note.object.review.resolved = resolved;
+        note
+    }
+
+    #[test]
+    fn matches_reply_authors_and_combines_author_and_color() {
+        let mut first = note("Kai", "Draft", false);
+        first.object.review.replies.push(Reply {
+            author: "Sofia".into(),
+            text: "Review".into(),
+            created: 0,
+        });
+        let mut second = note("Sofia", "Done", true);
+        second.style.color = [1., 0., 0.];
+        let marks = [first, second, note("Kai", "Another comment", false)];
+        let mut state = State {
+            filter: " SOFIA ".into(),
+            ..Default::default()
+        };
+        assert_eq!(state.filtered(&marks), [&marks[0], &marks[1]]);
+        state.color = Some(marks[0].style.color);
+        assert_eq!(state.filtered(&marks), [&marks[0]]);
+        state.clear_filters();
+        assert_eq!(state.filtered(&marks).len(), 3);
+    }
+
+    #[test]
+    fn review_actions_fit_and_filters_hide_threads_without_losing_drafts() {
+        let original = theme::density();
+        for density in theme::Density::ALL {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+            ui::set_density(&ctx, density).unwrap();
+            app.new_blank(&ctx);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while app.tabs[0].session.is_none() {
+                app.events(&ctx);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let first = note("Kai", "First note", false);
+            app.review.selected = Some(first.id.clone());
+            let session = app.tabs[0].session.as_mut().unwrap();
+            session
+                .commit(vec![first, note("Sofia", "Second note", true)])
+                .unwrap();
+            let revision = session.revision();
+            app.review.open = true;
+            let frame = |app: &mut Viewer, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(720., 480.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.review_window(ctx),
+                )
+            };
+            let target = |output: &egui::FullOutput, label: &str| {
+                let r = output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some(label))
+                    .unwrap_or_else(|| panic!("Missing {label} at {density:?}"))
+                    .1
+                    .bounds()
+                    .unwrap();
+                assert!(
+                    r.x0 >= 0. && r.y0 >= 0. && r.x1 <= 720. && r.y1 <= 480.,
+                    "{label} at {density:?} {r:?}"
+                );
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape
+                        && text.galley.job.text == label
+                    {
+                        assert!(
+                            shape.clip_rect.contains_rect(text.visual_bounding_rect()),
+                            "{label} clipped at {density:?}: {:?} in {:?}",
+                            text.visual_bounding_rect(),
+                            shape.clip_rect
+                        );
+                    }
+                }
+                pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32)
+            };
+            let click = |app: &mut Viewer, label: &str| {
+                let pos = target(&frame(app, vec![]), label);
+                for pressed in [true, false] {
+                    frame(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                pressed,
+                                button: egui::PointerButton::Primary,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                frame(app, vec![])
+            };
+            let visible = |output: &egui::FullOutput, text: &str| {
+                output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == text))
+            };
+            for _ in 0..4 {
+                frame(&mut app, vec![]);
+            }
+            let output = frame(&mut app, vec![]);
+            for label in [
+                "All (2)",
+                "Open (1)",
+                "Resolved (1)",
+                "Clear filters",
+                "Review actions",
+                "Resolve",
+                "Post reply",
+            ] {
+                target(&output, label);
+            }
+            click(&mut app, "Write a reply");
+            let draft = "Reply for first only";
+            let output = frame(&mut app, vec![egui::Event::Text(draft.into())]);
+            assert!(visible(&output, draft));
+            let output = click(&mut app, "Resolved (1)");
+            target(&output, "Reopen");
+            assert!(!visible(&output, draft) && !visible(&output, "First note"));
+            app.review.filter = "Nobody".into();
+            let output = frame(&mut app, vec![]);
+            assert!(visible(&output, "No matching comments"));
+            assert!(!visible(&output, "Second note"));
+            let output = click(&mut app, "Clear filters");
+            assert!(!app.review.has_filters());
+            assert!(visible(&output, draft));
+            click(&mut app, "Review actions");
+            let menu = frame(&mut app, vec![]);
+            for label in [
+                "Save PDF summary…",
+                "Save CSV summary…",
+                "Export comments…",
+                "Import comments…",
+            ] {
+                target(&menu, label);
+            }
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+        }
+        theme::set_density(original);
     }
 }

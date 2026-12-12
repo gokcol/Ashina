@@ -497,6 +497,7 @@ struct TabDrag {
 
 #[derive(Clone, Copy)]
 struct TabContext<'a> {
+    unsaved: bool,
     groups: &'a [Group],
     current_group: u64,
     dragging: Option<u64>,
@@ -697,8 +698,8 @@ fn widths(natural: &[f32], active: Option<usize>, available: f32) -> Vec<f32> {
     widths
 }
 
-fn dirty(tab: &Tab) -> bool {
-    tab.unsaved_on_load || tab.session.as_ref().is_some_and(|s| s.dirty())
+pub(super) fn dirty(tab: &Tab) -> bool {
+    !tab.has_destination || tab.unsaved_on_load || tab.session.as_ref().is_some_and(|s| s.dirty())
 }
 
 fn matches(tab: &Tab, query: &str) -> bool {
@@ -792,7 +793,7 @@ fn tab_chip(
         text,
         color,
     );
-    if dirty(tab) {
+    if context.unsaved {
         painter.circle_filled(
             pos2(close_rect.left() - 5., rect.center().y),
             2.5,
@@ -965,6 +966,7 @@ fn group_actions(ui: &mut egui::Ui, groups: &[Group], current: u64) -> Option<Ac
 fn document_chooser(
     ui: &mut egui::Ui,
     tabs: &[&Tab],
+    unsaved: &[bool],
     group: Option<&str>,
     query: &mut String,
     selected: Option<u64>,
@@ -1012,10 +1014,15 @@ fn document_chooser(
         .id_salt("open_document_list")
         .max_height(320.)
         .show(ui, |ui| {
-            for tab in tabs.iter().copied().filter(|tab| matches(tab, &query)) {
+            for (tab, &changed) in tabs
+                .iter()
+                .copied()
+                .zip(unsaved)
+                .filter(|(tab, _)| matches(tab, &query))
+            {
                 found = true;
                 let action = ui.push_id(tab.id, |ui| {
-                    document_choice(ui, tab, selected == Some(tab.id), colors)
+                    document_choice(ui, tab, changed, selected == Some(tab.id), colors)
                 });
                 if action.inner.is_some() {
                     choice = action.inner;
@@ -1106,6 +1113,7 @@ fn document_search(
 fn document_choice(
     ui: &mut egui::Ui,
     tab: &Tab,
+    unsaved: bool,
     selected: bool,
     colors: &theme::Palette,
 ) -> Option<Action> {
@@ -1122,7 +1130,6 @@ fn document_choice(
     let pick = ui.interact(pick_rect, ui.id().with("activate"), egui::Sense::click());
     let close = ui.interact(close_rect, ui.id().with("close"), egui::Sense::click());
     let name = tab.name();
-    let unsaved = dirty(tab);
     let label = if unsaved {
         format!("● {name}")
     } else {
@@ -1463,6 +1470,10 @@ impl Viewer {
             .iter()
             .filter(|t| t.document_group == self.tab_controls.current_group)
             .collect();
+        let unsaved: Vec<_> = visible
+            .iter()
+            .map(|tab| self.document_needs_save(tab))
+            .collect();
         let label = format!("Open documents ({})", visible.len());
         let group_font = ui::bold(ui, 10.);
         let chooser_width = group_name.map_or(ui::target_size(30.), |name| {
@@ -1565,6 +1576,7 @@ impl Viewer {
                                             !self.workspace.closed.is_empty(),
                                         ),
                                         TabContext {
+                                            unsaved: unsaved[i],
                                             folder_hint: folder_hints[i].as_deref(),
                                             groups: &self.tab_controls.groups,
                                             current_group: self.tab_controls.current_group,
@@ -1691,6 +1703,7 @@ impl Viewer {
                 let (choice, search_focused) = document_chooser(
                     ui,
                     &visible,
+                    &unsaved,
                     group_name,
                     &mut self.tab_controls.query,
                     selected,
@@ -1848,7 +1861,7 @@ impl Viewer {
                     && self.close_after_save.is_none()
                     && self.content.after_text.is_none()
                     && !self.content.busy
-                    && !self.saving
+                    && self.saving_tab.is_none()
                 {
                     self.cancel_tab_closes();
                 }

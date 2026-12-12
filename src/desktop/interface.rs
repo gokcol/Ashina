@@ -11,6 +11,8 @@ pub(super) struct StatusContext {
     image: bool,
     area: bool,
     add: bool,
+    editing_text: bool,
+    voice_note: bool,
     home: bool,
     ready: bool,
 }
@@ -59,11 +61,13 @@ impl Viewer {
             image: self.content.image_mode,
             area: self.content.area_mode,
             add: self.content.add_target.is_some(),
+            editing_text: self.content.text_editor_active(),
+            voice_note: self.editor.voice_note,
             home: self.home.visible,
             ready: self.active_document_ready(),
         };
         if self.status_context.as_ref().is_some_and(|old| *old != next)
-            && !self.saving
+            && self.saving_tab.is_none()
             && !self.content.busy
             && !self.organizer.busy
             && self.status == self.status_seen
@@ -91,21 +95,28 @@ impl Viewer {
             Mode::Edit if self.redaction.active => {
                 "Mark areas to redact · Nothing is removed until you apply"
             }
-            Mode::Edit if self.content.add_target.is_some() => {
+            Mode::Edit if self.content.pending_text().is_some() => {
                 if cfg!(target_os = "macos") {
-                    "Click a page and type · ⌘Return finishes · Esc cancels"
+                    "Click outside, press Esc or ⌘Return to finish · Cancel discards this edit"
                 } else {
-                    "Click a page and type · Ctrl+Enter finishes · Esc cancels"
+                    "Click outside, press Esc or Ctrl+Enter to finish · Cancel discards this edit"
                 }
+            }
+            Mode::Edit if self.content.text_editor_active() => {
+                "Type on the page · Esc closes the empty box"
+            }
+            Mode::Edit if self.content.add_target.is_some() => {
+                "Click blank space to add text · Esc exits the Text tool"
             }
             Mode::Edit if self.content.area_mode => {
                 "Drag around text to edit several lines together"
             }
             Mode::Edit => "Click text or an image to edit · Esc returns to selection",
             Mode::Annotate | Mode::Draw => match self.editor.tool {
-                Tool::Select | Tool::Lasso => {
+                Tool::Select => {
                     "Click an object to select · Click outside to deselect · Arrow keys nudge"
                 }
+                Tool::Lasso => "Drag around the objects you want to select",
                 Tool::Polyline | Tool::Polygon => {
                     "Click to add corners · Double-click or Return finishes · Esc cancels"
                 }
@@ -114,8 +125,9 @@ impl Viewer {
                 Tool::Highlight | Tool::Underline | Tool::Squiggly | Tool::Strikeout => {
                     "Drag across text to mark it"
                 }
-                Tool::Note => "Click a page to add a note",
-                Tool::Text => "Click or drag to add a text box",
+                Tool::Note if self.editor.voice_note => "Place a voice note, then choose Record",
+                Tool::Note => "Click to place a comment · Select a note to read or reply",
+                Tool::Text => "Click or drag to add a text annotation · Use Edit for PDF text",
                 Tool::Callout => "Click or drag to add a callout · Reclick the tool to select",
                 Tool::Eraser => "Drag across pen strokes to erase · Reclick the tool to select",
                 _ => "Drag on the page to draw · Esc cancels",

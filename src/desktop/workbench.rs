@@ -338,6 +338,14 @@ pub(super) fn reveal_overlay(
 }
 
 const COMMANDS: &[(&str, &str, &str)] = &[
+    ("Open PDF", "open", "file"),
+    ("New blank PDF", "new", "empty create document"),
+    ("Reopen Closed Tab", "reopen_closed", "restore tab document"),
+    ("Save", "save", "file document pdf"),
+    ("Save As…", "save_as", "file document pdf copy rename"),
+    ("Print…", "print", "printer paper document pdf"),
+    ("Find in PDF", "find", "search document text"),
+    ("Quick Sign", "sign_quick", "default signature certificate"),
     (
         "Document Properties",
         "document_properties",
@@ -364,8 +372,6 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "edit_navigation",
         "outline numbering roman sections",
     ),
-    ("New blank PDF", "new", "empty create document"),
-    ("Reopen Closed Tab", "reopen_closed", "restore tab document"),
     (
         "Review comments",
         "review_comments",
@@ -378,7 +384,6 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("Group objects", "group_objects", "together join selection"),
     ("Ungroup objects", "ungroup_objects", "separate selection"),
-    ("Open PDF", "open", "file"),
     (
         "Edit text and images",
         "edit_text",
@@ -445,20 +450,39 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Zen mode", "zen", "fullscreen reading"),
 ];
 fn commands(query: &str) -> Vec<usize> {
-    let words: Vec<_> = query
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
-    COMMANDS
+    let query = query.trim().trim_end_matches('…').to_lowercase();
+    if query.is_empty() {
+        return (0..COMMANDS.len()).collect();
+    }
+    let words: Vec<_> = query.split_whitespace().collect();
+    let mut matches: Vec<_> = COMMANDS
         .iter()
         .enumerate()
-        .filter(|(_, (label, _, aliases))| {
-            let haystack = format!("{label} {aliases}").to_lowercase();
-            words.iter().all(|w| haystack.contains(w))
+        .filter_map(|(i, (label, _, aliases))| {
+            let label = label.trim_end_matches('…').to_lowercase();
+            let rank = if label == query {
+                0
+            } else if label.starts_with(&query) {
+                1
+            } else if words.iter().all(|&w| label.contains(w)) {
+                2
+            } else {
+                let aliases = aliases.to_lowercase();
+                if !words
+                    .iter()
+                    .all(|&w| label.contains(w) || aliases.contains(w))
+                {
+                    return None;
+                }
+                3
+            };
+            Some((rank, i))
         })
-        .map(|(i, _)| i)
-        .collect()
+        .collect();
+    // Keep the default order within each tier. A synonym like "autosave"
+    // must not take precedence over an explicit request to save.
+    matches.sort_unstable();
+    matches.into_iter().map(|(_, i)| i).collect()
 }
 impl Viewer {
     pub(super) fn workflow_owns_input(&self) -> bool {
@@ -1372,6 +1396,16 @@ impl Viewer {
             selection::set(t, &mut self.editor, vec![]);
         }
     }
+    fn palette_enabled(&self, command: &str) -> bool {
+        match command {
+            "new" | "open" | "insert_files" | "guides" | "recovery" | "workspace"
+            | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates" => true,
+            _ if self.home.visible || self.tabs.get(self.active).is_none() => false,
+            "save" | "save_as" => self.can_save_document(),
+            "sign_quick" => !self.digital.busy,
+            _ => true,
+        }
+    }
     fn palette_window(&mut self, ctx: &egui::Context) {
         if !self.workbench.palette {
             return;
@@ -1380,22 +1414,38 @@ impl Viewer {
         let modal = egui::Modal::new(egui::Id::new("find_a_tool"))
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
-                ui.set_width(460.);
-                ui.heading("Find a tool");
+                ui.set_width((ctx.content_rect().width() - 72.).clamp(180., 460.));
+                ui.horizontal(|ui| {
+                    let (icon, _) = ui.allocate_exact_size(vec2(20., 20.), egui::Sense::hover());
+                    ui::draw_icon(ui.painter(), icon, Icon::ToolSearch, theme::accent());
+                    ui.heading("Find a tool");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(ActionButton::new(Icon::Close, "Close").compact())
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    });
+                });
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.workbench.query)
                         .margin(ui::FIELD_MARGIN)
-                        .hint_text("Try crop, transparent, merge, signature…")
+                        .min_size(vec2(0., ui::control_height()))
+                        .vertical_align(egui::Align::Center)
+                        .hint_text("Search tools and actions…")
                         .desired_width(f32::INFINITY),
                 );
+                let reset = self.workbench.focus_query || r.changed();
                 if self.workbench.focus_query {
                     r.request_focus();
                     self.workbench.focus_query = false;
                 }
-                if r.changed() {
+                if reset {
                     self.workbench.choice = 0;
                 }
                 let matches = commands(&self.workbench.query);
+                let previous = self.workbench.choice;
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
                     self.workbench.choice =
                         (self.workbench.choice + 1).min(matches.len().saturating_sub(1));
@@ -1403,43 +1453,51 @@ impl Viewer {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
                     self.workbench.choice = self.workbench.choice.saturating_sub(1);
                 }
-                if matches.is_empty() {
-                    ui.weak("No matching tool. Try a shorter name.");
-                }
+                let confirm =
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                // Keep the search field stationary as the result list changes.
                 egui::ScrollArea::vertical()
-                    .max_height(340.)
+                    .max_height((ctx.content_rect().height() - 180.).clamp(64., 340.))
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if matches.is_empty() {
+                            ui.weak("No matching tool. Try a shorter name.");
+                        }
                         for (row, &i) in matches.iter().enumerate() {
-                            let enabled = matches!(
-                                COMMANDS[i].1,
-                                "new"
-                                    | "open"
-                                    | "insert_files"
-                                    | "guides"
-                                    | "history"
-                                    | "recovery"
-                                    | "workspace"
-                                    | "reopen_closed"
-                            ) || !self.home.visible;
-                            if ui
-                                .add_enabled(
-                                    enabled,
-                                    egui::Button::new(COMMANDS[i].0)
-                                        .selected(row == self.workbench.choice)
-                                        .min_size(vec2(440., 32.)),
-                                )
-                                .clicked()
-                            {
-                                action = Some(COMMANDS[i].1);
+                            let (label, command, _) = COMMANDS[i];
+                            let selected = row == self.workbench.choice;
+                            let enabled = self.palette_enabled(command);
+                            let response = ui.add_enabled(
+                                enabled,
+                                ui::MenuItem::new(command::icon(command), label)
+                                    .selected(selected)
+                                    .shortcut(command::shortcut(command))
+                                    .width(ui.available_width()),
+                            );
+                            if selected && (reset || previous != row) {
+                                response.scroll_to_me(None);
+                            }
+                            if enabled && (response.clicked() || (confirm && selected)) {
+                                action = Some(command);
                             }
                         }
                     });
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-                    && let Some(&i) = matches.get(self.workbench.choice)
-                {
-                    action = Some(COMMANDS[i].1);
+                if confirm && action.is_none() {
+                    r.request_focus();
                 }
-                ui.weak("↑ ↓ to choose · Return to open · Escape to close");
+                let unavailable = matches
+                    .get(self.workbench.choice)
+                    .is_some_and(|&i| !self.palette_enabled(COMMANDS[i].1));
+                ui.separator();
+                ui.weak(if unavailable && self.home.visible {
+                    "Open a PDF to use this tool."
+                } else if unavailable {
+                    "Wait for the current operation to finish."
+                } else if cfg!(target_os = "macos") {
+                    "↑ ↓ to choose · Return to open · Esc to close"
+                } else {
+                    "↑ ↓ to choose · Enter to open · Esc to close"
+                });
             });
         if let Some(action) = action {
             self.workbench.palette = false;
@@ -2227,13 +2285,34 @@ mod tests {
         assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations, vec![a]);
     }
     #[test]
-    fn command_palette_search_and_return_open_the_tool() {
-        let (mut app, ctx) = fixture();
-        app.workbench_action("tool_search", &ctx);
+    fn command_palette_ranks_direct_matches_before_related_tools() {
+        for (query, expected) in [
+            ("  SAVE ", "save"),
+            ("save a", "save_as"),
+            ("Save As…", "save_as"),
+            ("save copy", "save_as"),
+            ("autosave", "recovery"),
+            ("print", "print"),
+            ("quick sign", "sign_quick"),
+            ("signature default", "sign_quick"),
+            ("ocr", "ocr"),
+            ("merge", "merge_files"),
+        ] {
+            assert_eq!(
+                commands(query).first().map(|&i| COMMANDS[i].1),
+                Some(expected),
+                "{query}"
+            );
+        }
+        assert_eq!(commands(" ").len(), COMMANDS.len());
+        assert!(commands("unknown command").is_empty());
+    }
+    fn search_and_press_return(app: &mut Viewer, ctx: &egui::Context, query: &str) {
+        app.workbench_action("tool_search", ctx);
         let screen = Rect::from_min_size(pos2(0., 0.), vec2(1200., 820.));
         for events in [
             vec![],
-            vec![egui::Event::Text("transparent".into())],
+            vec![egui::Event::Text(query.into())],
             vec![egui::Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
@@ -2251,6 +2330,49 @@ mod tests {
                 |ctx| app.palette_window(ctx),
             );
         }
+    }
+    #[test]
+    fn command_palette_return_cannot_run_disabled_document_actions_from_home() {
+        let (mut app, ctx) = fixture();
+        app.home.visible = true;
+        for command in [
+            "save",
+            "save_as",
+            "print",
+            "sign_quick",
+            "review_comments",
+            "sharing_copy",
+            "zen",
+        ] {
+            assert!(!app.palette_enabled(command));
+        }
+        assert!(app.palette_enabled("open"));
+        search_and_press_return(&mut app, &ctx, "review comments");
+        assert_eq!(app.workbench.query, "review comments");
+        assert!(app.workbench.palette);
+        assert!(!app.review.open);
+    }
+    #[test]
+    fn command_palette_respects_save_and_sign_busy_state() {
+        let (mut app, _ctx) = fixture();
+        for command in ["save", "save_as", "print", "sign_quick"] {
+            assert!(app.palette_enabled(command));
+        }
+        app.saving_tab = Some(app.tabs[0].id);
+        assert!(!app.palette_enabled("save"));
+        assert!(!app.palette_enabled("save_as"));
+        app.saving_tab = None;
+        app.content.busy = true;
+        assert!(!app.palette_enabled("save"));
+        app.content.busy = false;
+        app.digital.busy = true;
+        assert!(!app.palette_enabled("sign_quick"));
+        assert!(app.palette_enabled("print"));
+    }
+    #[test]
+    fn command_palette_search_and_return_open_the_tool() {
+        let (mut app, ctx) = fixture();
+        search_and_press_return(&mut app, &ctx, "transparent");
         assert_eq!(app.workbench.query, "transparent");
         assert!(
             !app.workbench.palette,

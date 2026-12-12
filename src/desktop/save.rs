@@ -19,6 +19,119 @@ pub(super) struct Completed {
     pub fingerprint: mypdf_milestone0::file_save::Fingerprint,
 }
 impl Viewer {
+    pub(super) fn can_save_document(&self) -> bool {
+        self.saving_tab.is_none()
+            && !self.content.busy
+            && !self.organizer.busy
+            && !self.signature_busy
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.bytes.is_some())
+    }
+
+    /// Edits still owned by an editor are not in the session revision or its
+    /// recovery snapshot yet. Use the same definition for tabs, Save and Share.
+    pub(super) fn pending_document_edits(&self, tab: &Tab) -> bool {
+        self.content.has_pending_text_change(tab.id)
+            || self.pending_form_edits(tab.id)
+            || self.table.has_changes(tab.id)
+            || self
+                .editor
+                .voice
+                .pending_clip
+                .as_ref()
+                .is_some_and(|(id, _, _)| *id == tab.id)
+            || (self.editor.voice.recorder.is_some()
+                && self
+                    .editor
+                    .voice
+                    .target
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == tab.id))
+            || self.editor.draft.as_ref().is_some_and(|draft| {
+                self.tabs.get(self.active).is_some_and(|t| t.id == tab.id)
+                    && tab.selected_annotation.as_ref() == Some(&draft.id)
+                    && tab.session.as_ref().is_some_and(|session| {
+                        session
+                            .annotations
+                            .iter()
+                            .any(|mark| mark.id == draft.id && mark != draft)
+                    })
+            })
+    }
+
+    pub(super) fn document_needs_save(&self, tab: &Tab) -> bool {
+        tabs::dirty(tab) || self.pending_document_edits(tab)
+    }
+
+    /// Use the space already reserved for save status as a direct action.
+    /// The caller dispatches the regular Save command, including its draft,
+    /// conflict and first-save checks.
+    pub(super) fn save_control(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let Some(session) = &tab.session else {
+            return false;
+        };
+        if self.saving_tab == Some(tab.id) {
+            ui.add(egui::Spinner::new().size(14.));
+            ui.label(RichText::new("Saving…").size(12.).color(theme::muted()));
+            return false;
+        }
+        let pending = self.pending_document_edits(tab);
+        if !tabs::dirty(tab) && !pending {
+            let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), egui::Sense::hover());
+            ui::draw_icon(ui.painter(), rect, Icon::Check, theme::success());
+            ui.label(RichText::new("Saved").size(12.).color(theme::muted()))
+                .on_hover_text("No unsaved changes in this PDF.");
+            return false;
+        }
+        let review_field = self.pending_form_edits(tab.id);
+        let (icon, label) = if review_field {
+            (Icon::Form, "Review field")
+        } else if tab.has_destination {
+            (Icon::Save, "Save changes")
+        } else {
+            (Icon::SaveAs, "Save PDF…")
+        };
+        let button = ActionButton::new(icon, label).primary();
+        let compact = button.width(ui) > ui.available_width();
+        let clicked = ui
+            .add_enabled(
+                self.can_save_document(),
+                if compact { button.compact() } else { button },
+            )
+            .on_hover_ui(|ui| {
+                if review_field {
+                    ui.label("Apply or discard the field changes before saving.");
+                    return;
+                }
+                let shortcut = ui::shortcut_label(egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::S,
+                ));
+                ui.strong(format!("{label} · {shortcut}"));
+                if pending {
+                    ui.label("The current edit will be applied before saving.");
+                } else {
+                    ui.label(self.recovery.label(tab.id, session.revision()));
+                }
+                if tab.has_destination {
+                    ui.label("Save updates this PDF. Use Save As for a separate copy.");
+                } else {
+                    ui.label("Choose a name and location for this PDF.");
+                }
+            })
+            .clicked();
+        if clicked && review_field {
+            self.focus_pending_form_edits(tab.id);
+            return false;
+        }
+        clicked
+    }
+
     pub(super) fn finish_save(&mut self, saved: Completed) {
         let path = saved.path.canonicalize().unwrap_or(saved.path);
         self.home.remember(&path);
@@ -142,11 +255,11 @@ mod tests {
     }
     fn wait_save(app: &mut Viewer, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while app.saving && std::time::Instant::now() < deadline {
+        while app.saving_tab.is_some() && std::time::Instant::now() < deadline {
             app.events(ctx);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(!app.saving);
+        assert!(app.saving_tab.is_none());
     }
     #[test]
     fn save_command_updates_existing_file_repeatedly_without_a_dialog_and_detects_conflicts() {
