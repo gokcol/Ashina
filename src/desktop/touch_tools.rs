@@ -104,6 +104,11 @@ fn available(state: &State) -> bool {
 pub(super) fn controls_available(ctx: &egui::Context) -> bool {
     available(&state(ctx))
 }
+pub(super) fn close_settings_panel(ctx: &egui::Context) {
+    let mut current = state(ctx);
+    current.panel_open = false;
+    ctx.data_mut(|d| d.insert_temp(id(), current));
+}
 pub(super) fn mouse_only(ctx: &egui::Context) -> bool {
     state(ctx).preferences.mode == InputMode::Mouse
 }
@@ -474,14 +479,18 @@ impl Viewer {
             ui.ctx().data_mut(|d| d.insert_temp(id(), current));
         }
     }
+    pub(super) fn touch_settings_active(&self, ctx: &egui::Context) -> bool {
+        if !matches!(
+            self.editor.mode,
+            editing::Mode::Draw | editing::Mode::Annotate
+        ) {
+            return false;
+        }
+        let current = state(ctx);
+        current.panel_open && available(&current)
+    }
     pub(super) fn touch_settings_panel(&mut self, ctx: &egui::Context) -> bool {
-        if !controls_available(ctx)
-            || !state(ctx).panel_open
-            || !matches!(
-                self.editor.mode,
-                editing::Mode::Draw | editing::Mode::Annotate
-            )
-        {
+        if !self.touch_settings_active(ctx) {
             return false;
         }
         let drawing = self.editor.mode == editing::Mode::Draw;
@@ -506,9 +515,7 @@ impl Viewer {
                 });
             });
         if close {
-            let mut current = state(ctx);
-            current.panel_open = false;
-            ctx.data_mut(|d| d.insert_temp(id(), current));
+            close_settings_panel(ctx);
         }
         true
     }

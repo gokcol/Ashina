@@ -800,7 +800,7 @@ impl Viewer {
                             .clicked()
                         {
                             self.forms.tool = (!selected).then_some(kind);
-                            self.inspector = true;
+                            panels::reveal_tool_properties(ctx, &mut self.inspector);
                             // In the status bar, so the page does not shift.
                             self.status = (!selected).then(|| {
                                 (
@@ -1339,7 +1339,10 @@ impl Viewer {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.;
                 panels::header(ui, "Form", |ui| {
-                    if ui.add(ActionButton::new(Icon::Close, "Hide panel").compact()).clicked() {
+                    if ui
+                        .add(ActionButton::new(Icon::Close, "Hide panel").compact())
+                        .clicked()
+                    {
                         self.inspector = false;
                     }
                     if self.content.busy || loading {

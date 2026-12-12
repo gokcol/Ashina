@@ -1369,6 +1369,7 @@ impl Viewer {
             } else {
                 self.digital.open = true;
                 self.digital.panel = Panel::Sign;
+                self.inspector = true;
                 self.status = None;
             }
         }
@@ -2422,16 +2423,23 @@ impl Viewer {
         };
         if docked {
             let max_width = (ctx.content_rect().width() * 0.48).clamp(390., 620.);
-            panels::right("digital_properties", 470_f32.min(max_width), 390. ..=max_width)
-                .show(ctx, |ui| {
-                    panels::heading(ui, if settings {
+            panels::right(
+                "digital_properties",
+                470_f32.min(max_width),
+                390. ..=max_width,
+            )
+            .show(ctx, |ui| {
+                panels::heading(
+                    ui,
+                    if settings {
                         "Signature appearance"
                     } else {
                         "Digital signature"
-                    });
-                    ui.separator();
-                    body(ui);
-                });
+                    },
+                );
+                ui.separator();
+                body(ui);
+            });
         } else {
             let window = egui::Window::new(if standalone_editor {
                 "Edit digital signature"

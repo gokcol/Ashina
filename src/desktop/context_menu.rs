@@ -980,7 +980,7 @@ pub(in crate::desktop) fn smart_select(
             && !state.image_mode
         {
             if clicked {
-                *inspector = true;
+                panels::reveal_tool_properties(ui.ctx(), inspector);
             }
             return;
         }
@@ -1004,7 +1004,7 @@ pub(in crate::desktop) fn smart_select(
             if !ui.input(|i| i.modifiers.shift) && !selection::selected_ids(tab).contains(&a.id) {
                 selection::set(tab, editor, vec![a.id]);
             }
-            *inspector = true;
+            panels::reveal_tool_properties(ui.ctx(), inspector);
         }
         return;
     }
@@ -1045,7 +1045,7 @@ pub(in crate::desktop) fn smart_select(
                 state.rect = [r[0], r[1], r[2] - r[0], r[3] - r[1]];
                 selection::set(tab, editor, vec![]);
                 editor.mode = editing::Mode::Edit;
-                *inspector = true;
+                panels::reveal_tool_properties(ui.ctx(), inspector);
             }
             return;
         }
@@ -1990,7 +1990,7 @@ impl Viewer {
                     self.content.add_target = None;
                     self.editor.mode = editing::Mode::Edit;
                     self.content.show_text_inspector = true;
-                    self.inspector = true;
+                    panels::reveal_tool_properties(ctx, &mut self.inspector);
                 }
             }
             "text_area" => {

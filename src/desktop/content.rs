@@ -1082,7 +1082,7 @@ impl Viewer {
             );
         }
         if std::mem::take(&mut self.content.show_text_inspector) {
-            self.inspector = true;
+            panels::reveal_tool_properties(ctx, &mut self.inspector);
         }
         let mut after_text = None;
         let changes: Vec<_> = self.content.rx.try_iter().collect();
@@ -1969,7 +1969,7 @@ impl Viewer {
             tab.worker = Worker::from_bytes(source, move || wake.request_repaint());
         }
     }
-    pub(super) fn automatic_edit(&mut self) {
+    pub(super) fn automatic_edit(&mut self, ctx: &egui::Context) {
         self.editor.mode = editing::Mode::Edit;
         self.redaction.active = false;
         self.content.area_mode = false;
@@ -1985,7 +1985,7 @@ impl Viewer {
             self.content.add_target = None;
             self.content.new_placed = false;
         }
-        self.inspector = true;
+        panels::reveal_tool_properties(ctx, &mut self.inspector);
     }
 
     pub(super) fn content_tools(&mut self, ctx: &egui::Context) {
@@ -2039,7 +2039,7 @@ impl Viewer {
                                 self.content.new_placed = false;
                                 self.content.clear_new_text();
                             }
-                            self.inspector = true;
+                            panels::reveal_tool_properties(ctx, &mut self.inspector);
                         }
                     }
                     ui.separator();

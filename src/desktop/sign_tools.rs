@@ -768,6 +768,7 @@ mod tests {
         assert!(!app.digital.open && !app.digital.busy);
         assert!(app.signature_preview_region().is_none());
         click(&mut app, &ctx, arm);
+        app.inspector = false;
         let field = bounds(&mut app, &ctx, "Sign here · Approval")[0];
         click(&mut app, &ctx, field);
         assert_eq!(
@@ -775,7 +776,25 @@ mod tests {
             Some((app.tabs[0].id, 1, region))
         );
         assert!(app.digital_docked());
+        assert!(app.inspector);
         assert!(bounds(&mut app, &ctx, "Sign here · Approval").is_empty());
+        let float = bounds(&mut app, &ctx, "Float right panel")[0];
+        click(&mut app, &ctx, float);
+        let minimize = bounds(&mut app, &ctx, "Minimize Inspector to toolbar")[0];
+        click(&mut app, &ctx, minimize);
+        assert!(bounds(&mut app, &ctx, "Dock right panel").is_empty());
+        assert!(!app.inspector && app.digital_docked());
+        assert_eq!(
+            app.signature_preview_region(),
+            Some((app.tabs[0].id, 1, region))
+        );
+        let reopen = bounds(&mut app, &ctx, "Show Inspector · Digital signature")[0];
+        click(&mut app, &ctx, reopen);
+        assert_eq!(bounds(&mut app, &ctx, "Dock right panel").len(), 1);
+        assert_eq!(
+            app.signature_preview_region(),
+            Some((app.tabs[0].id, 1, region))
+        );
         assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
     }
 

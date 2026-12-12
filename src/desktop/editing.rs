@@ -3124,7 +3124,7 @@ impl Viewer {
         self.editor.library_open = false;
         self.editor.signature_open = false;
         self.editor.pending_sign_rect = None;
-        self.inspector = true;
+        panels::reveal_tool_properties(ctx, &mut self.inspector);
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.signatures.panel = false;
             if next != Tool::Select {
@@ -3192,7 +3192,7 @@ impl Viewer {
                     self.editor.style.stroke = stroke;
                 }
                 self.editor.library_open = false;
-                self.inspector = true;
+                panels::reveal_tool_properties(ui.ctx(), &mut self.inspector);
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     selection::set(tab, &mut self.editor, vec![]);
                     tab.signatures.panel = false;
@@ -3405,7 +3405,7 @@ impl Viewer {
                                             self.editor.voice_note = voice;
                                             self.editor.select_tool(Tool::Note);
                                             self.editor.library_open = false;
-                                            self.inspector = true;
+                                            panels::reveal_tool_properties(ctx, &mut self.inspector);
                                             if let Some(tab) = self.tabs.get_mut(self.active) {
                                                 selection::set(tab, &mut self.editor, vec![]);
                                             }
@@ -3422,7 +3422,9 @@ impl Viewer {
                                     self.drawing_tool_group(ui, ToolFamily::Arrow);
                                 } else {
                                     ui.separator();
-                                    let selected = self.editor.library_open;
+                                    let selected = self.editor.library_open && self.inspector
+                                        && !self.translation.open && !self.touch_settings_active(ctx)
+                                        && !self.signature_panel_open();
                                     let button = ribbon_action(Icon::Stamp, "Stamps", labels != AnnotationLabels::Icons).selected(selected);
                                     if ui.add(button)
                                         .on_hover_text("Stamps, arrows, symbols and saved artwork").clicked() {
@@ -3431,6 +3433,11 @@ impl Viewer {
                                             self.editor.select_tool(Tool::Select);
                                         } else if self.apply_pending_annotation() {
                                             self.inspector = true;
+                                            self.translation.open = false;
+                                            touch_tools::close_settings_panel(ctx);
+                                            if let Some(tab) = self.tabs.get_mut(self.active) {
+                                                tab.signatures.show_panel(false);
+                                            }
                                             self.editor.library_tab = "Stamps".into();
                                             self.editor.library_open = true;
                                         }
@@ -3689,6 +3696,93 @@ impl Viewer {
             self.editor_delete();
         }
     }
+    const ASSET_TABS: [(&'static str, Icon); 4] = [
+        ("Arrows", Icon::Arrow),
+        ("Symbols", Icon::Star),
+        ("Stamps", Icon::Stamp),
+        ("Saved", Icon::Library),
+    ];
+
+    /// Describe the active selection without cloning its image or recording.
+    pub(super) fn mark_inspector_content(&self) -> Option<(Icon, &'static str)> {
+        if self.editor.library_open && self.editor.mode != Mode::Edit {
+            return Self::ASSET_TABS
+                .into_iter()
+                .find(|(label, _)| *label == self.editor.library_tab)
+                .map(|(label, icon)| (icon, label));
+        }
+        // A note popover can transfer its conversation to the Inspector.
+        // Keep the toolbar button available while that popover is open.
+        let tab = self.tabs.get(self.active)?;
+        if tab.group.len() >= 2 {
+            return Some((Icon::Group, "Multiple objects"));
+        }
+        if let Some(id) = &tab.selected_annotation
+            && let Some(mark) = tab
+                .session
+                .as_ref()?
+                .annotations
+                .iter()
+                .find(|a| &a.id == id && !a.object.hidden)
+        {
+            if mark.voice.is_some() {
+                return Some((Icon::Microphone, "Voice note"));
+            }
+            if stamp_properties::is_stamp(&self.editor, mark) {
+                return Some((Icon::Stamp, "Stamp"));
+            }
+            let icon = match &mark.kind {
+                Kind::Markup { kind, .. } => match kind {
+                    Markup::Highlight => Icon::Highlight,
+                    Markup::Underline => Icon::Underline,
+                    Markup::Squiggly => Icon::Squiggly,
+                    Markup::Strikeout => Icon::Strikeout,
+                },
+                Kind::Note { .. } => Icon::Note,
+                Kind::Text { .. } => Icon::Text,
+                Kind::Ink { .. } => Icon::Pen,
+                Kind::Callout { .. } => Icon::Callout,
+                Kind::Image { .. } => Icon::FieldImage,
+                Kind::Stamp { .. } => Icon::Stamp,
+                Kind::Symbol(_) => Icon::Star,
+                Kind::Rectangle => Icon::Rectangle,
+                Kind::Ellipse => Icon::Ellipse,
+                Kind::Polygon { closed: true, .. } => Icon::Polygon,
+                Kind::Polygon { .. } => Icon::Polyline,
+                Kind::Line { arrow: true, .. } | Kind::RoutedArrow { .. } => Icon::Arrow,
+                Kind::Line { .. } | Kind::RoutedLine { .. } => Icon::Line,
+                Kind::DoubleLine { .. } => Icon::DoubleLine,
+                Kind::DoubleArrow { .. } | Kind::RoutedDoubleArrow { .. } => Icon::DoubleArrow,
+                Kind::Shape { shape } => match shape {
+                    ann::Shape::Square => Icon::Square,
+                    ann::Shape::Diamond => Icon::Diamond,
+                    ann::Shape::Triangle => Icon::Triangle,
+                    ann::Shape::Pentagon => Icon::Pentagon,
+                    ann::Shape::Hexagon => Icon::Hexagon,
+                    ann::Shape::Circle => Icon::Circle,
+                    ann::Shape::Semicircle => Icon::Semicircle,
+                    ann::Shape::Cloud => Icon::Cloud,
+                },
+                Kind::Svg { .. } | Kind::Vector { .. } => Icon::Shapes,
+            };
+            return Some((icon, mark.kind.label()));
+        }
+        if !matches!(self.editor.mode, Mode::Annotate | Mode::Draw) {
+            return None;
+        }
+        Some(match self.editor.tool {
+            Tool::Select | Tool::Lasso if self.editor.mode == Mode::Draw => {
+                (Icon::Shapes, "Drawings")
+            }
+            Tool::Select | Tool::Lasso => (Icon::Pen, "Annotations"),
+            Tool::Note if self.editor.voice_note => (Icon::Microphone, "Voice note"),
+            tool => (
+                tool.line_icon(self.editor.line_stroke),
+                tool.line_label(self.editor.line_stroke),
+            ),
+        })
+    }
+
     pub(super) fn annotation_inspector(&mut self, ctx: &egui::Context) {
         if self.editor.note_popup.is_some() {
             return;
@@ -4308,12 +4402,7 @@ impl Viewer {
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        for (label, icon) in [
-                            ("Arrows", Icon::Arrow),
-                            ("Symbols", Icon::Star),
-                            ("Stamps", Icon::Stamp),
-                            ("Saved", Icon::Library),
-                        ] {
+                        for (label, icon) in Self::ASSET_TABS {
                             if ui
                                 .add(
                                     ActionButton::new(icon, label)
