@@ -810,16 +810,13 @@ impl Viewer {
             .is_some_and(|s| s.editable);
         let has_selection = self.current_translation_selection(ctx).is_some();
         let state = &mut self.translation;
-        egui::SidePanel::right("translation_panel").default_width(340.).width_range(300.0..=480.0).resizable(true)
+        panels::right("translation_panel", 340., 300.0..=480.0)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.)).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui::title(ui, "Translate", 20.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close = ui.add(ActionButton::new(Icon::Close, "")).on_hover_text("Close translation");
-                    close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Close translation"));
-                    if close.clicked() { state.open = false; state.cancel(); state.clear_document(); }
-                });
-            });
+            if panels::closable_heading(ui, "Translate", "Close translation") {
+                state.open = false;
+                state.cancel();
+                state.clear_document();
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(has_selection, ActionButton::new(Icon::TextArea,"Selection")).clicked() { translate_selection = true; }
                 if ui.add_enabled(has_page, ActionButton::new(Icon::Document,"Translate page")).clicked() { translate_page = true; }

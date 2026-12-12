@@ -2422,11 +2422,9 @@ impl Viewer {
         };
         if docked {
             let max_width = (ctx.content_rect().width() * 0.48).clamp(390., 620.);
-            egui::SidePanel::right("digital_properties")
-                .default_width(470_f32.min(max_width))
-                .width_range(390. ..=max_width)
+            panels::right("digital_properties", 470_f32.min(max_width), 390. ..=max_width)
                 .show(ctx, |ui| {
-                    ui.heading(if settings {
+                    panels::heading(ui, if settings {
                         "Signature appearance"
                     } else {
                         "Digital signature"

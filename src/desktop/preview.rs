@@ -2430,3 +2430,198 @@ fn review_tools_preview() {
         .save(root.join("review-summary.png"))
         .unwrap();
 }
+
+#[test]
+fn floating_panels_move_resize_and_dock_independently() {
+    use super::tests::{click_event, test_button_center};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    ctx.set_theme(egui::Theme::Light);
+    app.open_memory(
+        PathBuf::from("Service Agreement.pdf"),
+        mypdf_milestone0::convert::text_to_pdf(PREVIEW_AGREEMENT, true).unwrap(),
+        &ctx,
+    );
+    let mut preview = Preview::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.tabs[0].session.is_none() || app.tabs[0].document_view.is_none() {
+        assert!(std::time::Instant::now() < deadline);
+        preview.capture(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.sidebar = true;
+    app.inspector = true;
+    app.editor.mode = editing::Mode::Draw;
+    app.editor.tool = editing::Tool::Rectangle;
+    app.action("fit_page", &ctx);
+    preview.settle(&mut app, &ctx);
+    let click = |preview: &mut Preview, app: &mut Viewer, label: &str| {
+        let pos = test_button_center(&preview.capture(app, &ctx), label);
+        for pressed in [true, false] {
+            preview.capture_with(app, &ctx, click_event(pos, pressed));
+        }
+        preview.settle(app, &ctx);
+    };
+    let drag = |preview: &mut Preview, app: &mut Viewer, from: egui::Pos2, delta: egui::Vec2| {
+        preview.capture_with(app, &ctx, click_event(from, true));
+        preview.capture_with(app, &ctx, vec![egui::Event::PointerMoved(from + delta)]);
+        preview.capture_with(app, &ctx, click_event(from + delta, false));
+        preview.settle(app, &ctx);
+    };
+    let rect = |preview: &mut Preview, app: &mut Viewer, label: &str| {
+        let at = test_button_center(&preview.capture(app, &ctx), label);
+        let layer = ctx.layer_id_at(at).unwrap();
+        assert_eq!(layer.order, egui::Order::Middle);
+        egui::AreaState::load(&ctx, layer.id).unwrap().rect()
+    };
+    let snapshot = |preview: &mut Preview, app: &mut Viewer, name: &str| {
+        if let Some(root) = std::env::var_os("ASHINA_PANEL_PREVIEW") {
+            std::fs::create_dir_all(&root).unwrap();
+            let output = preview.capture(app, &ctx);
+            preview.save(
+                &ctx,
+                output,
+                &PathBuf::from(root).join(format!("{name}.png")),
+            );
+        }
+    };
+    let visible = || panels::docked_visibility(&ctx, true, true);
+    assert_eq!(visible(), (true, true));
+    if std::env::var_os("ASHINA_PANEL_PREVIEW").is_some() {
+        while !app.tabs[0].rasters.keys().any(|k| k.thumbnail)
+            || !app.tabs[0].rasters.keys().any(|k| !k.thumbnail)
+        {
+            assert!(std::time::Instant::now() < deadline);
+            preview.capture(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    snapshot(&mut preview, &mut app, "docked");
+    click(&mut preview, &mut app, "Float left panel");
+    assert_eq!(visible(), (false, true));
+    click(&mut preview, &mut app, "Float right panel");
+    assert_eq!(visible(), (false, false));
+    snapshot(&mut preview, &mut app, "floating");
+    let left = rect(&mut preview, &mut app, "Dock left panel");
+    let right = rect(&mut preview, &mut app, "Dock right panel");
+    // Temporarily smaller viewports must not overwrite preferred geometry.
+    preview.size = Some(vec2(720., 480.));
+    ctx.set_theme(egui::Theme::Dark);
+    preview.settle(&mut app, &ctx);
+    let window = Rect::from_min_size(pos2(0., 0.), preview.size.unwrap());
+    for control in ["Dock left panel", "Dock right panel"] {
+        let floating = rect(&mut preview, &mut app, control);
+        assert!(window.contains_rect(floating), "{floating:?}");
+    }
+    snapshot(&mut preview, &mut app, "small-dark");
+    preview.size = None;
+    ctx.set_theme(egui::Theme::Light);
+    preview.settle(&mut app, &ctx);
+    assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), left);
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), right);
+    let view = app.tabs[0].document_view.unwrap();
+    let scale = app.tabs[0].scale;
+    let movement = vec2(220., 26.);
+    drag(&mut preview, &mut app, left.min + vec2(42., 18.), movement);
+    assert_eq!(
+        rect(&mut preview, &mut app, "Dock left panel"),
+        left.translate(movement)
+    );
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), right);
+    let resize = vec2(50., -92.);
+    drag(
+        &mut preview,
+        &mut app,
+        left.max + movement - vec2(9., 9.),
+        resize,
+    );
+    let new_left = rect(&mut preview, &mut app, "Dock left panel");
+    assert_eq!(new_left.size(), left.size() + resize);
+    drag(
+        &mut preview,
+        &mut app,
+        right.left_bottom() + vec2(9., -9.),
+        vec2(-36., -58.),
+    );
+    let new_right = rect(&mut preview, &mut app, "Dock right panel");
+    assert_eq!(new_right.size(), right.size() + vec2(36., -58.));
+    assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
+    click(&mut preview, &mut app, "Collapse left panel");
+    assert!(rect(&mut preview, &mut app, "Dock left panel").height() < 65.);
+    click(&mut preview, &mut app, "Expand left panel");
+    assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
+    app.sidebar = false;
+    app.inspector = false;
+    preview.settle(&mut app, &ctx);
+    assert_eq!(app.tabs[0].document_view.unwrap(), view);
+    assert_eq!(app.tabs[0].scale, scale);
+    app.sidebar = true;
+    app.inspector = true;
+    preview.settle(&mut app, &ctx);
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
+    assert_eq!(rect(&mut preview, &mut app, "Dock left panel"), new_left);
+    assert!(app.tabs[0].session.as_ref().unwrap().annotations.is_empty());
+    app.workspace.invalidate();
+    app.remember_workspace(&ctx);
+    let saved: serde_json::Value =
+        preferences::load(&app.workspace.root, "workspace.json").unwrap();
+    let layout: panels::Layout = serde_json::from_value(saved["panels"].clone()).unwrap();
+    let reopened = egui::Context::default();
+    layout.restore(&reopened);
+    assert!(panels::Layout::capture(&reopened) == panels::Layout::capture(&ctx));
+    app.editor.mode = editing::Mode::Forms;
+    preview.settle(&mut app, &ctx);
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
+    click(&mut preview, &mut app, "Dock right panel");
+    assert_eq!(visible(), (false, true));
+    click(&mut preview, &mut app, "Float right panel");
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
+    drag(
+        &mut preview,
+        &mut app,
+        new_left.min + vec2(48., 18.),
+        vec2(-new_left.left(), 0.),
+    );
+    assert_eq!(visible(), (true, false));
+    assert_eq!(rect(&mut preview, &mut app, "Dock right panel"), new_right);
+    app.editor.mode = editing::Mode::Edit;
+    let before_touch = panels::Layout::capture(&ctx);
+    touch_tools::preview(&ctx);
+    preview.settle(&mut app, &ctx);
+    snapshot(&mut preview, &mut app, "touch-edit");
+    // The taller ribbon may temporarily push the overlay down.
+    let touch = rect(&mut preview, &mut app, "Dock right panel");
+    assert_eq!(touch.size(), new_right.size());
+    assert!(touch.top() >= app.tabs[0].document_view.unwrap().0.top());
+    assert!(panels::Layout::capture(&ctx) == before_touch);
+    let before = app.tabs[0].document_view.unwrap();
+    let from = touch.min + vec2(50., 26.);
+    let to = from + vec2(-110., 32.);
+    for (phase, pos) in [
+        (egui::TouchPhase::Start, from),
+        (egui::TouchPhase::Move, to),
+        (egui::TouchPhase::End, to),
+    ] {
+        let mut events = vec![egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(1),
+            phase,
+            pos,
+            force: None,
+        }];
+        if phase == egui::TouchPhase::Move {
+            events.push(egui::Event::PointerMoved(pos));
+        } else {
+            events.extend(click_event(pos, phase == egui::TouchPhase::Start));
+        }
+        preview.capture_with(&mut app, &ctx, events);
+    }
+    preview.settle(&mut app, &ctx);
+    assert_eq!(
+        rect(&mut preview, &mut app, "Dock right panel"),
+        touch.translate(to - from)
+    );
+    assert_eq!(app.tabs[0].document_view.unwrap(), before);
+    assert!(app.content.pending_text().is_none());
+}

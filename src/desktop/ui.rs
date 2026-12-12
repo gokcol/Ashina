@@ -291,6 +291,8 @@ pub(super) enum Icon {
     ToolSearch,
     Sidebar,
     Inspector,
+    Pin,
+    Unpin,
     Form,
     Shapes,
     Read,
@@ -1010,6 +1012,15 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[[0.1, 0.71], [0.25, 0.71]]);
             painter.circle_stroke(p(0.62, 0.58), rect.width() * 0.19, stroke);
             line(&[[0.76, 0.72], [0.95, 0.91]]);
+        }
+        Icon::Pin | Icon::Unpin => {
+            line(&[[0.24, 0.12], [0.76, 0.12]]);
+            line(&[[0.68, 0.12], [0.68, 0.44], [0.83, 0.61], [0.17, 0.61],
+                [0.32, 0.44], [0.32, 0.12]]);
+            line(&[[0.5, 0.61], [0.5, 0.92]]);
+            if matches!(icon, Icon::Unpin) {
+                line(&[[0.1, 0.1], [0.9, 0.9]]);
+            }
         }
         Icon::Sidebar | Icon::Inspector => {
             let x = if matches!(icon, Icon::Sidebar) {

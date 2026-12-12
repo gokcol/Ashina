@@ -1869,9 +1869,9 @@ impl Viewer {
             }
         }
 
-        egui::SidePanel::right("content_inspector").default_width(310.).width_range(280.0..=380.0).resizable(true).frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.)).show(ctx,|ui|{
+        panels::right("content_inspector", 310., 280.0..=380.0).frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.)).show(ctx,|ui|{
             egui::ScrollArea::vertical().id_salt("content_image_scroll").show(ui,|ui|{
-            ui.heading("Image");ui.label(RichText::new(format!("Page {}",page+1)).small().color(theme::muted()));ui.add_space(12.);
+            panels::heading(ui, "Image");ui.label(RichText::new(format!("Page {}",page+1)).small().color(theme::muted()));ui.add_space(12.);
             if ui.add_enabled(editable && !self.content.busy, ActionButton::new(Icon::Crop, "Copy region").selected(self.content.region.active)).on_hover_text("Draw a rectangle around any artwork, logo or scanned content to copy it into an editable image layer").clicked() {
                 self.content.region.active = !self.content.region.active;
                 self.content.region.drag = None;
@@ -2107,17 +2107,9 @@ impl Viewer {
     }
     fn text_inspector_heading(&mut self, ui: &mut egui::Ui, title: &str) {
         ui.spacing_mut().item_spacing = vec2(8., 8.);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title).size(18.).family(ui::semibold()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(ActionButton::new(Icon::Close, "Hide text panel").compact())
-                    .clicked()
-                {
-                    self.inspector = false;
-                }
-            });
-        });
+        if panels::closable_heading(ui, title, "Hide text panel") {
+            self.inspector = false;
+        }
     }
 
     /// Keep the actions outside the properties scroll area. The two editors
@@ -2159,7 +2151,7 @@ impl Viewer {
                 .tabs
                 .get(self.active)
                 .is_some_and(|t| t.session.as_ref().is_some_and(|s| s.editable));
-        egui::SidePanel::right("new_text_panel").default_width(270.).width_range(250.0..=340.0).resizable(true).frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.)).show(ctx,|ui| {
+        panels::right("new_text_panel", 270., 250.0..=340.0).frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.)).show(ctx,|ui| {
             self.text_inspector_heading(ui, if self.content.new_placed { "New text" } else { "Add text" });
             if self.content.new_placed {
                 if self.text_edit_actions(ui, editable) {
@@ -2499,12 +2491,10 @@ impl Viewer {
             .tabs
             .get(self.active)
             .is_some_and(|t| !t.pages.is_empty());
-        egui::SidePanel::right("conversion_panel")
-            .exact_width(310.)
-            .resizable(false)
+        panels::fixed_right("conversion_panel", 310.)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
-                ui.heading("Export");
+                panels::heading(ui, "Export");
                 ui.label(RichText::new("Local files. Fresh output copies.").small().color(theme::muted()));
                 ui.add_space(14.);
                 egui::ScrollArea::vertical().id_salt("export_options").show(ui, |ui| {
@@ -3016,7 +3006,7 @@ impl Viewer {
             .is_some_and(|s| s.editable)
             && !self.content.busy
             && !self.organizer.busy;
-        egui::SidePanel::right("content_inspector").default_width(290.).width_range(270.0..=380.0).resizable(true)
+        panels::right("content_inspector", 290., 270.0..=380.0)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
                 let editing = self.content.existing.as_ref().is_some_and(|draft| current == Some((draft.key.0, draft.key.2)));

@@ -548,20 +548,10 @@ impl Viewer {
         let mut view_signed = None;
         let mut remove = None;
         let tab_id = tab.id;
-        egui::SidePanel::right("signature_panel")
-            .default_width(340.)
-            .width_range(300.0..=460.0)
-            .resizable(true)
+        panels::right("signature_panel", 340., 300.0..=460.0)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui::title(ui, "Signatures", 17.);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui
-                            .add(ActionButton::new(Icon::Close, "Close signature panel").compact())
-                            .clicked();
-                    });
-                });
+                close = panels::closable_heading(ui, "Signatures", "Close signature panel");
                 if tab.signed_original.is_none() && tab.signed {
                     unlock = ui.add(ActionButton::new(Icon::Pen, "Enable editing…")).clicked();
                 }

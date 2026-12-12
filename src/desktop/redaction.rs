@@ -225,21 +225,12 @@ impl Viewer {
         let mut apply = false;
         let mut clear = false;
         let mut close = false;
-        egui::SidePanel::right("redaction_panel")
-            .exact_width(310.)
-            .resizable(false)
+        panels::fixed_right("redaction_panel", 310.)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().id_salt("redaction_panel").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.;
-                ui.horizontal(|ui| {
-                    ui::title(ui, "Redact", 17.);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui
-                            .add(ActionButton::new(Icon::Close, "Stop redacting").compact())
-                            .clicked();
-                    });
-                });
+                close = panels::closable_heading(ui, "Redact", "Stop redacting");
                 ui.label(
                     RichText::new("Drag over text, images or anything else to mark it. Click a mark to unmark it.")
                         .size(12.5)

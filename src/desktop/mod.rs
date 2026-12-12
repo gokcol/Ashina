@@ -31,6 +31,7 @@ mod nup;
 pub mod open_with;
 mod organize;
 mod page_resize;
+mod panels;
 mod pen_tools;
 #[cfg(any(not(target_os = "macos"), test))]
 mod portable_menu;
@@ -133,8 +134,8 @@ struct Tab {
     error: Option<String>,
     page: usize,
     page_input: String,
-    /// Last page presented by the thumbnail sidebar, independent of its manual scroll position.
-    thumbnail_page: Option<usize>,
+    /// Last page and scroll area that revealed it. Docking changes the area.
+    thumbnail_page: Option<(usize, egui::Id)>,
     zoom: Zoom,
     scale: f32,
     jump: Option<(usize, Option<f32>)>,
@@ -445,6 +446,7 @@ impl Viewer {
             navigation_editor: None,
             translation: translation::State::new(),
         };
+        app.workspace.restore_panels(&cc.egui_ctx);
         app.restore_tab_groups();
         if paths.is_empty() {
             app.restore_workspace(&cc.egui_ctx);
@@ -2065,13 +2067,9 @@ impl Viewer {
             return;
         }
         if self.editor.annotation_sidebar {
-            egui::SidePanel::left("sidebar")
-                .resizable(true)
-                .default_width(240.0)
-                .width_range(190.0..=360.0)
-                .frame(egui::Frame::new().fill(theme::paper()).inner_margin(12.0))
+            panels::left(240.)
                 .show(ctx, |ui| {
-                    match ui::segmented_icons(ui, &SIDEBAR_TABS, 3) {
+                    match panels::navigation(ui, &SIDEBAR_TABS, 3) {
                         Some(0) => {
                             self.editor.annotation_sidebar = false;
                             self.search = false;
@@ -2099,9 +2097,9 @@ impl Viewer {
         let thumbnail_blocked = self.organizer.busy || self.content.busy;
         let tab = &mut self.tabs[self.active];
         let tick = self.tick;
-        egui::SidePanel::left("sidebar").resizable(true).default_width(220.0).width_range(190.0..=360.0).frame(egui::Frame::new().fill(theme::paper()).inner_margin(12.0)).show(ctx, |ui| {
+        panels::left(220.).show(ctx, |ui| {
             let current = if self.search { 2 } else if self.outline { 1 } else { 0 };
-            match ui::segmented_icons(ui, &SIDEBAR_TABS, current) {
+            match panels::navigation(ui, &SIDEBAR_TABS, current) {
                 Some(0) => { self.search = false; self.outline = false; }
                 Some(1) => { self.search = false; self.outline = true; }
                 Some(2) => { self.search = true; self.outline = false; self.focus_search = true; }
@@ -2285,7 +2283,7 @@ impl Viewer {
                         || self.content.add_target.is_some_and(|target| target.0 == tab.id));
                 let (mut kept_view, vertical_shift) = tab.keep_workspace_view(
                     &self.editor, text_editing, ctx.content_rect().size(),
-                    (self.sidebar, self.inspector), ui.available_rect_before_wrap().top(),
+                    panels::docked_visibility(ctx, self.sidebar, self.inspector), ui.available_rect_before_wrap().top(),
                 );
                 let zoom = kept_view.map_or(tab.zoom, |kept| Zoom::Scale(kept.scale));
                 let (mut layout_key, mut layout) = tab.layout_for(available, zoom);
@@ -4196,7 +4194,7 @@ mod tests {
         );
         (output, action)
     }
-    fn test_button_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    pub(super) fn test_button_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
         let r = output
             .platform_output
             .accesskit_update
@@ -4211,7 +4209,7 @@ mod tests {
             .unwrap();
         pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32)
     }
-    fn click_event(at: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+    pub(super) fn click_event(at: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
         vec![
             egui::Event::PointerMoved(at),
             egui::Event::PointerButton {

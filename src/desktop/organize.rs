@@ -1252,8 +1252,8 @@ impl Viewer {
     }
     pub(super) fn organizer_panel(&mut self, ctx: &egui::Context) {
         let mut action = "";
-        egui::SidePanel::right("page_properties").exact_width(248.0).frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.0)).show(ctx,|ui|{
-            ui.heading(if self.organizer.crop {"Crop pages"}else{"Page tools"});ui.add_space(16.0);
+        panels::fixed_right("page_properties", 248.0).frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.0)).show(ctx,|ui|{
+            panels::heading(ui, if self.organizer.crop {"Crop pages"}else{"Page tools"});ui.add_space(16.0);
             if self.organizer.crop {
                 ui.label(RichText::new("MARGINS · POINTS").small().color(theme::muted()));
                 for (label,value) in ["Left","Top","Right","Bottom"].into_iter().zip(&mut self.organizer.margins) {

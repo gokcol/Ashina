@@ -1275,13 +1275,10 @@ impl Viewer {
         let (mut apply, mut cancel, mut confirm, mut detach, mut delete) =
             (false, false, false, false, false);
         let e = self.table.editor.as_mut().unwrap();
-        egui::SidePanel::right("content_inspector")
-            .default_width(300.)
-            .width_range(280. ..=380.)
-            .resizable(true)
+        panels::right("content_inspector", 300., 280. ..=380.)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.))
             .show(ctx, |ui| {
-                ui.heading(if e.confirmed { "Table" } else { "Detected table" });
+                panels::heading(ui, if e.confirmed { "Table" } else { "Detected table" });
                 ui.horizontal(|ui| {
                     ui.weak(if e.layer.is_some() { "Movable layer" } else { "Embedded" });
                     ui.separator();
