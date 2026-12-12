@@ -5,6 +5,8 @@ use egui::{Id, Pos2, Sense, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(super) mod appearance;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Placement {
@@ -405,7 +407,9 @@ impl Panel {
         let mut rect = placement.rect(side, bounds, minimum);
         // Read the current drag before laying out the controls to avoid a frame
         // of lag. Keep the preferred geometry when the app is temporarily small.
-        if let Some(drag) = drag(ctx, id.with("move_bar"), rect) {
+        let movement = drag(ctx, id.with("move_bar"), rect);
+        let moving = movement.as_ref().is_some_and(|drag| !drag.released);
+        if let Some(drag) = movement {
             let moved = drag.delta;
             rect = fit(drag.start.translate(moved), bounds);
             placement.position = Some(rect.min.into());
@@ -442,21 +446,9 @@ impl Panel {
             .show(ctx, |ui| {
                 ui.set_min_size(rect.size());
                 let rect = Rect::from_min_size(ui.min_rect().min, rect.size());
-                ui::shadow(ui.painter(), rect, 12, 3);
-                ui.painter().rect_filled(rect, 12, theme::paper());
-                ui.painter().rect_stroke(
-                    rect,
-                    12,
-                    Stroke::new(1_f32, theme::line()),
-                    egui::StrokeKind::Inside,
-                );
                 let bar = Rect::from_min_size(rect.min, vec2(rect.width(), bar_height));
+                appearance::paint(ui, rect, bar, moving);
                 title_bar(ui, side, bar, &mut placement);
-                ui.painter().hline(
-                    bar.x_range(),
-                    bar.bottom(),
-                    Stroke::new(1_f32, theme::line()),
-                );
                 let mut inner = rect
                     - self
                         .frame
@@ -580,7 +572,6 @@ fn title_bar(ui: &mut Ui, side: Side, bar: Rect, placement: &mut Placement) {
     let dock = format!("Dock {}", side.label());
     if row
         .add(ActionButton::new(Icon::Pin, &dock).compact())
-        .on_hover_text(dock)
         .clicked()
     {
         placement.floating = false;
@@ -602,18 +593,30 @@ fn title_bar(ui: &mut Ui, side: Side, bar: Rect, placement: &mut Placement) {
     let grip = Rect::from_min_max(bar.min, pos2(bar.right() - 2. * button - 10., bar.bottom()));
     let response = ui
         .interact(grip, side.id().with("move_bar"), Sense::drag())
-        .on_hover_cursor(egui::CursorIcon::Grab)
-        .on_hover_text("Drag to move · Drag to the original edge to dock");
+        .on_hover_cursor(egui::CursorIcon::Grab);
     if response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if response.hovered() && !ui.input(|i| i.pointer.any_down()) {
+        // Keep the hint out of the way when crossing the grip from a nearby
+        // tool, even during egui's instant-tooltip grace period.
+        let idle = ui.input(|i| {
+            i.pointer
+                .time_since_last_movement()
+                .min(i.pointer.time_since_last_click())
+                .min(i.time_since_last_scroll())
+        });
+        const DELAY: f32 = 0.85;
+        if idle < DELAY {
+            ui.ctx().request_repaint_after_secs(DELAY - idle);
+        } else {
+            response.on_hover_text("Drag to move");
+        }
     }
+    let grip_color = theme::ink().lerp_to_gamma(theme::muted(), 0.68);
     for x in [12., 17.] {
         for y in [-5., 0., 5.] {
-            ui.painter().circle_filled(
-                pos2(grip.left() + x, grip.center().y + y),
-                1.2,
-                theme::muted(),
-            );
+            ui.painter()
+                .circle_filled(pos2(grip.left() + x, grip.center().y + y), 1.2, grip_color);
         }
     }
     ui.painter().with_clip_rect(grip).text(
@@ -621,7 +624,7 @@ fn title_bar(ui: &mut Ui, side: Side, bar: Rect, placement: &mut Placement) {
         egui::Align2::LEFT_CENTER,
         title,
         ui::strong(ui, 12.),
-        theme::muted(),
+        theme::ink(),
     );
 }
 

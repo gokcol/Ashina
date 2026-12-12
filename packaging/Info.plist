@@ -8,7 +8,7 @@
     <key>CFBundleIconFile</key><string>MyPDF-calico-v2</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>3.2.6</string>
-    <key>CFBundleVersion</key><string>272</string>
+    <key>CFBundleVersion</key><string>273</string>
     <key>SUFeedURL</key><string>https://github.com/gokcol/Ashina/releases/latest/download/appcast-v2.xml</string>
     <key>SUPublicEDKey</key><string>1lBzQs4thio42vQUE/CvZFfR+CFuKMWePeHzEwA8Buc=</string>
     <key>SUEnableAutomaticChecks</key><false/>

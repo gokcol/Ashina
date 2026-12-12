@@ -165,6 +165,80 @@ impl Style {
     }
 }
 
+/// A shared tint for both floating palettes, independent of the workspace style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PanelTint {
+    #[default]
+    SoftGray,
+    Sky,
+    Mint,
+    Lilac,
+    Peach,
+}
+
+impl PanelTint {
+    pub const ALL: [Self; 5] = [
+        Self::SoftGray,
+        Self::Sky,
+        Self::Mint,
+        Self::Lilac,
+        Self::Peach,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SoftGray => "Soft gray",
+            Self::Sky => "Sky",
+            Self::Mint => "Mint",
+            Self::Lilac => "Lilac",
+            Self::Peach => "Peach",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::SoftGray => "soft_gray",
+            Self::Sky => "sky",
+            Self::Mint => "mint",
+            Self::Lilac => "lilac",
+            Self::Peach => "peach",
+        }
+    }
+
+    pub fn colors(self, dark: bool) -> PanelColors {
+        // Keep the strong tint in the handle, with a quieter surface for tools.
+        let (bar, accent) = match (self, dark) {
+            (Self::SoftGray, false) => (0xe9edf3, 0x527cbb),
+            (Self::Sky, false) => (0xd6eaff, 0x2673bd),
+            (Self::Mint, false) => (0xd5f1e5, 0x25825f),
+            (Self::Lilac, false) => (0xe9e0fb, 0x7954ba),
+            (Self::Peach, false) => (0xffe3d1, 0xb65a27),
+            (Self::SoftGray, true) => (0x414754, 0x94b4e7),
+            (Self::Sky, true) => (0x294f71, 0x81c4ff),
+            (Self::Mint, true) => (0x255447, 0x7cdab4),
+            (Self::Lilac, true) => (0x51416b, 0xc6a5ff),
+            (Self::Peach, true) => (0x674132, 0xffb58a),
+        };
+        let bar = rgb(bar);
+        let neutral = if dark { rgb(0x252830) } else { Color32::WHITE };
+        let edge = if dark { rgb(0xe3eaf7) } else { rgb(0x384963) };
+        PanelColors {
+            body: neutral.lerp_to_gamma(bar, if dark { 0.32 } else { 0.28 }),
+            bar,
+            border: bar.lerp_to_gamma(edge, if dark { 0.22 } else { 0.25 }),
+            active: bar.lerp_to_gamma(rgb(accent), 0.78),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PanelColors {
+    pub body: Color32,
+    pub bar: Color32,
+    pub border: Color32,
+    pub active: Color32,
+}
+
 /// Control spacing is independent of the palette and light/dark appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Density {
@@ -468,6 +542,7 @@ thread_local! {
     static CHROME: Cell<bool> = const { Cell::new(false) };
     static STYLE: Cell<Style> = const { Cell::new(Style::Studio) };
     static ICON_STYLE: Cell<IconStyle> = const { Cell::new(IconStyle::Selective) };
+    static PANEL_TINT: Cell<PanelTint> = const { Cell::new(PanelTint::SoftGray) };
     static TOUCH_TARGET: Cell<f32> = const { Cell::new(0.) };
     static DENSITY: Cell<Density> = const { Cell::new(Density::Compact) };
     static DARK_MODE: Cell<bool> = const { Cell::new(false) };
@@ -490,6 +565,14 @@ pub(super) fn icon_style() -> IconStyle {
 }
 pub(super) fn set_icon_style(style: IconStyle) {
     ICON_STYLE.with(|s| s.set(style));
+}
+pub(super) fn panel_tint() -> PanelTint {
+    PANEL_TINT.with(Cell::get)
+}
+pub(super) fn set_panel_tint(tint: PanelTint) -> anyhow::Result<()> {
+    save_current("floating_panel_tint", tint.key())?;
+    PANEL_TINT.with(|s| s.set(tint));
+    Ok(())
 }
 pub(super) fn density() -> Density {
     DENSITY.with(Cell::get)
@@ -604,15 +687,22 @@ fn decode(value: &serde_json::Value) -> (ThemePreference, Style) {
     );
     (preference, style)
 }
-pub(super) fn load_preferences() -> (ThemePreference, Style) {
+/// Resolve all appearance choices from the same snapshot of interface.json.
+pub(super) fn restore_preferences() -> ThemePreference {
     #[cfg(not(test))]
-    if let Ok(value) = super::preferences::load::<serde_json::Value>(
+    let value = super::preferences::load::<serde_json::Value>(
         &mypdf_milestone0::assets::data_directory(),
         "interface.json",
-    ) {
-        return decode(&value);
-    }
-    decode(&serde_json::Value::Null)
+    )
+    .unwrap_or_default();
+    #[cfg(test)]
+    let value = serde_json::Value::Null;
+    let (preference, style) = decode(&value);
+    set_style(style);
+    set_icon_style(decode_icon_style(&value));
+    set_density(decode_density(&value));
+    PANEL_TINT.with(|s| s.set(decode_panel_tint(&value)));
+    preference
 }
 fn decode_icon_style(value: &serde_json::Value) -> IconStyle {
     IconStyle::from_key(
@@ -622,15 +712,12 @@ fn decode_icon_style(value: &serde_json::Value) -> IconStyle {
             .unwrap_or("selective"),
     )
 }
-pub(super) fn load_icon_style() -> IconStyle {
-    #[cfg(not(test))]
-    if let Ok(value) = super::preferences::load::<serde_json::Value>(
-        &mypdf_milestone0::assets::data_directory(),
-        "interface.json",
-    ) {
-        return decode_icon_style(&value);
-    }
-    decode_icon_style(&serde_json::Value::Null)
+fn decode_panel_tint(value: &serde_json::Value) -> PanelTint {
+    let key = value.get("floating_panel_tint").and_then(|v| v.as_str());
+    PanelTint::ALL
+        .into_iter()
+        .find(|tint| Some(tint.key()) == key)
+        .unwrap_or_default()
 }
 fn decode_density(value: &serde_json::Value) -> Density {
     Density::from_key(
@@ -639,16 +726,6 @@ fn decode_density(value: &serde_json::Value) -> Density {
             .and_then(|v| v.as_str())
             .unwrap_or("compact"),
     )
-}
-pub(super) fn load_density() -> Density {
-    #[cfg(not(test))]
-    if let Ok(value) = super::preferences::load::<serde_json::Value>(
-        &mypdf_milestone0::assets::data_directory(),
-        "interface.json",
-    ) {
-        return decode_density(&value);
-    }
-    decode_density(&serde_json::Value::Null)
 }
 fn save_field(root: &std::path::Path, key: &str, value: &str) -> anyhow::Result<()> {
     let mut stored = super::preferences::load::<serde_json::Value>(root, "interface.json")?;
@@ -771,6 +848,14 @@ mod tests {
         for style in Style::ALL {
             for dark in [false, true] {
                 let p = palette_for_style(style, dark);
+                let floating = PanelTint::ALL.into_iter().flat_map(|tint| {
+                    let colors = tint.colors(dark);
+                    [
+                        (p.ink, colors.bar),
+                        (p.ink, colors.body),
+                        (p.muted, colors.body),
+                    ]
+                });
                 for (fg, bg) in [
                     (p.ink, p.toolbar),
                     (p.ink, p.paper),
@@ -780,7 +865,10 @@ mod tests {
                     (p.accent, p.accent_soft),
                     (p.on_accent, p.accent),
                     (p.on_accent, p.accent_hover),
-                ] {
+                ]
+                .into_iter()
+                .chain(floating)
+                {
                     let (a, b) = (luminance(fg), luminance(bg));
                     let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                     assert!(
@@ -789,6 +877,26 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    #[test]
+    fn floating_panel_colors_default_to_gray_and_survive_other_appearance_changes() {
+        let root = tempfile::tempdir().unwrap();
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!({"floating_panel_tint":"future"}),
+        ] {
+            assert_eq!(decode_panel_tint(&value), PanelTint::SoftGray);
+        }
+        for tint in PanelTint::ALL {
+            save_field(root.path(), "floating_panel_tint", tint.key()).unwrap();
+            save_field(root.path(), "theme", "dark").unwrap();
+            save_field(root.path(), "style", "sage").unwrap();
+            let saved =
+                super::super::preferences::load::<serde_json::Value>(root.path(), "interface.json")
+                    .unwrap();
+            assert_eq!(decode_panel_tint(&saved), tint);
+            assert_eq!(decode(&saved), (ThemePreference::Dark, Style::Sage));
         }
     }
     #[test]

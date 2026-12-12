@@ -5063,6 +5063,14 @@ mod tests {
             assert_eq!(theme::style(), original_style);
         }
         click(&mut app, original_icons.name());
+        let original_tint = theme::panel_tint();
+        for tint in theme::PanelTint::ALL {
+            click(&mut app, tint.name());
+            assert_eq!(theme::panel_tint(), tint);
+            assert_eq!(theme::style(), original_style);
+            assert_eq!(theme::icon_style(), original_icons);
+        }
+        click(&mut app, original_tint.name());
         click(&mut app, "Reusable styles");
         assert!(app.digital.panel == Panel::Styles);
         let output = frame(&mut app, vec![]);

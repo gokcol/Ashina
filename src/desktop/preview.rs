@@ -2505,6 +2505,39 @@ fn floating_panels_move_resize_and_dock_independently() {
     snapshot(&mut preview, &mut app, "floating");
     let left = rect(&mut preview, &mut app, "Dock left panel");
     let right = rect(&mut preview, &mut app, "Dock right panel");
+    let check_outline = |output: &egui::FullOutput, panel: Rect, expected: Color32| {
+        assert!(
+            output.shapes.iter().any(|shape| matches!(&shape.shape,
+                egui::Shape::Rect(r) if r.rect == panel && r.stroke.color == expected
+            )),
+            "missing panel outline at {panel:?} in {expected:?}"
+        );
+    };
+    let initial_tint = theme::panel_tint();
+    for tint in theme::PanelTint::ALL {
+        theme::set_panel_tint(tint).unwrap();
+        let colors = tint.colors(false);
+        let frame = preview.capture(&mut app, &ctx);
+        check_outline(&frame, left, colors.border);
+        check_outline(&frame, right, colors.active);
+        if tint != initial_tint {
+            snapshot(&mut preview, &mut app, tint.name());
+        }
+    }
+    theme::set_panel_tint(initial_tint).unwrap();
+    let grip = left.min + vec2(42., 18.);
+    preview.capture_with(&mut app, &ctx, vec![egui::Event::PointerMoved(grip)]);
+    preview.time += 0.45;
+    let early = preview.capture(&mut app, &ctx);
+    assert!(
+        !rendered_text(&early)
+            .iter()
+            .any(|s| s.contains("Drag to move"))
+    );
+    preview.settle(&mut app, &ctx);
+    let rested = preview.capture(&mut app, &ctx);
+    assert!(rendered_text(&rested).iter().any(|s| s == "Drag to move"));
+    check_outline(&rested, right, initial_tint.colors(false).active);
     // Temporarily smaller viewports must not overwrite preferred geometry.
     preview.size = Some(vec2(720., 480.));
     ctx.set_theme(egui::Theme::Dark);
@@ -2524,6 +2557,13 @@ fn floating_panels_move_resize_and_dock_independently() {
     let scale = app.tabs[0].scale;
     let movement = vec2(220., 26.);
     drag(&mut preview, &mut app, left.min + vec2(42., 18.), movement);
+    let moved = preview.capture(&mut app, &ctx);
+    check_outline(
+        &moved,
+        left.translate(movement),
+        initial_tint.colors(false).active,
+    );
+    check_outline(&moved, right, initial_tint.colors(false).border);
     assert_eq!(
         rect(&mut preview, &mut app, "Dock left panel"),
         left.translate(movement)
