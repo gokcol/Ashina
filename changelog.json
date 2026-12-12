@@ -1,5 +1,7 @@
 {
-  "unreleased": [],
+  "unreleased": [
+    "Mac users on 3.2.5 or earlier need to download the new DMG once from GitHub. Quit Ashina and replace it in Applications. Future releases can update inside Ashina again."
+  ],
   "releases": [
     {
       "version": "3.2.5",
