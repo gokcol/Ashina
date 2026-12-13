@@ -58,6 +58,17 @@ fn rectangular_block_replaces_multiple_lines_and_text_boxes_with_one_undo_step()
     let mut edit = block(vec![(0, "First line".into()), (1, "Second line".into())]);
     edit.selection.annotations.push((id, "A text box".into()));
     let output = replace(&source, 1, &edit).unwrap();
+    let rotated = replace_rotated(&source, 1, &edit, -15.).unwrap();
+    let marks = ann::load(&Document::load_mem(&rotated).unwrap());
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].kind.text(), Some(edit.text.as_str()));
+    assert_eq!(marks[0].rotation, -15.);
+    let kept = &text_geometry::runs(&rotated, 1).unwrap()[2];
+    assert_eq!(kept.rect, before[2].rect);
+    assert_eq!(kept.text, "Keep this line");
+    let mut unmapped = edit.clone();
+    unmapped.text.push(char::REPLACEMENT_CHARACTER);
+    assert!(replace_rotated(&source, 1, &unmapped, -15.).is_err());
     if let Ok(dir) = std::env::var("MYPDF_BLOCK_PROOF_DIR") {
         let dir = std::path::Path::new(&dir);
         mypdf_milestone0::write_new(&dir.join("original.pdf"), &source).unwrap();
@@ -205,4 +216,44 @@ fn partial_shared_line_is_rejected_but_whole_line_can_be_reflowed() {
             .iter()
             .all(|r| r.text.is_empty())
     );
+}
+
+#[test]
+fn editing_a_rotated_layer_checks_identity_and_preserves_rotation_until_reset() {
+    use mypdf_milestone0::text_layer;
+    let original = text_layer::add(
+        &convert::blank(595., 842.).unwrap(),
+        1,
+        "original",
+        [80., 120., 200., 60.],
+        14.,
+        [0.; 3],
+        &Default::default(),
+        &[],
+    )
+    .unwrap();
+    let marks = |bytes: &[u8]| ann::load(&Document::load_mem(bytes).unwrap());
+    let id = marks(&original)[0].id.clone();
+    let mut edit = block(vec![]);
+    edit.selection.annotations = vec![(id.clone(), "original".into())];
+    edit.text = "Revised".into();
+    edit.rect = [80., 120., 200., 60.];
+    let rotated = replace_rotated(&original, 1, &edit, 15.).unwrap();
+    assert!(replace(&rotated, 1, &edit).is_err());
+    assert!(replace_rotated(&rotated, 1, &edit, -15.).is_err());
+    edit.selection.annotations[0].1 = edit.text.clone();
+    edit.text = "Updated".into();
+    let revised = replace(&rotated, 1, &edit).unwrap();
+    let after = marks(&revised);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, id);
+    assert_eq!(after[0].rotation, 15.);
+    assert_eq!(after[0].kind.text(), Some("Updated"));
+    edit.selection.annotations[0].1 = edit.text.clone();
+    assert_eq!(
+        marks(&replace_rotated(&revised, 1, &edit, 0.).unwrap())[0].rotation,
+        0.
+    );
+    edit.text.clear();
+    assert!(marks(&replace_rotated(&revised, 1, &edit, 15.).unwrap()).is_empty());
 }

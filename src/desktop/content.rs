@@ -1485,10 +1485,12 @@ impl Viewer {
                     if let Some(progress) = &recognition {
                         progress.cancellation.check()?;
                     }
+                    // The worker owns an Arc for the entire transaction. Borrow the
+                    // original PDF until an edit actually needs a writable copy.
                     let bytes = if revision == 0 {
-                        source.to_vec()
+                        std::borrow::Cow::Borrowed(source.as_ref())
                     } else {
-                        mypdf_milestone0::annotations::export(&source, &annotations)?
+                        std::borrow::Cow::Owned(mypdf_milestone0::annotations::export(&source, &annotations)?)
                     };
                     if let Some(progress) = &recognition {
                         progress.cancellation.check()?;
@@ -1648,7 +1650,7 @@ impl Viewer {
                             bytes
                         }
                         Edit::Navigation{bookmarks,labels} => {
-                            let mut result=bytes;
+                            let mut result = bytes.into_owned();
                             if let Some(b)=bookmarks {result=mypdf_milestone0::navigation_edit::set_bookmarks(&result,&b)?;}
                             if let Some(l)=labels {result=mypdf_milestone0::navigation_edit::set_labels(&result,&l)?;}
                             result

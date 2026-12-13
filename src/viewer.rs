@@ -872,22 +872,33 @@ impl Worker {
 }
 
 fn read_input(path: &Path) -> Result<Arc<[u8]>> {
-    let metadata = std::fs::metadata(path).context("Could not open the file")?;
+    use std::io::Read;
+    // Opening a named pipe can block indefinitely. Reject it before open,
+    // then check the actual handle as the path may have changed.
+    if !std::fs::metadata(path)
+        .context("Could not open the file")?
+        .is_file()
+    {
+        bail!("Choose a PDF file.");
+    }
+    let mut file = std::fs::File::open(path).context("Could not open the file")?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
         bail!("Choose a PDF file.");
     }
     if metadata.len() > MAX_FILE_BYTES {
-        bail!("This milestone supports PDFs up to 256 MB.");
-    }
-    use std::io::Read;
-    let mut buffer = Vec::new();
-    std::fs::File::open(path)?
-        .take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut buffer)?;
-    if buffer.len() as u64 > MAX_FILE_BYTES {
         bail!("The PDF exceeds the 256 MB limit.");
     }
-    Ok(buffer.into())
+    // Read directly into the shared document allocation. Converting a
+    // full-size Vec into Arc<[u8]> briefly held a second copy of large scans.
+    let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, metadata.len() as usize).collect();
+    let destination = Arc::get_mut(&mut bytes).expect("new document buffer");
+    file.read_exact(destination)
+        .context("Could not read the entire PDF")?;
+    if file.read(&mut [0])? != 0 {
+        bail!("The PDF grew while opening. Try opening it again.");
+    }
+    Ok(bytes)
 }
 fn run_worker(
     mut bytes: Arc<[u8]>,

@@ -38,8 +38,21 @@ pub fn existing(path: &Path) -> Result<Option<Fingerprint>> {
 /// Replace only the version that was opened/last saved (or explicitly selected
 /// for replacement). New paths keep the no-clobber guarantee of other exports.
 pub fn write(path: &Path, bytes: &[u8], expected: Option<Fingerprint>) -> Result<Fingerprint> {
+    check_output_size(bytes.len() as u64)?;
     publish(path, expected, |file| file.write_all(bytes))?;
     Ok(fingerprint(bytes))
+}
+
+fn check_output_size(length: u64) -> Result<()> {
+    // An incremental signature or encryption step can push a previously
+    // valid document beyond the size we can reopen.
+    let limit = crate::viewer::MAX_FILE_BYTES;
+    ensure!(
+        length <= limit,
+        "The saved PDF would exceed the {} MB opening limit",
+        limit / 1024 / 1024
+    );
+    Ok(())
 }
 
 /// Stage a complete new output beside its destination. Never replace a collision.
@@ -117,6 +130,13 @@ mod tests {
     use std::{fs, io::ErrorKind, sync::Barrier};
 
     #[test]
+    fn final_output_must_fit_back_through_the_reader() {
+        let limit = crate::viewer::MAX_FILE_BYTES;
+        assert!(check_output_size(limit).is_ok());
+        assert!(check_output_size(limit + 1).is_err());
+    }
+
+    #[test]
     fn partial_writes_never_publish_or_damage_an_existing_file() {
         for error in [
             ErrorKind::StorageFull,
@@ -168,6 +188,22 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(fs::read(path).unwrap(), b"external");
         }
+    }
+
+    #[test]
+    fn a_destination_moved_during_save_is_never_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        let renamed = dir.path().join("moved.pdf");
+        let hash = write(&path, b"original", None).unwrap();
+        let result = publish(&path, Some(hash), |file| {
+            file.write_all(b"revised")?;
+            fs::rename(&path, &renamed)
+        });
+        assert!(result.is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&renamed).unwrap(), b"original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

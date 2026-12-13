@@ -1,0 +1,308 @@
+//! An isolated edit must leave the rest of the PDF intact. Use a synthetic
+//! third-party-style document, with no Ashina-specific keys in its source.
+use anyhow::Result;
+use lopdf::{Document, Object, Stream, dictionary};
+use mypdf_milestone0::{
+    annotations, content, file_save, forms, navigation, properties, recovery, text_block,
+    text_layer,
+};
+use std::{fs, path::Path, process::Command};
+
+const EDIT: [f32; 4] = [40., 120., 220., 50.];
+
+fn original() -> Result<Vec<u8>> {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let front = doc.new_object_id();
+    let back = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding"
+    });
+    let fonts = dictionary! {"F1" => font};
+    let image = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Image", "Width" => 2, "Height" => 2,
+            "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8
+        },
+        vec![200, 60, 20, 20, 120, 200, 30, 200, 40, 160, 60, 180],
+    ));
+    let layer =
+        doc.add_object(dictionary! {"Type" => "OCG", "Name" => Object::string_literal("Art")});
+    let resources = doc.add_object(dictionary! {
+        "Font" => fonts.clone(), "XObject" => dictionary! {"Img" => image}, "Properties" => dictionary! {"Art" => layer}
+    });
+    let painting = doc.add_object(Stream::new(dictionary! {}, b"BT /F1 18 Tf 40 445 Td (Caf\xe9 \x80) Tj ET\n/OC /Art BDC q 80 0 0 80 280 380 cm /Img Do Q EMC\n".to_vec()));
+    let dest = vec![Object::Reference(back), Object::Name(b"Fit".to_vec())];
+    let link = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Link", "P" => front, "Rect" => vec![38.into(), 440.into(), 101.into(), 463.into()],
+        "Dest" => dest.clone()
+    });
+    let note = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "P" => front, "Rect" => vec![40.into(), 60.into(), 60.into(), 80.into()],
+        "T" => Object::string_literal("Alex"), "Contents" => Object::string_literal("Check quantity")
+    });
+    let reply = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "P" => front, "Rect" => vec![70.into(), 60.into(), 90.into(), 80.into()],
+        "IRT" => note, "RT" => "R", "T" => Object::string_literal("Kai"), "Contents" => Object::string_literal("Checked")
+    });
+    let appearance = doc.add_object(Stream::new(dictionary! {
+        "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 150.into(), 26.into()],
+        "Resources" => dictionary! {"Font" => fonts.clone()}
+    }, b"BT /F1 12 Tf 4 8 Td (AB-123) Tj ET".to_vec()));
+    let field = doc.new_object_id();
+    let widget = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "Parent" => field, "P" => front, "F" => 4,
+        "Rect" => vec![40.into(), 220.into(), 190.into(), 246.into()], "AP" => dictionary! {"N" => appearance}
+    });
+    let js = "if (!/^[A-Z]{2}-[0-9]{3}$/i.test(event.value)) event.rc=false; else event.value=event.value.toUpperCase();";
+    doc.objects.insert(field, dictionary! {
+        "FT" => "Tx", "T" => Object::string_literal("Code"), "V" => Object::string_literal("AB-123"),
+        "Kids" => vec![widget.into()], "AA" => dictionary! {"V" => dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(js)}}
+    }.into());
+    let form = doc.add_object(dictionary! {
+        "Fields" => vec![field.into()], "DA" => Object::string_literal("/F1 12 Tf 0 g"), "DR" => dictionary! {"Font" => fonts}
+    });
+    doc.objects.insert(
+        front,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => painting, "Resources" => resources,
+            "Annots" => vec![link.into(), note.into(), reply.into(), widget.into()]
+        }
+        .into(),
+    );
+    doc.objects.insert(
+        back,
+        dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => painting, "Resources" => resources,
+            "Rotate" => 90, "CropBox" => vec![10.into(), 20.into(), 390.into(), 480.into()]
+        }
+        .into(),
+    );
+    doc.objects.insert(
+        pages,
+        dictionary! {
+            "Type" => "Pages", "Kids" => vec![front.into(), back.into()], "Count" => 2,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 500.into()]
+        }
+        .into(),
+    );
+    let outline = doc.new_object_id();
+    let item = doc.add_object(
+        dictionary! {"Title" => Object::string_literal("Appendix"), "Parent" => outline, "Dest" => dest},
+    );
+    doc.objects.insert(
+        outline,
+        dictionary! {"Type" => "Outlines", "First" => item, "Last" => item, "Count" => 1}.into(),
+    );
+    let xml = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:test="urn:ashina:test" test:ref="revision-8"/>
+        </rdf:RDF>
+    </x:xmpmeta>"#;
+    let metadata = doc.add_object(Stream::new(
+        dictionary! {"Type" => "Metadata", "Subtype" => "XML"},
+        xml.to_vec(),
+    ));
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages, "Metadata" => metadata, "Outlines" => outline, "AcroForm" => form,
+        "PageLabels" => dictionary! {"Nums" => vec![0.into(), dictionary! {"S" => "r"}.into()]},
+        "OCProperties" => dictionary! {"OCGs" => vec![layer.into()], "D" => dictionary! {"Order" => vec![layer.into()], "ON" => vec![layer.into()]}}
+    });
+    let info = doc.add_object(dictionary! {"Title" => Object::string_literal("Fidelity"), "Custom" => Object::string_literal("Keep")});
+    doc.trailer.set("Root", catalog);
+    doc.trailer.set("Info", info);
+    content::serialize(&mut doc)
+}
+
+fn unchanged_objects(before: &Document, bytes: &[u8], added: usize) -> Result<()> {
+    let after = Document::load_mem(bytes)?;
+    assert_eq!(before.get_pages(), after.get_pages());
+    for key in [b"Root", b"Info"] {
+        assert_eq!(before.trailer.get(key)?, after.trailer.get(key)?);
+    }
+    let page = before.get_pages()[&1];
+    for (id, old) in &before.objects {
+        let new = after.get_object(*id)?;
+        if *id == page {
+            let mut dict = new.as_dict()?.clone();
+            let annots = dict.get_mut(b"Annots")?.as_array_mut()?;
+            let count = old.as_dict()?.get(b"Annots")?.as_array()?.len();
+            assert_eq!(annots.len(), count + added);
+            annots.truncate(count);
+            assert_eq!(&dict, old.as_dict()?);
+        } else if let (Object::Stream(a), Object::Stream(b)) = (old, new) {
+            // File offsets may change. The original encoded streams must not.
+            assert_eq!(a.dict, b.dict, "dictionary {id:?}");
+            assert_eq!(a.content, b.content, "stream {id:?}");
+        } else {
+            assert_eq!(old, new, "original object {id:?}");
+        }
+    }
+    let layers = annotations::load(&after);
+    assert_eq!(layers.len(), added);
+    if added == 1 {
+        assert_eq!(layers[0].kind.text(), Some("Reviewed"));
+        assert_eq!(layers[0].page, 0);
+    }
+    Ok(())
+}
+
+fn check_semantics(bytes: &[u8]) -> Result<()> {
+    let outline = navigation::outline(bytes)?;
+    assert_eq!(outline.len(), 1);
+    assert_eq!(outline[0].title, "Appendix");
+    assert_eq!(outline[0].page, Some(1));
+    let links = navigation::links(bytes)?;
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target, navigation::Target::Page(1));
+    let fields = forms::fields(bytes)?;
+    assert_eq!(fields.len(), 1);
+    let f = &fields[0];
+    assert_eq!(
+        (&*f.name, &*f.value, f.widgets.len()),
+        ("Code", "AB-123", 1)
+    );
+    assert!(f.has_field_rules());
+    assert!(forms::fill(bytes, f.id, "wrong").is_err());
+    let filled = forms::fill(bytes, f.id, "tr-035")?;
+    assert_eq!(forms::fields(&filled)?[0].value, "TR-035");
+    Ok(())
+}
+
+fn render(path: &Path, page: u32) -> Result<image::RgbImage> {
+    let name = path.with_extension(format!("page-{page}"));
+    let status = Command::new("pdftoppm")
+        .args([
+            "-cropbox",
+            "-r",
+            "72",
+            "-png",
+            "-singlefile",
+            "-f",
+            &page.to_string(),
+        ])
+        .arg(path)
+        .arg(&name)
+        .status()?;
+    assert!(status.success());
+    Ok(image::open(path.with_extension(format!("page-{page}.png")))?.to_rgb8())
+}
+
+fn check_pixels(source: &Path, untouched: &Path, saved: &Path, repeated: &Path) -> Result<()> {
+    for page in [1, 2] {
+        let before = render(source, page)?;
+        assert!(
+            before == render(untouched, page)?,
+            "no-op export changed page {page}"
+        );
+        let after = render(saved, page)?;
+        let again = render(repeated, page)?;
+        assert_eq!(
+            before.dimensions(),
+            if page == 1 { (400, 500) } else { (460, 380) }
+        );
+        assert_eq!(before.dimensions(), after.dimensions());
+        assert!(after == again, "second save changed page {page}");
+        let mut changed = 0;
+        let [left, top, width, height] = EDIT.map(|v| v as u32);
+        for (x, y, pixel) in before.enumerate_pixels() {
+            if pixel != after.get_pixel(x, y) {
+                assert!(
+                    page == 1
+                        && (left..left + width).contains(&x)
+                        && (top..top + height).contains(&y),
+                    "unexpected difference at {page}/{x}/{y}"
+                );
+                changed += 1;
+            }
+        }
+        println!("page {page}: {changed} modified pixels");
+        if page == 1 {
+            assert!(changed > 100, "expected a visible edit");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let bytes = original()?;
+    let before = Document::load_mem(&bytes)?;
+    let source = dir.join("source.pdf");
+    let saved = dir.join("saved.pdf");
+    let repeated = dir.join("resaved.pdf");
+    file_save::write(&source, &bytes, None)?;
+    check_semantics(&bytes)?;
+    let mut session =
+        annotations::Session::new(bytes.clone().into(), annotations::load(&before), true);
+    let untouched = annotations::export(&session.source, &session.annotations)?;
+    unchanged_objects(&before, &untouched, 0)?;
+    let edit = text_layer::add(
+        &session.source,
+        1,
+        "Draft",
+        EDIT,
+        16.,
+        [0.; 3],
+        &Default::default(),
+        &[],
+    )?;
+    session.commit_document(edit)?;
+    session.undo();
+    assert_eq!(session.source.as_ref(), bytes);
+    session.redo();
+    let revision = text_block::Replacement {
+        selection: text_block::Selection {
+            runs: vec![],
+            annotations: vec![(session.annotations[0].id.clone(), "Draft".into())],
+        },
+        text: "Reviewed".into(),
+        rect: EDIT,
+        size: 16.,
+        color: [0.; 3],
+        format: Default::default(),
+        spans: vec![],
+        layout: vec![],
+    };
+    session.commit_document(text_block::replace(&session.source, 1, &revision)?)?;
+    session.undo();
+    assert_eq!(session.annotations[0].kind.text(), Some("Draft"));
+    session.redo();
+    let result = annotations::export(&session.source, &session.annotations)?;
+    file_save::write(&saved, &result, None)?;
+    let reopened = fs::read(&saved)?;
+    let root = dir.join("recovery");
+    let store = recovery::Store::new(&root)?;
+    store.write(1, saved.clone(), session.revision(), 0, &reopened)?;
+    drop(store);
+    let mut restored = recovery::Store::new(&root)?;
+    let (copies, errors) = restored.scan()?;
+    assert!(errors.is_empty());
+    assert_eq!(copies.len(), 1);
+    let recovered = restored.read(&copies[0])?;
+    assert_eq!(recovered, reopened);
+    let marks = annotations::load(&Document::load_mem(&recovered)?);
+    let hash = file_save::write(&repeated, &recovered, None)?;
+    file_save::write(
+        &repeated,
+        &annotations::export(&recovered, &marks)?,
+        Some(hash),
+    )?;
+    assert_eq!(fs::read(&source)?, bytes);
+    for pdf in [&reopened, &fs::read(&repeated)?] {
+        unchanged_objects(&before, pdf, 1)?;
+        check_semantics(pdf)?;
+        assert_eq!(
+            properties::read(&bytes)?.metadata,
+            properties::read(pdf)?.metadata
+        );
+    }
+    if std::env::var_os("ASHINA_CHECK_POPPLER").is_some() {
+        let noop = dir.join("noop.pdf");
+        file_save::write(&noop, &untouched, None)?;
+        check_pixels(&source, &noop, &saved, &repeated)?;
+    }
+    Ok(())
+}

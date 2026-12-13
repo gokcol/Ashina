@@ -1,0 +1,430 @@
+{
+  "schema": 1,
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "rust": "rustc 1.93.1 (01f6ddf75 2026-02-11)\nbinary: rustc\ncommit-hash: 01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf\ncommit-date: 2026-02-11\nhost: aarch64-apple-darwin\nrelease: 1.93.1\nLLVM version: 21.1.8"
+  },
+  "revisions": {
+    "base": "8953831f1ffc0cfd4a6cf862ba57e7520dbcf617",
+    "candidate": "3.6.5 local build 286"
+  },
+  "samples": [
+    {
+      "base": {
+        "ready_ms": 29,
+        "typing_p95_us": 65,
+        "drag_p95_us": 15,
+        "commit_ms": 11,
+        "editor_responsiveness_rss_bytes": 174243840,
+        "indexed_ms": 79,
+        "viewport_10k_us": 231,
+        "scroll_p95_us": 178,
+        "switch_p95_us": 114,
+        "desktop_navigation_rss_bytes": 160940032,
+        "automation_ms": 44,
+        "large_automation_report_rss_bytes": 134840320
+      },
+      "candidate": {
+        "ready_ms": 28,
+        "typing_p95_us": 111,
+        "drag_p95_us": 16,
+        "commit_ms": 7,
+        "editor_responsiveness_rss_bytes": 170721280,
+        "indexed_ms": 83,
+        "viewport_10k_us": 236,
+        "scroll_p95_us": 141,
+        "switch_p95_us": 180,
+        "desktop_navigation_rss_bytes": 159662080,
+        "automation_ms": 44,
+        "large_automation_report_rss_bytes": 135823360
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 30,
+        "typing_p95_us": 59,
+        "drag_p95_us": 14,
+        "commit_ms": 8,
+        "editor_responsiveness_rss_bytes": 177356800,
+        "indexed_ms": 77,
+        "viewport_10k_us": 232,
+        "scroll_p95_us": 125,
+        "switch_p95_us": 149,
+        "desktop_navigation_rss_bytes": 159629312,
+        "automation_ms": 45,
+        "large_automation_report_rss_bytes": 134971392
+      },
+      "candidate": {
+        "ready_ms": 31,
+        "typing_p95_us": 56,
+        "drag_p95_us": 15,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 167280640,
+        "indexed_ms": 79,
+        "viewport_10k_us": 251,
+        "scroll_p95_us": 186,
+        "switch_p95_us": 163,
+        "desktop_navigation_rss_bytes": 160530432,
+        "automation_ms": 49,
+        "large_automation_report_rss_bytes": 135299072
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 27,
+        "typing_p95_us": 53,
+        "drag_p95_us": 16,
+        "commit_ms": 8,
+        "editor_responsiveness_rss_bytes": 174047232,
+        "indexed_ms": 84,
+        "viewport_10k_us": 232,
+        "scroll_p95_us": 246,
+        "switch_p95_us": 233,
+        "desktop_navigation_rss_bytes": 156581888,
+        "automation_ms": 51,
+        "large_automation_report_rss_bytes": 134692864
+      },
+      "candidate": {
+        "ready_ms": 31,
+        "typing_p95_us": 102,
+        "drag_p95_us": 13,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 167739392,
+        "indexed_ms": 79,
+        "viewport_10k_us": 215,
+        "scroll_p95_us": 225,
+        "switch_p95_us": 242,
+        "desktop_navigation_rss_bytes": 159252480,
+        "automation_ms": 44,
+        "large_automation_report_rss_bytes": 135348224
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 29,
+        "typing_p95_us": 77,
+        "drag_p95_us": 12,
+        "commit_ms": 8,
+        "editor_responsiveness_rss_bytes": 174309376,
+        "indexed_ms": 84,
+        "viewport_10k_us": 248,
+        "scroll_p95_us": 144,
+        "switch_p95_us": 168,
+        "desktop_navigation_rss_bytes": 158662656,
+        "automation_ms": 46,
+        "large_automation_report_rss_bytes": 136609792
+      },
+      "candidate": {
+        "ready_ms": 30,
+        "typing_p95_us": 101,
+        "drag_p95_us": 35,
+        "commit_ms": 7,
+        "editor_responsiveness_rss_bytes": 166772736,
+        "indexed_ms": 84,
+        "viewport_10k_us": 242,
+        "scroll_p95_us": 192,
+        "switch_p95_us": 165,
+        "desktop_navigation_rss_bytes": 162381824,
+        "automation_ms": 43,
+        "large_automation_report_rss_bytes": 135020544
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 27,
+        "typing_p95_us": 46,
+        "drag_p95_us": 12,
+        "commit_ms": 10,
+        "editor_responsiveness_rss_bytes": 176979968,
+        "indexed_ms": 80,
+        "viewport_10k_us": 195,
+        "scroll_p95_us": 188,
+        "switch_p95_us": 278,
+        "desktop_navigation_rss_bytes": 161808384,
+        "automation_ms": 42,
+        "large_automation_report_rss_bytes": 136396800
+      },
+      "candidate": {
+        "ready_ms": 26,
+        "typing_p95_us": 78,
+        "drag_p95_us": 34,
+        "commit_ms": 13,
+        "editor_responsiveness_rss_bytes": 171016192,
+        "indexed_ms": 81,
+        "viewport_10k_us": 183,
+        "scroll_p95_us": 159,
+        "switch_p95_us": 164,
+        "desktop_navigation_rss_bytes": 158253056,
+        "automation_ms": 45,
+        "large_automation_report_rss_bytes": 135430144
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 30,
+        "typing_p95_us": 98,
+        "drag_p95_us": 15,
+        "commit_ms": 10,
+        "editor_responsiveness_rss_bytes": 174260224,
+        "indexed_ms": 78,
+        "viewport_10k_us": 234,
+        "scroll_p95_us": 190,
+        "switch_p95_us": 189,
+        "desktop_navigation_rss_bytes": 157466624,
+        "automation_ms": 49,
+        "large_automation_report_rss_bytes": 135331840
+      },
+      "candidate": {
+        "ready_ms": 29,
+        "typing_p95_us": 129,
+        "drag_p95_us": 42,
+        "commit_ms": 8,
+        "editor_responsiveness_rss_bytes": 171409408,
+        "indexed_ms": 86,
+        "viewport_10k_us": 299,
+        "scroll_p95_us": 235,
+        "switch_p95_us": 233,
+        "desktop_navigation_rss_bytes": 157253632,
+        "automation_ms": 49,
+        "large_automation_report_rss_bytes": 136347648
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 31,
+        "typing_p95_us": 118,
+        "drag_p95_us": 17,
+        "commit_ms": 9,
+        "editor_responsiveness_rss_bytes": 175226880,
+        "indexed_ms": 84,
+        "viewport_10k_us": 288,
+        "scroll_p95_us": 178,
+        "switch_p95_us": 216,
+        "desktop_navigation_rss_bytes": 160563200,
+        "automation_ms": 43,
+        "large_automation_report_rss_bytes": 135151616
+      },
+      "candidate": {
+        "ready_ms": 28,
+        "typing_p95_us": 115,
+        "drag_p95_us": 18,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 171655168,
+        "indexed_ms": 84,
+        "viewport_10k_us": 233,
+        "scroll_p95_us": 240,
+        "switch_p95_us": 196,
+        "desktop_navigation_rss_bytes": 161251328,
+        "automation_ms": 43,
+        "large_automation_report_rss_bytes": 136396800
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 27,
+        "typing_p95_us": 67,
+        "drag_p95_us": 16,
+        "commit_ms": 7,
+        "editor_responsiveness_rss_bytes": 174522368,
+        "indexed_ms": 84,
+        "viewport_10k_us": 232,
+        "scroll_p95_us": 149,
+        "switch_p95_us": 116,
+        "desktop_navigation_rss_bytes": 158580736,
+        "automation_ms": 40,
+        "large_automation_report_rss_bytes": 135233536
+      },
+      "candidate": {
+        "ready_ms": 26,
+        "typing_p95_us": 67,
+        "drag_p95_us": 31,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 171311104,
+        "indexed_ms": 86,
+        "viewport_10k_us": 184,
+        "scroll_p95_us": 155,
+        "switch_p95_us": 165,
+        "desktop_navigation_rss_bytes": 160350208,
+        "automation_ms": 44,
+        "large_automation_report_rss_bytes": 134889472
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 28,
+        "typing_p95_us": 82,
+        "drag_p95_us": 14,
+        "commit_ms": 8,
+        "editor_responsiveness_rss_bytes": 177864704,
+        "indexed_ms": 77,
+        "viewport_10k_us": 268,
+        "scroll_p95_us": 133,
+        "switch_p95_us": 153,
+        "desktop_navigation_rss_bytes": 159432704,
+        "automation_ms": 43,
+        "large_automation_report_rss_bytes": 135266304
+      },
+      "candidate": {
+        "ready_ms": 28,
+        "typing_p95_us": 54,
+        "drag_p95_us": 13,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 172736512,
+        "indexed_ms": 81,
+        "viewport_10k_us": 242,
+        "scroll_p95_us": 218,
+        "switch_p95_us": 203,
+        "desktop_navigation_rss_bytes": 158023680,
+        "automation_ms": 41,
+        "large_automation_report_rss_bytes": 137084928
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 27,
+        "typing_p95_us": 76,
+        "drag_p95_us": 14,
+        "commit_ms": 10,
+        "editor_responsiveness_rss_bytes": 177602560,
+        "indexed_ms": 83,
+        "viewport_10k_us": 244,
+        "scroll_p95_us": 163,
+        "switch_p95_us": 159,
+        "desktop_navigation_rss_bytes": 156172288,
+        "automation_ms": 40,
+        "large_automation_report_rss_bytes": 135135232
+      },
+      "candidate": {
+        "ready_ms": 27,
+        "typing_p95_us": 59,
+        "drag_p95_us": 17,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 171343872,
+        "indexed_ms": 86,
+        "viewport_10k_us": 195,
+        "scroll_p95_us": 149,
+        "switch_p95_us": 152,
+        "desktop_navigation_rss_bytes": 160874496,
+        "automation_ms": 43,
+        "large_automation_report_rss_bytes": 135610368
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 27,
+        "typing_p95_us": 88,
+        "drag_p95_us": 15,
+        "commit_ms": 9,
+        "editor_responsiveness_rss_bytes": 173637632,
+        "indexed_ms": 85,
+        "viewport_10k_us": 195,
+        "scroll_p95_us": 145,
+        "switch_p95_us": 135,
+        "desktop_navigation_rss_bytes": 157122560,
+        "automation_ms": 40,
+        "large_automation_report_rss_bytes": 136740864
+      },
+      "candidate": {
+        "ready_ms": 27,
+        "typing_p95_us": 105,
+        "drag_p95_us": 14,
+        "commit_ms": 6,
+        "editor_responsiveness_rss_bytes": 171229184,
+        "indexed_ms": 83,
+        "viewport_10k_us": 279,
+        "scroll_p95_us": 177,
+        "switch_p95_us": 168,
+        "desktop_navigation_rss_bytes": 158023680,
+        "automation_ms": 43,
+        "large_automation_report_rss_bytes": 136036352
+      }
+    }
+  ],
+  "summary": {
+    "automation_ms": {
+      "base": 43,
+      "candidate": 44,
+      "change_pct": 2.33,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "commit_ms": {
+      "base": 9,
+      "candidate": 6,
+      "change_pct": -33.33,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "desktop_navigation_rss_bytes": {
+      "base": 158662656,
+      "candidate": 159662080,
+      "change_pct": 0.63,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "drag_p95_us": {
+      "base": 15,
+      "candidate": 17,
+      "change_pct": 13.33,
+      "slower_pairs": 5,
+      "status": "review"
+    },
+    "editor_responsiveness_rss_bytes": {
+      "base": 174522368,
+      "candidate": 171229184,
+      "change_pct": -1.89,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "indexed_ms": {
+      "base": 83,
+      "candidate": 83,
+      "change_pct": 0.0,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "large_automation_report_rss_bytes": {
+      "base": 135233536,
+      "candidate": 135610368,
+      "change_pct": 0.28,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "ready_ms": {
+      "base": 28,
+      "candidate": 28,
+      "change_pct": 0.0,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "scroll_p95_us": {
+      "base": 163,
+      "candidate": 186,
+      "change_pct": 14.11,
+      "slower_pairs": 6,
+      "status": "review"
+    },
+    "switch_p95_us": {
+      "base": 159,
+      "candidate": 168,
+      "change_pct": 5.66,
+      "slower_pairs": 5,
+      "status": "ok"
+    },
+    "typing_p95_us": {
+      "base": 76,
+      "candidate": 101,
+      "change_pct": 32.89,
+      "slower_pairs": 6,
+      "status": "review"
+    },
+    "viewport_10k_us": {
+      "base": 232,
+      "candidate": 236,
+      "change_pct": 1.72,
+      "slower_pairs": 2,
+      "status": "ok"
+    }
+  }
+}

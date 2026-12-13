@@ -108,15 +108,18 @@ impl Recovery {
                     } => {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                             || -> anyhow::Result<()> {
+                                use std::borrow::Cow;
                                 let mut bytes = if revision == 0 {
-                                    source.to_vec()
+                                    Cow::Borrowed(source.as_ref())
                                 } else {
-                                    annotations::export(&source, &annotations)?
+                                    Cow::Owned(annotations::export(&source, &annotations)?)
                                 };
                                 if let Some(original) = original {
-                                    bytes = mypdf_milestone0::signature_edit::incremental_update(
-                                        &original, &bytes,
-                                    )?;
+                                    bytes = Cow::Owned(
+                                        mypdf_milestone0::signature_edit::incremental_update(
+                                            &original, &bytes,
+                                        )?,
+                                    );
                                 }
                                 store.write(id, path, revision, page, &bytes)
                             },
