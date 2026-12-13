@@ -9,7 +9,13 @@ mod catalog;
 mod code;
 mod completion;
 mod editor;
+mod interactive;
 mod library;
+pub(super) mod quick;
+#[cfg(test)]
+mod workflow_tests;
+use quick::Screen;
+pub(in crate::desktop) mod recorder;
 pub(super) mod resources;
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -27,8 +33,10 @@ pub(super) struct Studio {
     browser: Option<browser::Browser>,
     code_id: Option<egui::Id>,
     library: library::Library,
+    inspector: interactive::Inspector,
     linked: Option<u64>,
-    browsing: bool,
+    screen: Screen,
+    run_after_snapshot: bool,
     pending: Option<Destination>,
     selected: usize,
     view: View,
@@ -77,11 +85,19 @@ fn load_flow(path: &Path) -> anyhow::Result<Flow> {
 }
 
 impl Studio {
+    pub(super) fn loaded() -> Self {
+        Self {
+            library: library::Library::open(root()),
+            ..Default::default()
+        }
+    }
     pub(super) fn reset_input(&mut self) {
         self.resources = Default::default();
+        self.inspector = Default::default();
         self.browser = None;
         self.code_id = None;
         self.current.clear();
+        self.run_after_snapshot = false;
         self.files.clear();
         self.index = 0;
         self.showing_result = false;
@@ -115,15 +131,20 @@ impl Studio {
         } else {
             self.new_script();
         }
-        self.browsing = browsing;
+        self.screen = if browsing {
+            Screen::Library
+        } else {
+            Screen::Editor
+        };
     }
 
     fn begin(&mut self, flow: Flow, id: Option<u64>) {
         self.resources = Default::default();
+        self.inspector = Default::default();
         self.replace(flow);
         self.previous = None;
         self.linked = id;
-        self.browsing = false;
+        self.screen = Screen::Editor;
     }
 
     fn new_script(&mut self) {
@@ -151,7 +172,7 @@ impl Studio {
     }
 
     fn dirty(&self) -> bool {
-        !self.browsing
+        matches!(self.screen, Screen::Editor | Screen::Recorded)
             && self
                 .linked
                 .and_then(|id| self.library.catalog.get(id))
@@ -187,7 +208,7 @@ impl Studio {
                 ui::Fill::Brand,
                 Color32::WHITE,
             );
-            ui::title(ui, "Automations", 20.);
+            ui::title(ui, "Script Editor", 20.);
             ui.separator();
             if ui
                 .add(ActionButton::new(Icon::Library, "Library"))
@@ -336,6 +357,30 @@ fn export_file(flow: &Flow, kind: ExportKind) -> anyhow::Result<bool> {
 }
 
 impl State {
+    pub(in crate::desktop) fn shortcuts(&self) -> &[Shortcut] {
+        &self.studio.library.catalog.shortcuts
+    }
+    pub(super) fn start_automation(&mut self, action: &str, id: Option<u64>) {
+        let old = id.and_then(|id| self.studio.library.catalog.get(id).cloned());
+        self.studio
+            .start(matches!(action, "scripts" | "automations"));
+        self.results.clear();
+        if let Some(id) = id {
+            let item = self.studio.library.catalog.get(id);
+            if item.is_some_and(|e| e.enabled) && item == old.as_ref() {
+                self.studio.prepare_run(id);
+                self.studio.run_after_snapshot = !self.studio.resources_visible();
+            } else {
+                self.studio.screen = Screen::Library;
+                self.message =
+                    "This script changed. Review it in the library before running.".into();
+            }
+        } else if action == "batch" {
+            self.studio.quick_batch(&self.prefs.recipe);
+        } else if action == "script_editor" {
+            self.navigate(Destination::New);
+        }
+    }
     #[cfg(test)]
     pub(in crate::desktop) fn show_browser_for_preview(&mut self) {
         self.studio.browser = Some(Default::default());
@@ -354,10 +399,18 @@ impl State {
             Ok(Some(Action::New)) => self.studio.pending = Some(Destination::New),
             Ok(Some(Action::Edit(id))) => self.studio.pending = Some(Destination::Edit(id)),
             Ok(Some(Action::Run(id))) => {
-                self.studio.select(id);
-                self.automation_preview(ctx, false);
+                self.studio.prepare_run(id);
+                if !self.studio.resources_visible() {
+                    self.automation_preview(ctx, false);
+                }
             }
             Ok(None) => {}
+        }
+    }
+
+    pub(super) fn snapshot_ready(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.studio.run_after_snapshot) {
+            self.automation_preview(ctx, false);
         }
     }
 
@@ -378,7 +431,7 @@ impl State {
             Destination::Library => {
                 self.studio.library.focus(self.studio.linked);
                 self.studio.resources = Default::default();
-                self.studio.browsing = true;
+                self.studio.screen = Screen::Library;
             }
             Destination::Empty => self.studio.new_script(),
             Destination::New => {
@@ -423,6 +476,8 @@ impl State {
             self.message = "Enable this script in the library to run it.".into();
             return;
         }
+        self.studio.run_after_snapshot = false;
+        self.studio.resources.inputs.answers.clear();
         let inputs = match self.studio.resources.ready() {
             Ok(inputs) => inputs,
             Err(e) => {
@@ -441,6 +496,8 @@ impl State {
         self.studio.partial = partial;
         self.studio.showing_result = true;
         let tx = self.tx.clone();
+        let points = self.studio.inspector.breakpoints();
+        let wake = ctx.clone();
         self.job(ctx, "Running on a temporary copy…", move |cancel| {
             let bytes = if let Some(path) = input {
                 read_bounded(&path, viewer::MAX_FILE_BYTES)?
@@ -451,7 +508,9 @@ impl State {
                     .clone()
             };
             let before = bytes.len();
-            let out = flow.run_with_inputs(bytes, cancel.clone(), &inputs)?;
+            let interaction =
+                interactive::Inspector::runner(points, wake, tx.clone(), cancel.clone());
+            let out = flow.run_interactive(bytes, cancel.clone(), &inputs, interaction)?;
             cancel.check()?;
             let clear = if out.protected {
                 Some(mypdf_milestone0::security::unlock(
@@ -483,6 +542,8 @@ impl State {
     }
 
     fn clear_result(&mut self) {
+        self.studio.inspector.debug = false;
+        self.studio.resources.inputs.answers.clear();
         self.preview = None;
         self.results.clear();
         self.message.clear();
@@ -493,14 +554,21 @@ impl State {
 
     fn input_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if !self.studio.browsing && self.preview.is_none() {
+            if self.studio.screen == Screen::Editor && self.preview.is_none() {
                 self.resource_button(ui);
                 ui.separator();
             }
             ui::caption(ui, "Input");
             if self.source.is_some()
                 && ui
-                    .selectable_label(self.studio.files.is_empty(), "Current PDF")
+                    .selectable_label(
+                        self.studio.files.is_empty(),
+                        if self.studio.screen == Screen::Recorded {
+                            "Original snapshot"
+                        } else {
+                            "Current PDF"
+                        },
+                    )
                     .clicked()
             {
                 self.studio.files.clear();
@@ -561,14 +629,10 @@ impl State {
                 panel().fill(theme::canvas()).show(&mut cols[0], |ui| {
                     ui::caption(ui, "First page");
                     ui.vertical_centered(|ui| {
-                        ui.add(
-                            egui::Image::new(&preview.texture)
-                                .max_width(ui.available_width())
-                                .max_height(
-                                    (ui.ctx().content_rect().height() * 0.4).clamp(160., 350.),
-                                )
-                                .shrink_to_fit(),
-                        );
+                        let size = preview.texture.size_vec2();
+                        let height = (ui.ctx().content_rect().height() * 0.36).clamp(156., 320.);
+                        let scale = (ui.available_width() / size.x).min(height / size.y);
+                        ui.add(egui::Image::new(&preview.texture).fit_to_exact_size(size * scale));
                     });
                 });
                 panel().show(&mut cols[1], |ui| {
@@ -579,6 +643,8 @@ impl State {
                             "Batch results"
                         } else if self.studio.partial {
                             "Test through selected step"
+                        } else if self.studio.screen != Screen::Editor {
+                            "Preview"
                         } else {
                             "Preview log"
                         },
@@ -591,7 +657,7 @@ impl State {
                         ui.add(egui::Label::new(line).wrap());
                     }
                     if self.results.is_empty() {
-                        ui.weak("The script completed without console messages.");
+                        ui.weak("Your copy is ready.");
                     }
                 });
             });
@@ -620,7 +686,7 @@ impl State {
             });
             return;
         }
-        if self.studio.browsing {
+        if self.studio.screen == Screen::Library {
             let action = self
                 .studio
                 .library
@@ -628,12 +694,33 @@ impl State {
             self.library_action(ctx, Ok(action));
             return;
         }
+        if self.studio.screen != Screen::Editor && self.preview.is_none() {
+            self.simple_footer(ui, ctx);
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             if self.studio.showing_result && self.preview.is_some() {
                 if ui
-                    .add(ActionButton::new(Icon::Back, "Edit workflow"))
+                    .add(ActionButton::new(
+                        Icon::Back,
+                        match self.studio.screen {
+                            Screen::Run => "Back",
+                            Screen::Batch => "Batch options",
+                            Screen::Recorded => "Recorded actions",
+                            _ => "Edit workflow",
+                        },
+                    ))
                     .clicked()
                 {
+                    self.clear_result();
+                    return;
+                }
+                if self.studio.screen == Screen::Run
+                    && ui
+                        .add(ActionButton::new(Icon::Pen, "Edit script"))
+                        .clicked()
+                {
+                    self.studio.screen = Screen::Editor;
                     self.clear_result();
                     return;
                 }
@@ -647,9 +734,12 @@ impl State {
                 {
                     *open_pdf = true;
                 }
-                if ui
-                    .add(ActionButton::new(Icon::SaveAs, "Save copy…").primary())
-                    .clicked()
+                let count = self.studio.files.len();
+                let can_batch = self.studio.enabled() && !self.studio.partial && count > 1;
+                if !can_batch
+                    && ui
+                        .add(ActionButton::new(Icon::SaveAs, "Save copy…").primary())
+                        .clicked()
                     && let Some(path) = rfd::FileDialog::new()
                         .add_filter("PDF", &["pdf"])
                         .set_file_name("Processed.pdf")
@@ -668,15 +758,12 @@ impl State {
                     });
                 }
                 self.export_images(ui);
-                let count = self.studio.files.len();
-                if self.studio.enabled()
-                    && !self.studio.partial
-                    && count > 1
+                if can_batch
                     && ui
-                        .add(ActionButton::new(
-                            Icon::Library,
-                            &format!("Run on {count} PDFs…"),
-                        ))
+                        .add(
+                            ActionButton::new(Icon::Library, &format!("Run on {count} PDFs…"))
+                                .primary(),
+                        )
                         .on_hover_text("Choose a separate output folder for all processed copies")
                         .clicked()
                     && let Some(destination) = rfd::FileDialog::new()
@@ -715,6 +802,17 @@ impl State {
                         Err(e) => format!("{e:#}"),
                     }
                 }
+                if ui
+                    .add_enabled(
+                        can_run && !self.studio.flow.steps.is_empty(),
+                        ActionButton::new(Icon::Search, "Debug…"),
+                    )
+                    .on_hover_text("Step through Rhai, inspect variables and set breakpoints")
+                    .clicked()
+                {
+                    self.message.clear();
+                    self.studio.inspector.open(self.studio.flow.source());
+                }
                 if self.studio.view != View::Script
                     && self.studio.selected + 1 < self.studio.flow.steps.len()
                     && ui
@@ -751,8 +849,16 @@ impl State {
         let mut open_pdf = false;
         let mut proceed = false;
         egui::Modal::new(egui::Id::new("automation_studio")).show(ctx, |ui| {
-            ui.set_width(ui::dialog_width(ctx, 868.));
             ui.spacing_mut().item_spacing.y = 7.;
+            if self.interaction_window(ui) {
+                return;
+            }
+            let width = match self.studio.screen {
+                Screen::Library | Screen::Editor => 868.,
+                _ if self.preview.is_some() => 660.,
+                _ => 550.,
+            };
+            ui.set_width(ui::dialog_width(ctx, width));
             if self.studio.browser.is_some() {
                 self.studio.browser_window(ui);
                 return;
@@ -777,9 +883,13 @@ impl State {
                     |ui| {
                         ui.set_width(width);
                         ui.add_enabled_ui(!self.busy, |ui| {
-                            if self.studio.browsing {
+                            if self.studio.screen == Screen::Library {
                                 let action = self.studio.library.toolbar(ui);
                                 self.library_action(ctx, action);
+                                return;
+                            }
+                            if self.studio.screen != Screen::Editor {
+                                self.simple_header(ui);
                                 return;
                             }
                             let epoch = self.studio.epoch;
@@ -810,7 +920,7 @@ impl State {
             egui::ScrollArea::vertical()
                 .id_salt((
                     "workflow_body",
-                    self.studio.browsing,
+                    self.studio.screen as u8,
                     self.studio.showing_result,
                 ))
                 .max_height(height)
@@ -818,15 +928,17 @@ impl State {
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!self.busy, |ui| {
                         self.input_bar(ui);
-                        if !self.studio.browsing && self.preview.is_none() {
+                        if self.studio.resources_visible() && self.preview.is_none() {
                             self.resources(ui);
                         }
                         ui.add_space(4.);
-                        if self.studio.browsing {
+                        if self.studio.screen == Screen::Library {
                             let action = self.studio.library.body(ui);
                             self.library_action(ctx, action);
                         } else if self.studio.showing_result && self.preview.is_some() {
                             self.result_ui(ui);
+                        } else if self.studio.screen != Screen::Editor {
+                            self.simple_body(ui);
                         } else {
                             let old = self.studio.flow.clone();
                             self.studio.editor(ui);
@@ -836,7 +948,7 @@ impl State {
                         }
                     });
                 });
-            if !self.studio.browsing
+            if self.studio.screen != Screen::Library
                 && let Some(error) = &self.studio.library.error
             {
                 ui.colored_label(theme::danger(), error);
@@ -923,7 +1035,7 @@ mod tests {
         let _app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
         let mut state = State::default();
         state.studio.library = library::Library::open(tmp.path().into());
-        state.studio.browsing = true;
+        state.studio.screen = Screen::Library;
         state.panel = Some(Panel::Automations);
         state.source = Some(Arc::new(mypdf_milestone0::convert::blank(595., 842.)?));
         let size = vec2(990., 710.);
@@ -989,7 +1101,7 @@ mod tests {
         click(&mut state, "Run preview");
         assert!(!state.busy);
         click(&mut state, "Edit script");
-        assert!(!state.studio.browsing);
+        assert!(state.studio.screen != Screen::Library);
         assert!(!state.studio.enabled());
         state.automation_preview(&ctx, false);
         assert!(!state.busy);
@@ -1010,7 +1122,7 @@ mod tests {
         click(&mut state, "Library");
         assert!(state.studio.pending.is_some());
         click(&mut state, "Save to library");
-        assert!(state.studio.browsing);
+        assert!(state.studio.screen == Screen::Library);
         let saved = catalog::Catalog::load(tmp.path().into())?;
         assert_eq!(saved.get(id).unwrap().flow.name, "My edited script");
         assert!(!saved.get(id).unwrap().enabled);

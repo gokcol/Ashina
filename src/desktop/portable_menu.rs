@@ -8,6 +8,7 @@ enum Entry {
     Submenu(&'static str, &'static [Entry]),
     Separator,
     Recent,
+    Scripts,
 }
 use Entry::{Command as C, Recent as R, Separator as S, Submenu as M};
 const MENUS: &[(&str, &[Entry])] = &[
@@ -173,9 +174,16 @@ const MENUS: &[(&str, &[Entry])] = &[
             C("compare", "Compare Documents…"),
             S,
             C("templates", "Document Templates…"),
-            C("scripts", "Script Library…"),
-            C("automations", "Automations…"),
-            C("batch", "Batch Processing…"),
+            M(
+                "Automations",
+                &[
+                    Entry::Scripts,
+                    C("batch", "Quick Batch…"),
+                    C("record_workflow", "Record Workflow"),
+                    C("scripts", "Script Library…"),
+                    C("script_editor", "Script Editor…"),
+                ],
+            ),
             C("sharing_copy", "Prepare Copy for Sharing…"),
             C("workflow_settings", "Workflow Settings…"),
         ],
@@ -200,6 +208,7 @@ const MENUS: &[(&str, &[Entry])] = &[
 
 fn submenu_icon(label: &str) -> Icon {
     match label {
+        "Automations" => Icon::Sparkle,
         "Translation" => Icon::Translate,
         "Appearance" => Icon::Theme,
         "Header and Footer" => Icon::HeaderFooter,
@@ -237,6 +246,7 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
                 | "templates"
                 | "scripts"
                 | "automations"
+                | "script_editor"
                 | "batch"
                 | "sharing_copy"
                 | "workflow_settings"
@@ -252,11 +262,12 @@ fn entries(
     document: bool,
     saving: bool,
     recent: &[recent_menu::Recent],
+    scripts: productivity::ScriptMenu<'_>,
 ) -> Option<recent_menu::Action> {
     egui::ScrollArea::vertical()
         .max_height((ui.ctx().content_rect().height() - 64.).max(120.))
         .show(ui, |ui| {
-            entries_contents(ui, items, document, saving, recent)
+            entries_contents(ui, items, document, saving, recent, scripts)
         })
         .inner
 }
@@ -266,6 +277,7 @@ fn entries_contents(
     document: bool,
     saving: bool,
     recent: &[recent_menu::Recent],
+    scripts: productivity::ScriptMenu<'_>,
 ) -> Option<recent_menu::Action> {
     let width = ui::menu_width(
         ui,
@@ -273,16 +285,56 @@ fn entries_contents(
             C(id, label) => Some((*label, shortcut(id))),
             M(label, _) => Some((*label, None)),
             R => Some(("Open Recent", None)),
-            S => None,
+            Entry::Scripts | S => None,
         }),
     );
     let mut action = None;
+    let width = if matches!(items.first(), Some(Entry::Scripts)) {
+        width.max(
+            ui::menu_width(
+                ui,
+                scripts.items.iter().map(|row| (row.name.as_str(), None)),
+            )
+            .min(315.),
+        )
+    } else {
+        width
+    };
     for entry in items {
         match entry {
+            Entry::Scripts => {
+                for row in scripts.items {
+                    let label = if row.favorite {
+                        format!("{}  ★", row.name)
+                    } else {
+                        row.name.clone()
+                    };
+                    if ui
+                        .push_id(row.id, |ui| {
+                            ui.add(ui::MenuItem::new(icon(row.symbol), &label).width(width))
+                        })
+                        .inner
+                        .on_hover_text(&row.name)
+                        .clicked()
+                    {
+                        action = Some(recent_menu::Action::Script(row.id));
+                        ui.close();
+                    }
+                }
+                if !scripts.items.is_empty() {
+                    ui.separator();
+                }
+            }
             C(id, label) => {
+                let label = if *id == "record_workflow" && scripts.recording {
+                    "Stop Recording"
+                } else {
+                    *label
+                };
                 if ui
                     .add_enabled(
-                        enabled(id, document, saving),
+                        enabled(id, document, saving)
+                            || (*id == "record_workflow" && scripts.recording),
                         ui::MenuItem::new(icon(id), label)
                             .shortcut(shortcut(id))
                             .width(width),
@@ -313,7 +365,7 @@ fn entries_contents(
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                     )
                     .show(ui, &response, |ui| {
-                        if let Some(id) = entries(ui, children, document, saving, recent) {
+                        if let Some(id) = entries(ui, children, document, saving, recent, scripts) {
                             action = Some(id);
                         }
                     });
@@ -339,12 +391,13 @@ pub(super) fn bar(
     document: bool,
     saving: bool,
     recent: &[recent_menu::Recent],
+    scripts: productivity::ScriptMenu<'_>,
 ) -> Option<recent_menu::Action> {
     let mut action = None;
     egui::MenuBar::new().ui(ui, |ui| {
         for (name, children) in MENUS {
             let response = ui.menu_button(*name, |ui| {
-                if let Some(id) = entries(ui, children, document, saving, recent) {
+                if let Some(id) = entries(ui, children, document, saving, recent, scripts) {
                     action = Some(id);
                 }
             });
@@ -388,7 +441,7 @@ mod tests {
                         assert!(!matches!(submenu_icon(label), Icon::Library));
                         check(children);
                     }
-                    R => {}
+                    Entry::Scripts | R => {}
                     S => {}
                 }
             }
@@ -401,6 +454,72 @@ mod tests {
                 .count();
             assert_eq!(compare, usize::from(*name == "Tools"));
         }
+    }
+
+    #[test]
+    fn only_the_automations_submenu_lists_scripts_and_quick_batch() {
+        let tools = MENUS.iter().find(|(name, _)| *name == "Tools").unwrap().1;
+        assert!(
+            !tools
+                .iter()
+                .any(|e| matches!(e, C("batch" | "scripts" | "script_editor", _)))
+        );
+        let submenu = tools
+            .iter()
+            .find_map(|e| match e {
+                M("Automations", items) => Some(*items),
+                _ => None,
+            })
+            .unwrap();
+        assert!(matches!(
+            submenu,
+            [
+                Entry::Scripts,
+                C("batch", _),
+                C("record_workflow", _),
+                C("scripts", _),
+                C("script_editor", _)
+            ]
+        ));
+        let rows = [productivity::Shortcut {
+            id: 2345,
+            name: "Review & rotate".into(),
+            symbol: "rotate_script",
+            favorite: true,
+        }];
+        let scripts = productivity::ScriptMenu {
+            items: &rows,
+            recording: false,
+        };
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let mut action = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        action = entries(ui, submenu, true, false, &[], scripts);
+                    });
+                },
+            );
+            action
+        };
+        assert!(frame(vec![]).is_none());
+        let pos = pos2(52., 22.);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        assert!(matches!(
+            frame(vec![click(false)]),
+            Some(recent_menu::Action::Script(2345))
+        ));
     }
 
     #[test]
@@ -427,9 +546,9 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(bar(ui, true, false, &[]).is_none());
+                assert!(bar(ui, true, false, &[], Default::default()).is_none());
                 for (_, items) in MENUS {
-                    assert!(entries(ui, items, true, false, &[]).is_none());
+                    assert!(entries(ui, items, true, false, &[], Default::default()).is_none());
                 }
             });
         });

@@ -497,6 +497,7 @@ const SCENES: &[&str] = &[
     "ReusableColorPickerMore",
     "Templates",
     "Batch",
+    "ScriptRun",
     "ScriptLibrary",
     "FunctionBrowser",
     "Automations",
@@ -1522,7 +1523,8 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         "Templates" => Some("templates"),
         "Batch" => Some("batch"),
         "ScriptLibrary" => Some("scripts"),
-        "FunctionBrowser" | "Automations" => Some("automations"),
+        "ScriptRun" => Some("run_script:1"),
+        "FunctionBrowser" | "Automations" => Some("preview_editor"),
         "SharingCopy" => Some("sharing_copy"),
         _ => None,
     } {
@@ -1535,13 +1537,21 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         }
         if matches!(
             collection,
-            "SharingCopy" | "Automations" | "ScriptLibrary" | "FunctionBrowser"
+            "SharingCopy"
+                | "Batch"
+                | "ScriptRun"
+                | "Automations"
+                | "ScriptLibrary"
+                | "FunctionBrowser"
         ) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while app.productivity.is_busy() {
                 assert!(std::time::Instant::now() < deadline);
                 preview.capture(&mut app, &ctx);
                 std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for _ in 0..5 {
+                preview.capture(&mut app, &ctx);
             }
         }
     }
@@ -1803,6 +1813,28 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
         "{scene}: Home visibility"
     );
     let text = rendered_text(output);
+    if matches!(scene, "ScriptRun" | "Batch" | "ScriptLibrary") {
+        for label in [
+            "Rhai source",
+            "Check syntax",
+            "Function Browser",
+            "Custom script",
+            "Debug…",
+        ] {
+            assert!(
+                !text.iter().any(|s| s == label),
+                "Unexpected {label} in {scene}"
+            );
+        }
+    }
+    if scene == "ScriptRun" {
+        for label in ["Review copy", "Save copy…", "Edit script"] {
+            assert!(
+                text.iter().any(|s| s == label),
+                "Missing {label} in {text:?}"
+            );
+        }
+    }
     if scene == "ScriptLibrary" {
         for label in [
             "Script Library",
@@ -1825,7 +1857,7 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
         }
     }
     if scene == "Automations" {
-        for label in ["Automations", "Custom script", "Watermark", "Run preview"] {
+        for label in ["Script Editor", "Custom script", "Watermark", "Run preview"] {
             assert!(
                 text.iter().any(|s| s == label),
                 "Missing {label} in {text:?}"

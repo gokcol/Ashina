@@ -4,6 +4,8 @@ use super::{Inputs, Output, Quality};
 use crate::{content, ocr, pages, properties, viewer, workflows};
 use anyhow::{Context, Result, ensure};
 mod api;
+#[path = "interactive.rs"]
+pub(super) mod interactive;
 mod layout;
 mod review;
 mod text;
@@ -114,6 +116,36 @@ fn engine() -> Engine {
     }
     engine.register_type_with_name::<Handle>("PDF");
     api::register(&mut engine);
+    // Preserve sub-point geometry and asymmetric crops from the desktop recorder.
+    engine.register_fn(
+        "resize_pages",
+        |pdf: &mut Handle, range: &str, w: f64, h: f64| {
+            pdf.call(|d| {
+                d.apply(
+                    "Resized pages",
+                    pages::Operation::Resize {
+                        pages: d.range(range, true)?,
+                        width: w as f32,
+                        height: h as f32,
+                    },
+                )
+            })
+        },
+    );
+    engine.register_fn(
+        "crop_pages",
+        |pdf: &mut Handle, range: &str, a: f64, b: f64, c: f64, e: f64| {
+            pdf.call(|d| {
+                d.apply(
+                    "Cropped pages",
+                    pages::Operation::Crop {
+                        pages: d.range(range, true)?,
+                        margins: [a as f32, b as f32, c as f32, e as f32],
+                    },
+                )
+            })
+        },
+    );
     engine.register_fn("watermark", |pdf: &mut Handle, text: &str| {
         pdf.call(|d| d.watermark(text, 25))
     });
@@ -134,6 +166,7 @@ pub(super) fn run(
     bytes: Vec<u8>,
     cancel: Arc<ocr::Cancellation>,
     inputs: &Inputs,
+    interaction: Option<interactive::Interaction>,
 ) -> Result<Output> {
     ensure!(!cancel.is_cancelled(), "Workflow canceled");
     ensure!(
@@ -172,6 +205,7 @@ pub(super) fn run(
         cancel: cancel.clone(),
     }));
     let mut engine = engine();
+    interactive::attach(&mut engine, Handle(state.clone()), inputs, interaction);
     let console = state.clone();
     engine
         .on_print(move |s| console.borrow_mut().log(s))

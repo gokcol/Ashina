@@ -52,7 +52,7 @@ Version **1.6.0** adds Graphite, Glacier and Calico visual styles, three icon-co
 
 ## Automations (desktop development preview)
 
-Open **Tools → Script Library…** or use the shortcut on Home. Choose from eight built-in scripts or combine visual PDF actions with your own Rhai code. Rename, duplicate, edit, enable and disable scripts locally. Test a step, preview the result on a copy and reuse the workflow with up to 50 PDFs. Use the searchable Function Browser or type `doc.` for autocomplete. See the [workflow guide](docs/automations.md) and [PDF function reference](docs/script-functions.md).
+Open **Tools → Automations** and choose a script by name to preview a copy of your PDF. Star your favorites in **Script Library** to put them first. **Quick Batch** handles up to 50 PDFs. **Record Workflow** turns supported edits into a reusable script. In **Script Editor**, combine visual steps with Rhai, ask for values at run time and test with breakpoints. See the [workflow guide](docs/automations.md) and [function reference](docs/script-functions.md).
 
 ## Document properties
 
@@ -71,16 +71,16 @@ Both include native offline OCR and translation runtimes. The ARM64 app avoids x
 
 On Mac, choose **Edit PDF → Recognize Text…** in the system menu bar. On Windows, choose **Scan & OCR → Recognize Text…**. Choose all pages, the current page, or a range such as `1-3, 5, 8`. Recognition adds an invisible searchable text layer; the scan keeps its appearance. The results window shows recognized text by page, with Copy and Show page in PDF actions. Save the PDF to retain the layer. Pages that already contain text are skipped.
 
-Windows OCR runs locally using bundled Tesseract and English, Turkish and German models, with no download or account needed. Mac uses Apple Vision. Batch Processing also supports OCR on both platforms. Cancel recognition to leave the document unchanged.
+Windows OCR runs locally using bundled Tesseract and English, Turkish and German models, with no download or account needed. Mac uses Apple Vision. Quick Batch also supports OCR on both platforms. Cancel recognition to leave the document unchanged.
 
 ## New in 1.4
 
 - **Add text → Match surrounding text** explicitly copies the nearest text's size, color and a matching installed font. Unavailable fonts use an installed substitute. It affects the new block, not surrounding page content. **Fit height to text** starts at one line, grows for wrapping/newlines and shrinks after deletion; resizing manually keeps your chosen minimum height.
 - **Workflow Settings → Snap to detected table edges and text baselines** enables page-content guides. Object movement also requires the ribbon's existing Snap toggle. Added text uses the setting directly; hold Option/Alt while moving it to bypass guides. Scanned table lines are not detected. Guides are local and never change the PDF.
 - **Select multiple objects → right inspector** offers equal horizontal/vertical gaps and Same width/height/size. Size matching uses the first selected object in document order, preserving centers. An arrangement that would exceed the page is rejected. Each action is one Undo step.
-- **Tools menu** groups Document Templates, Batch Processing, Prepare Copy for Sharing and Workflow Settings in a pull-down menu, without an extra icon row. These commands are also available through Find a Tool.
+- **Tools menu** groups Document Templates, Automations, Prepare Copy for Sharing and Workflow Settings in a pull-down menu, without an extra icon row. These commands are also available through Find a Tool.
 - **Document Templates** (Tools menu or Find a Tool) saves a local reusable copy with pages, forms, placed artwork and the current Add text style. Templates can be renamed or deleted. **New copy** opens an unsaved document; the library template remains unchanged. Signed/encrypted documents must first be made into an editable unsigned copy.
-- **Batch Processing** combines on-device OCR (Mac and Windows), compression, bottom-center page numbering and text watermarks for up to 50 saved PDFs. Preview one of the selected files, then choose a different output folder. Inputs and existing outputs are never overwritten. Files are processed sequentially, with per-file results and cancellation between operations; OCR also supports cancellation during recognition. Windows also includes offline OCR.
+- **Automations → Quick Batch** combines on-device OCR (Mac and Windows), compression, bottom-center page numbering and text watermarks for up to 50 saved PDFs. Preview one of the selected files, then choose a different output folder. Inputs and existing outputs are never overwritten. Files are processed sequentially, with per-file results and cancellation between operations. OCR also supports cancellation during recognition. Windows also includes offline OCR.
 - **Prepare for sharing** is available in Export, Tools and Find a Tool. All three open the same cleanup dialog; see the sharing-copy section below.
 
 All three copy workflows work locally. Batch recipes, placement preferences and templates are saved in Ashina's application data folder alongside, without replacing, existing settings and artwork.

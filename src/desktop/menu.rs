@@ -4,9 +4,7 @@ use std::sync::mpsc;
 #[cfg(all(target_os = "macos", not(test)))]
 pub(super) const WORKFLOW_ITEMS: &[(&str, &str)] = &[
     ("templates", "Document Templates…"),
-    ("scripts", "Script Library…"),
-    ("automations", "Automations…"),
-    ("batch", "Batch Processing…"),
+    ("automations", "Automations"),
     ("sharing_copy", "Prepare Copy for Sharing…"),
     ("workflow_settings", "Workflow Settings…"),
 ];
@@ -19,6 +17,8 @@ pub struct NativeMenu {
     undo: muda::MenuItem,
     redo: muda::MenuItem,
     recent: muda::Submenu,
+    automations: muda::Submenu,
+    shortcuts: Option<(Vec<super::productivity::Shortcut>, bool)>,
     recent_items: Option<Vec<super::recent_menu::Recent>>,
     dialog_depth: DialogDepth,
 }
@@ -89,6 +89,60 @@ impl NativeMenu {
             return;
         }
         self.recent_items = Some(items.to_vec());
+        #[cfg(not(test))]
+        decorate_native_menu(&self.menu);
+    }
+
+    pub(super) fn scripts(&mut self, menu: super::productivity::ScriptMenu<'_>) {
+        use muda::{MenuItem, PredefinedMenuItem};
+        if self
+            .shortcuts
+            .as_ref()
+            .is_some_and(|(rows, r)| rows == menu.items && *r == menu.recording)
+        {
+            return;
+        }
+        let sub = &self.automations;
+        while sub.remove_at(0).is_some() {}
+        let update = (|| -> muda::Result<()> {
+            for row in menu.items {
+                let label = if row.favorite {
+                    format!("{}  ★", row.name)
+                } else {
+                    row.name.clone()
+                };
+                sub.append(&MenuItem::with_id(
+                    format!("run_script:{}:{}", row.id, row.symbol),
+                    label.replace('&', "&&"),
+                    true,
+                    None,
+                ))?;
+            }
+            if !menu.items.is_empty() {
+                sub.append(&PredefinedMenuItem::separator())?;
+            }
+            for (id, label) in [
+                ("batch", "Quick Batch…"),
+                (
+                    "record_workflow",
+                    if menu.recording {
+                        "Stop Recording"
+                    } else {
+                        "Record Workflow"
+                    },
+                ),
+                ("scripts", "Script Library…"),
+                ("script_editor", "Script Editor…"),
+            ] {
+                sub.append(&MenuItem::with_id(id, label, true, None))?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = update {
+            eprintln!("Could not refresh Automations menu: {e}");
+            return;
+        }
+        self.shortcuts = Some((menu.items.to_vec(), menu.recording));
         #[cfg(not(test))]
         decorate_native_menu(&self.menu);
     }
@@ -352,7 +406,15 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
         eprintln!("Could not install Tools menu: {e}");
         return (None, rx);
     }
+    let automations = Submenu::with_id("automations", "Automations", true);
     for (id, label) in WORKFLOW_ITEMS {
+        if *id == "automations" {
+            if let Err(e) = tools.append(&automations) {
+                eprintln!("Could not install Automations menu: {e}");
+                return (None, rx);
+            }
+            continue;
+        }
         if let Err(e) = tools.append(&MenuItem::with_id(*id, *label, true, None)) {
             eprintln!("Could not install Tools menu: {e}");
             return (None, rx);
@@ -424,6 +486,8 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
             redo,
             recent,
             recent_items: None,
+            automations,
+            shortcuts: None,
             dialog_depth: DialogDepth::default(),
         }),
         rx,
@@ -517,7 +581,17 @@ fn decorate_native_rows(
 
 #[cfg(target_os = "macos")]
 fn native_symbol(id: &str, label: &str) -> &'static str {
+    let id = if id.starts_with("run_script:") {
+        id.rsplit(':').next().unwrap_or("automations")
+    } else {
+        id
+    };
     match id {
+        "script_editor" => "square.and.pencil",
+        "review_copy_script" => "doc.badge.checkmark",
+        "rotate_script" => "rotate.right",
+        "rotate_left_script" => "rotate.left",
+        "ask_script" => "list.bullet.rectangle",
         "new" => "doc.badge.plus",
         "open" => "folder",
         "open_recent" => "clock.arrow.circlepath",
@@ -577,6 +651,7 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "batch" => "square.stack.3d.up",
         "scripts" => "books.vertical",
         "automations" => "bolt.circle",
+        "record_workflow" => "record.circle",
         "workflow_settings" | "settings" => "gearshape",
         "quick_sign" | "sign" | "sign_manage" | "validate" => "signature",
         _ => match label {

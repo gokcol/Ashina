@@ -1,5 +1,6 @@
 //! Reorder visual steps, inspect one action or edit the generated program.
 use super::*;
+use mypdf_milestone0::automation::Target;
 
 #[derive(Clone, Copy)]
 struct Drag(usize);
@@ -14,6 +15,7 @@ pub(super) fn icon(step: &Step) -> Icon {
         Step::RemoveMetadata => Icon::Shield,
         Step::SetTitle { .. } => Icon::Text,
         Step::SetAuthor { .. } => Icon::Person,
+        Step::Ask { .. } => Icon::Form,
         Step::Script { .. } => Icon::Sparkle,
     }
 }
@@ -43,6 +45,10 @@ fn step_menu(ui: &mut egui::Ui, button: &str) -> Option<Step> {
                 text: String::new(),
             },
             Step::RemoveMetadata,
+            Step::Ask {
+                target: Target::Author,
+                label: "Author".into(),
+            },
             Step::Script {
                 code: "print(doc.page_count());".into(),
             },
@@ -64,6 +70,27 @@ fn step_menu(ui: &mut egui::Ui, button: &str) -> Option<Step> {
 
 fn inspect(ui: &mut egui::Ui, step: &mut Step, id: egui::Id, code_id: &mut Option<egui::Id>) {
     match step {
+        Step::Ask { target, label } => {
+            ui.label("Use the answer for");
+            let old = *target;
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(target.name())
+                .show_ui(ui, |ui| {
+                    for t in Target::ALL {
+                        ui.selectable_value(target, t, t.name());
+                    }
+                });
+            if old != *target && *label == old.name() {
+                *label = target.name().into();
+            }
+            ui.label("Prompt");
+            ui.add(
+                egui::TextEdit::singleline(label)
+                    .char_limit(100)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.weak("A preview asks once for each input. The batch uses the same answers.");
+        }
         Step::Watermark { text, percent } => {
             ui.label("Text");
             ui.add(

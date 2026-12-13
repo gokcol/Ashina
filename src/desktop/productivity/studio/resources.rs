@@ -4,8 +4,41 @@ use super::*;
 use mypdf_milestone0::automation::Inputs;
 use zeroize::Zeroizing;
 
+// UI hint only. Actual access always requires a resource chosen by the user.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Requested {
+    reference: bool,
+    image: bool,
+    password: bool,
+}
+
+impl Requested {
+    pub(super) fn for_flow(flow: &Flow) -> Self {
+        let mut needs = Self::default();
+        for step in &flow.steps {
+            let Step::Script { code } = step else {
+                continue;
+            };
+            for name in code.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                match name {
+                    "has_reference" | "compare_visual" | "compare_text" | "insert_pdf"
+                    | "append_pdf" => needs.reference = true,
+                    "has_image" | "add_image" | "replace_image" => needs.image = true,
+                    "protect" => needs.password = true,
+                    _ => {}
+                }
+            }
+        }
+        needs
+    }
+    pub(super) fn any(self) -> bool {
+        self.reference || self.image || self.password
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Resources {
+    pub(super) requested: Requested,
     pub inputs: Inputs,
     reference: String,
     image: String,
@@ -73,79 +106,99 @@ impl State {
 
     pub(super) fn resources(&mut self, ui: &mut egui::Ui) {
         let res = &mut self.studio.resources;
-        if !res.expanded {
+        let editing = self.studio.screen == Screen::Editor;
+        if editing && !res.expanded {
             return;
         }
         let mut load = None;
         panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                for (is_pdf, icon, label, slot, name) in [
-                    (
-                        true,
-                        Icon::Document,
-                        "Reference PDF…",
-                        &mut res.inputs.reference,
-                        &mut res.reference,
-                    ),
-                    (
-                        false,
-                        Icon::FieldImage,
-                        "Image…",
-                        &mut res.inputs.image,
-                        &mut res.image,
-                    ),
-                ] {
-                    if ui.add(ActionButton::new(icon, label)).clicked() {
-                        let dialog = rfd::FileDialog::new();
-                        let dialog = if is_pdf {
-                            dialog.add_filter("PDF", &["pdf"])
-                        } else {
-                            dialog.add_filter(
-                                "Image",
-                                &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
-                            )
-                        };
-                        if let Some(path) = dialog.pick_file() {
-                            load = Some((is_pdf, path));
-                        }
-                    }
-                    if slot.is_some() {
-                        ui.add_sized(vec2(126., 24.), egui::Label::new(name.as_str()).truncate())
-                            .on_hover_text(name.as_str());
-                        if ui
-                            .add(
-                                ActionButton::new(
-                                    Icon::Close,
-                                    if is_pdf {
-                                        "Clear reference"
-                                    } else {
-                                        "Clear image"
-                                    },
-                                )
-                                .compact(),
-                            )
-                            .clicked()
+            if editing || res.requested.reference || res.requested.image {
+                ui.horizontal_wrapped(|ui| {
+                    for (is_pdf, icon, label, slot, name) in [
+                        (
+                            true,
+                            Icon::Document,
+                            "Reference PDF…",
+                            &mut res.inputs.reference,
+                            &mut res.reference,
+                        ),
+                        (
+                            false,
+                            Icon::FieldImage,
+                            "Image…",
+                            &mut res.inputs.image,
+                            &mut res.image,
+                        ),
+                    ] {
+                        if !editing
+                            && !(if is_pdf {
+                                res.requested.reference
+                            } else {
+                                res.requested.image
+                            })
                         {
-                            *slot = None;
-                            name.clear();
+                            continue;
+                        }
+                        if ui.add(ActionButton::new(icon, label)).clicked() {
+                            let dialog = rfd::FileDialog::new();
+                            let dialog = if is_pdf {
+                                dialog.add_filter("PDF", &["pdf"])
+                            } else {
+                                dialog.add_filter(
+                                    "Image",
+                                    &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"],
+                                )
+                            };
+                            if let Some(path) = dialog.pick_file() {
+                                load = Some((is_pdf, path));
+                            }
+                        }
+                        if slot.is_some() {
+                            ui.add_sized(
+                                vec2(126., 24.),
+                                egui::Label::new(name.as_str()).truncate(),
+                            )
+                            .on_hover_text(name.as_str());
+                            if ui
+                                .add(
+                                    ActionButton::new(
+                                        Icon::Close,
+                                        if is_pdf {
+                                            "Clear reference"
+                                        } else {
+                                            "Clear image"
+                                        },
+                                    )
+                                    .compact(),
+                                )
+                                .clicked()
+                            {
+                                *slot = None;
+                                name.clear();
+                            }
                         }
                     }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Output password");
-                password_box(ui, &mut res.inputs.password, "New password");
-                password_box(ui, &mut res.confirm, "Confirm password");
-                if ui.button("Clear").clicked() {
-                    res.inputs.password = Default::default();
-                    res.confirm = Default::default();
-                }
-            });
-            ui.weak(concat!(
-                "Use doc.protect() to encrypt the result. ",
-                "Resources apply to this run and its batch and stay out of saved scripts."
-            ));
+                });
+            }
+            if editing || res.requested.password {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Output password");
+                    password_box(ui, &mut res.inputs.password, "New password");
+                    password_box(ui, &mut res.confirm, "Confirm password");
+                    if ui.button("Clear").clicked() {
+                        res.inputs.password = Default::default();
+                        res.confirm = Default::default();
+                    }
+                });
+            }
+            if editing {
+                ui.weak(
+                    "Use doc.protect() to encrypt the result. Resources stay out of saved scripts.",
+                );
+            } else if self.studio.files.len() > 1 {
+                ui.weak("These settings apply to all selected PDFs.");
+            }
         });
         if let Some((is_pdf, path)) = load {
             self.job(ui.ctx(), "Reading resource…", move |cancel| {

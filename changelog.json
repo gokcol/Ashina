@@ -1,7 +1,8 @@
 {
   "unreleased": [
-    "Find and insert 89 PDF functions using the Function Browser or type doc. for suggestions. Automate form filling, text and visual comparison, redaction, image export, password protection and more.",
-    "Open Script Library from Home or Tools. Use eight built-in scripts, edit and organize your own, and preview changes before processing copies of up to 50 PDFs."
+    "Choose a script by name in Tools → Automations to preview a copy. Star favorites in Script Library to put them first. Quick Batch processes up to 50 PDFs.",
+    "Record a workflow as you edit a PDF. Save the steps and reuse them on other documents. Ask for a name, date or page range at run time.",
+    "Open Script Editor to customize a workflow with visual steps or Rhai. Find 89 PDF functions, use autocomplete and step through scripts with breakpoints."
   ],
   "releases": [
     {

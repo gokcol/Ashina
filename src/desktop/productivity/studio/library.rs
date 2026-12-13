@@ -1,4 +1,4 @@
-//! Script catalog browser. Selecting an entry only reveals its source.
+//! Script catalog browser. Selecting an entry shows its summary and actions. Source stays in the editor.
 //! Running always goes through the same snapshot and preview as the editor.
 use super::*;
 use catalog::{Catalog, Entry};
@@ -67,7 +67,7 @@ fn row(ui: &mut egui::Ui, item: &Entry, selected: bool) -> egui::Response {
         ui::draw_icon(
             painter,
             symbol.shrink(7.),
-            editor::icon(&item.flow.steps[0]),
+            command::icon(item.symbol()),
             tint,
         );
         let origin = rect.left_top() + vec2(49., 5.);
@@ -83,7 +83,9 @@ fn row(ui: &mut egui::Ui, item: &Entry, selected: bool) -> egui::Response {
         title.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 64.).max(1.));
         let galley = ui.fonts_mut(|f| f.layout_job(title));
         painter.galley(origin, galley, theme::ink());
-        let kind = if item.built_in() {
+        let kind = if item.favorite {
+            "★ Favorite"
+        } else if item.built_in() {
             "Built-in"
         } else {
             "My script"
@@ -93,8 +95,6 @@ fn row(ui: &mut egui::Ui, item: &Entry, selected: bool) -> egui::Response {
             "Disabled".into()
         } else if count > 1 {
             format!("{count} steps")
-        } else if matches!(item.flow.steps[0], Step::Script { .. }) {
-            "Rhai".into()
         } else {
             "1 step".into()
         };
@@ -257,6 +257,7 @@ impl Library {
         };
         let id = item.id;
         let mut enabled = item.enabled;
+        let mut favorite = false;
         ui.horizontal(|ui| {
             ui::caption(
                 ui,
@@ -267,6 +268,15 @@ impl Library {
                 },
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                favorite = ui
+                    .add_enabled(
+                        self.prompt.is_none(),
+                        ActionButton::new(Icon::Star, "Favorite")
+                            .compact()
+                            .selected(item.favorite),
+                    )
+                    .on_hover_text("Show first in Tools → Automations")
+                    .clicked();
                 ui.add_enabled(
                     self.prompt.is_none(),
                     egui::Checkbox::new(&mut enabled, "Enable script"),
@@ -283,6 +293,10 @@ impl Library {
             .truncate(),
         )
         .on_hover_text(&item.flow.name);
+        if favorite {
+            self.catalog.favorite(id)?;
+            return Ok(None);
+        }
         if enabled != item.enabled {
             self.catalog.toggle(id)?;
             return Ok(Some(Action::Message(
@@ -331,24 +345,24 @@ impl Library {
             return Ok(Some(Action::Message("Script exported.".into())));
         }
         ui.separator();
-        ui::caption(ui, "Rhai source");
-        let source = item.flow.source();
-        egui::Frame::new()
-            .inner_margin(10.)
-            .fill(theme::toolbar())
-            .corner_radius(9)
-            .show(ui, |ui| {
-                egui::ScrollArea::both()
-                    .id_salt(("source", id))
-                    .max_height((height - 126.).max(80.))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let galley = code::highlight(ui, &source, f32::INFINITY);
-                        ui.label(galley);
-                    });
-            });
         if !enabled {
-            ui.weak("Enable this script to run it.");
+            ui.weak("Choose Edit script to review the source before enabling.");
+        }
+        if item.flow.steps.len() > 1 {
+            ui::caption(ui, "Actions");
+            egui::ScrollArea::vertical()
+                .id_salt(("summary", id))
+                .max_height((height - 140.).max(64.))
+                .show(ui, |ui| {
+                    for step in &item.flow.steps {
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(17., 17.), egui::Sense::hover());
+                            ui::draw_icon(ui.painter(), rect, editor::icon(step), theme::accent());
+                            ui.label(super::catalog::step_name(step));
+                        });
+                    }
+                });
         }
         Ok(None)
     }

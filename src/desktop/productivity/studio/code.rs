@@ -4,6 +4,19 @@ pub(super) use super::completion::insert_function;
 use super::*;
 
 const EXAMPLES: &[(&str, &str)] = &[
+    ("Ask for a name", "doc.set_author(ask_text(\"Author\"));"),
+    (
+        "Ask for a date",
+        "doc.add_footer(ask_date(\"Review date\"));",
+    ),
+    (
+        "Ask for pages",
+        "doc.rotate(ask_pages(\"Rotate pages\"), true);",
+    ),
+    (
+        "Ask for a number",
+        "let first = ask_number(\"First number\");\ndoc.add_bates(\"ID-\", first, 6);",
+    ),
     ("Count pages", "print(doc.page_count());"),
     (
         "Number long files",

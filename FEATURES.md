@@ -164,7 +164,7 @@ Visible sensitive information must be redacted first. Full cleanup removes searc
 
 ## Automations (desktop development preview)
 
-Open **Tools → Script Library…** or use the shortcut on Home. Choose from eight built-in scripts or combine visual PDF actions with your own Rhai code. Rename, duplicate, edit, enable and disable scripts locally. Test a step, preview the result on a copy and reuse the workflow with up to 50 PDFs. Use the searchable Function Browser or type `doc.` for autocomplete. See the [workflow guide](docs/automations.md) and [PDF function reference](docs/script-functions.md).
+Open **Tools → Automations** and choose a script by name to preview a copy of your PDF. Star your favorites in **Script Library** to put them first. **Quick Batch** handles up to 50 PDFs. **Record Workflow** turns supported edits into a reusable script. In **Script Editor**, combine visual steps with Rhai, ask for values at run time and test with breakpoints. See the [workflow guide](docs/automations.md) and [function reference](docs/script-functions.md).
 
 ## Appearance, productivity and file safety
 

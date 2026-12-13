@@ -205,8 +205,17 @@ pub(super) struct Inspection {
     /// Every field of the document, as the form designer sees it.
     pub(super) designed: Result<Vec<mypdf_milestone0::form_design::Designed>, String>,
 }
-/// Tab, base revision, new bytes, and an optional note for the status bar.
-type Change = Result<(u64, u64, Vec<u8>, Option<String>), String>;
+/// Tab, base revision, new bytes, optional status note and optional recorder step.
+type Change = Result<
+    (
+        u64,
+        u64,
+        Vec<u8>,
+        Option<String>,
+        Option<mypdf_milestone0::automation::Step>,
+    ),
+    String,
+>;
 type Output = Result<(String, Option<PathBuf>), String>;
 #[derive(Clone)]
 pub(super) enum Edit {
@@ -1103,7 +1112,7 @@ impl Viewer {
                 continue;
             }
             match result {
-                Ok((id, revision, bytes, note)) => {
+                Ok((id, revision, bytes, note, recorded)) => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
                         && let Some(s) = &mut tab.session
                     {
@@ -1128,6 +1137,7 @@ impl Viewer {
                         };
                         match commit {
                             Ok(()) => {
+                                self.productivity.record_commit(id, s.revision(), recorded);
                                 if let Some(target) = &mut self.content.image_reselect
                                     && target.tab == id
                                 {
@@ -1393,6 +1403,7 @@ impl Viewer {
             s.source.clone(),
             s.annotations.clone(),
         );
+        let recording = self.productivity.recording_tab(id);
         let tx = self.content.tx.clone();
         let wake = ctx.clone();
         self.content.change_name = match &edit {
@@ -1437,6 +1448,11 @@ impl Viewer {
                         progress.cancellation.check()?;
                     }
                     let mut note = None;
+                    let recorded = if recording {
+                        productivity::recorder::content_step(&edit, &bytes)
+                    } else {
+                        None
+                    };
                     let result = match edit {
                         Edit::Metadata(metadata) => {
                             note = Some("Document properties updated • Save to keep changes • Undo is available".into());
@@ -1710,7 +1726,7 @@ impl Viewer {
                             bytes
                         }
                     };
-                    Ok((id, revision, result, note))
+                    Ok((id, revision, result, note, recorded))
                 }))
                 .map_err(|_| "The PDF could not be edited. Your document is unchanged.".into())
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -6314,6 +6330,7 @@ mod tests {
                 app.tabs[0].id,
                 revision,
                 convert::blank(400., 400.).unwrap(),
+                None,
                 None,
             )))
             .unwrap();
