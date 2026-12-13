@@ -2,7 +2,7 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **3.5.0** (Mac build **275**) adds visual comparison for scans and graphics, horizontal reading, Book and Grid views, optional page curls and a separate reading position for each PDF.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **3.5.0** (Mac build **276**) adds visual comparison for scans and graphics, horizontal reading, Book and Grid views, optional page curls and a separate reading position for each PDF.
 
 [Ashina 3.5.0 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.5.0) · [Feature guide](FEATURES.md)
 

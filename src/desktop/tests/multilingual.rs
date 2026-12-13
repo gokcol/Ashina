@@ -128,6 +128,61 @@ fn printed(text: &str) -> Result<Vec<u8>> {
 }
 
 #[test]
+fn vertically_offset_arabic_marks_stay_on_their_line() {
+    // Some Windows fonts paint these marks separately, with the two
+    // origins further apart than the normal baseline tolerance.
+    let actual: std::sync::Arc<str> = "رَقْم 123".into();
+    let items: Vec<_> = [
+        ("123", 55., 85., 88.),
+        (" م", 85., 96., 88.),
+        ("\u{652}", 96.5, 96.5, 85.),
+        ("ق", 96., 101., 88.),
+        ("\u{64e}", 103.6, 103.6, 90.6),
+        ("ر", 101., 110., 88.),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (text, x, end, y))| InlineText {
+        key: (1, 0, 0),
+        target: InlineTarget::Run(i),
+        geometry: Some(document::RunLayout {
+            vertical: false,
+            actual_text: Some(actual.clone()),
+            text: text.into(),
+            origin: [x, y],
+            end: [end, y],
+            direction: [1., 0.],
+            space_width: 5.,
+        }),
+        original: text.into(),
+        text: text.into(),
+        rect: [x, y - 15., end, y + 3.],
+        size: 18.,
+        color: [0.; 3],
+        font: "Arial".into(),
+        focus: true,
+    })
+    .collect();
+    let page = PageSize {
+        width: 595.,
+        height: 842.,
+    };
+    for item in &items {
+        let line = line_at(item.clone(), &items, page);
+        assert_eq!(line.text, &*actual);
+        assert!(!line.changed());
+        let InlineTarget::Block(block) = line.target else {
+            panic!("expected line")
+        };
+        assert_eq!(block.layout.len(), 1);
+        assert_eq!(block.selection.runs.len(), items.len());
+    }
+    let mut other = items[4].clone();
+    other.geometry.as_mut().unwrap().actual_text = Some(actual.as_ref().into());
+    assert!(!same_text_baseline(&items[2], &other));
+}
+
+#[test]
 fn partial_edits_survive_two_saves_and_keep_only_current_actual_text() -> Result<()> {
     for (old, new) in [
         ("رقم 123 ABC", "رقم 456 ABC"),

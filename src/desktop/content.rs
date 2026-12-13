@@ -3263,7 +3263,27 @@ fn same_text_baseline(a: &InlineText, b: &InlineText) -> bool {
         let parallel = direction[0] * b_layout.direction[0] + direction[1] * b_layout.direction[1];
         let dx = b_layout.origin[0] - a_layout.origin[0];
         let dy = b_layout.origin[1] - a_layout.origin[1];
-        parallel > 0.99 && (dx * direction[1] - dy * direction[0]).abs() < a.size.min(b.size) * 0.25
+        // A shaper can position two nonspacing marks on opposite sides of
+        // the same baseline. Each can be a quarter em from its base. Allow
+        // their combined offset only within one marked-content span.
+        let mark = |run: &document::RunLayout| {
+            run.origin == run.end
+                && !run.text.is_empty()
+                && run
+                    .text
+                    .chars()
+                    .all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
+        };
+        let paired_marks = mark(a_layout)
+            && mark(b_layout)
+            && a_layout
+                .actual_text
+                .as_ref()
+                .zip(b_layout.actual_text.as_ref())
+                .is_some_and(|(x, y)| std::sync::Arc::ptr_eq(x, y));
+        let tolerance = if paired_marks { 0.5 } else { 0.25 };
+        parallel > 0.99
+            && (dx * direction[1] - dy * direction[0]).abs() < a.size.min(b.size) * tolerance
     } else {
         // Missing font metrics: require strong vertical overlap, never infer a
         // paragraph from similar font sizes or left edges.
