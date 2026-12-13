@@ -3598,12 +3598,19 @@ mod tests {
             .rect;
         let point = page.min + vec2(80., 100.);
         click(&mut app, point);
+        // Page inspection can still be resolving the click on a busy runner.
+        // Type as soon as the editor exists, without a second click or refocus.
+        let text_id = egui::Id::new((app.tabs[0].id, 0_usize, "inline_new_text"));
+        until(&mut app, &ctx, |_| ctx.read_response(text_id).is_some());
+        assert!(
+            ctx.memory(|m| m.has_focus(text_id)),
+            "Placement must focus the on-page editor"
+        );
         frame(
             &mut app,
             &ctx,
             vec![egui::Event::Text("Typed in place on this page".into())],
         );
-        let text_id = egui::Id::new((app.tabs[0].id, 0_usize, "inline_new_text"));
         assert!(
             ctx.memory(|m| m.has_focus(text_id)),
             "Typing must focus the on-page editor"
