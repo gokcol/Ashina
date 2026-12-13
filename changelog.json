@@ -7,7 +7,8 @@
         "Open Tools → Automations and choose a script by name to preview the result on a copy. Star your favorites in Script Library to keep them at the top of the menu.",
         "Record supported edits, such as rotating pages or changing a document title, and save them as a workflow. Ask for a name, date or page range each time it runs.",
         "Use Quick Batch to combine OCR, page numbering, watermarks and compression for up to 50 PDFs. Preview one file before saving new copies.",
-        "Customize workflows with visual steps or Rhai in Script Editor. Browse 89 PDF functions, use autocomplete and step through scripts with breakpoints."
+        "Customize workflows with visual steps or Rhai in Script Editor. Browse 89 PDF functions, use autocomplete and step through scripts with breakpoints.",
+        "Fixed a rare issue that could prevent a password-protected PDF from opening with the correct password."
       ]
     },
     {
