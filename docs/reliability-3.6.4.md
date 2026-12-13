@@ -63,6 +63,8 @@ Build 284 reuses the PDF parsed for the password check when the source is unchan
 
 In the [local Mac retest](performance/3.6.4-macos-arm64-284.json), eight-tab readiness went from 27 ms in 3.6.3 to 25 ms in build 284. Index and render time fell from 1,350 to 77 ms. All 12 measurements passed across seven pairs.
 
+The [build 284 ARM64 run](https://github.com/gokcol/Ashina/actions/runs/49141314648/job/151166676577) still took 59 ms for eight documents compared with 51 ms in 3.6.3. All seven pairs were slower, including five over 10%. Build 285 limits indexing to batches of two pages until a document receives a render request, then allows up to 24 pages per batch. Tabs start a search thread only after a nonempty query survives the input delay. Clearing the query releases the worker. The tests check that unseen tabs finish indexing and that searching one tab leaves the others idle.
+
 ### Reproduce locally
 
 Use two separate checkouts. Give the previous release the same versions of `src/desktop/edit_benchmark.rs`, `tests/support/load_pdf.rs` and `tests/automation_load.rs` as the current checkout. The workflow does this in a disposable checkout. The runner refuses mismatched harnesses or an existing output path.

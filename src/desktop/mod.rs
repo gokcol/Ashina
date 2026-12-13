@@ -160,7 +160,7 @@ struct Tab {
     back: Vec<((usize, f32), f32)>,
     forward: Vec<((usize, f32), f32)>,
     text: Vec<Option<Arc<PageText>>>,
-    search_worker: viewer::SearchWorker,
+    search_worker: Option<viewer::SearchWorker>,
     search_at: Option<std::time::Instant>,
     searching: bool,
     jump_to_first_hit: bool,
@@ -227,11 +227,12 @@ impl Tab {
         }
     }
     fn search(&mut self, ctx: &egui::Context) {
-        let results: Vec<_> = self.search_worker.results.try_iter().collect();
-        for (generation, hits) in results {
-            if generation != self.search_worker.generation() {
-                continue;
-            }
+        // The results channel holds one response. Ignore any response from a
+        // query invalidated while the user was still typing.
+        if let Some(worker) = &self.search_worker
+            && let Ok((generation, hits)) = worker.results.try_recv()
+            && generation == worker.generation()
+        {
             self.hits = hits;
             self.hit = self.hit.min(self.hits.len().saturating_sub(1));
             self.searching = false;
@@ -244,19 +245,25 @@ impl Tab {
             return;
         }
         if self.query.trim().is_empty() {
+            self.search_worker = None;
+            self.search_at = None;
             self.hits.clear();
             self.search_dirty = false;
             self.searching = false;
             return;
         }
         let at = self.search_at.get_or_insert_with(std::time::Instant::now);
-        if at.elapsed() >= std::time::Duration::from_millis(150)
-            && self.search_worker.request_with(
-                self.text.clone(),
-                self.query.clone(),
-                self.search_options,
-            )
-        {
+        if at.elapsed() < std::time::Duration::from_millis(150) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            return;
+        }
+        // Most opened tabs are never searched. Start a thread only for a
+        // nonempty query that has made it through the debounce interval.
+        let worker = self.search_worker.get_or_insert_with(|| {
+            let wake = ctx.clone();
+            viewer::SearchWorker::new(move || wake.request_repaint())
+        });
+        if worker.request_with(self.text.clone(), self.query.clone(), self.search_options) {
             self.search_dirty = false;
             self.search_at = None;
             self.searching = true;
@@ -495,8 +502,6 @@ impl Viewer {
             Some(bytes) => Worker::from_bytes(bytes.clone(), move || wake.request_repaint()),
             None => Worker::open(path.clone(), move || wake.request_repaint()),
         };
-        let wake = ctx.clone();
-        let search_worker = viewer::SearchWorker::new(move || wake.request_repaint());
         let saved_view = self
             .reading_memory
             .pending
@@ -549,7 +554,7 @@ impl Viewer {
             scale: 1.0,
             jump: Some((0, None)),
             text: vec![],
-            search_worker,
+            search_worker: None,
             search_at: None,
             searching: false,
             jump_to_first_hit: false,
@@ -2185,7 +2190,15 @@ impl Viewer {
                     options_changed |= ui.toggle_value(&mut tab.search_options.case_sensitive, "Aa").on_hover_text("Match case").changed();
                     options_changed |= ui.checkbox(&mut tab.search_options.whole_word, "Whole words").changed();
                 });
-                if response.changed() || options_changed { tab.search_worker.invalidate(); tab.search_dirty = true; tab.search_at = Some(std::time::Instant::now()); tab.hits.clear(); tab.hit = 0; tab.jump_to_first_hit = true; tab.search(ctx); }
+                if response.changed() || options_changed {
+                    if let Some(worker) = &tab.search_worker { worker.invalidate(); }
+                    tab.search_dirty = true;
+                    tab.search_at = Some(std::time::Instant::now());
+                    tab.hits.clear();
+                    tab.hit = 0;
+                    tab.jump_to_first_hit = true;
+                    tab.search(ctx);
+                }
                 if (response.has_focus() || response.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) { let next = if ui.input(|i| i.modifiers.shift) { tab.hit + tab.hits.len().saturating_sub(1) } else { tab.hit + 1 }; tab.select_hit(next); response.request_focus(); }
                 ui.horizontal(|ui| {
                     let message = if tab.hits.is_empty() { "0 matches".into() } else { format!("{} of {}", tab.hit + 1, tab.hits.len()) };
@@ -3846,6 +3859,7 @@ mod tests {
             a.tabs.iter().all(|t| t.index_done) && !a.tabs[1].rasters.is_empty()
         });
         assert_eq!(app.tabs.len(), 2);
+        assert!(app.tabs.iter().all(|tab| tab.search_worker.is_none()));
         assert_eq!(app.active, 1);
         app.action("actual", &ctx);
         frame(&mut app, &ctx, vec![]);
@@ -3854,6 +3868,8 @@ mod tests {
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![egui::Event::Text("sözleşme".into())]);
         until(&mut app, &ctx, |a| a.tabs[1].hits.len() == 2);
+        assert!(app.tabs[0].search_worker.is_none());
+        assert!(app.tabs[1].search_worker.is_some());
         let (menu_tx, menu_rx) = mpsc::channel();
         app.menu_events = menu_rx;
         menu_tx.send("select_all".into()).unwrap();
@@ -3888,6 +3904,12 @@ mod tests {
         assert_eq!(app.active, 1);
         assert_eq!(app.tabs[1].query, "sözleşme");
         assert_eq!(app.tabs[1].scale, 1.0);
+        let tab = &mut app.tabs[1];
+        tab.query.clear();
+        tab.search_dirty = true;
+        tab.search(&ctx);
+        assert!(tab.search_worker.is_none());
+        assert!(tab.hits.is_empty() && !tab.searching);
         app.open(first, &ctx);
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.active, 0);

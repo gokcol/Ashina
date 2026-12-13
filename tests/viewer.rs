@@ -223,6 +223,32 @@ fn raster_requests_obey_the_memory_and_dimension_budget() {
 mod load_pdf;
 
 #[test]
+fn unviewed_documents_finish_indexing_with_bounded_read_ahead() {
+    let worker = Worker::from_bytes(load_pdf::report(37, 64).into(), || {});
+    let mut indexed = 0;
+    loop {
+        match worker.events.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Loaded { pages, .. } => assert_eq!(pages.len(), 37),
+            Event::Indexed { page, .. } => {
+                assert_eq!(page, indexed);
+                indexed += 1;
+            }
+            Event::IndexedBatch { first, pages } => {
+                assert_eq!(first, indexed);
+                assert_eq!(pages.len(), 2);
+                indexed += pages.len();
+            }
+            Event::IndexFinished { limited } => {
+                assert!(!limited);
+                assert_eq!(indexed, 37);
+                break;
+            }
+            _ => panic!("unexpected event on a background document"),
+        }
+    }
+}
+
+#[test]
 fn scan_index_delivers_each_page_in_order_and_services_thumbnail_requests() {
     let worker = Worker::from_bytes(load_pdf::report(257, 512).into(), || {});
     let mut indexed = 0;

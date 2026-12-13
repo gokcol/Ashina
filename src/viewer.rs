@@ -1003,6 +1003,10 @@ fn run_worker(
     let mut batch = Vec::new();
     let mut batch_bytes = 0;
     let mut batch_start = std::time::Instant::now();
+    // A group of newly opened tabs shares CPU with the document the user is
+    // waiting for. Bound speculative work until a view requests pixels from
+    // this document. Background tabs still complete indexing without a view.
+    let mut batch_limit = 2;
     while alive.load(Ordering::Relaxed) {
         let done = indexed == pages.len() || index_bytes >= MAX_INDEX_BYTES;
         if !batch.is_empty()
@@ -1010,7 +1014,7 @@ fn run_worker(
                 // Loaded and page one fill the queue. Sending page two alone
                 // waits for the UI to take Loaded before a full batch can run.
                 || indexed <= 2
-                || batch.len() >= 24
+                || batch.len() >= batch_limit
                 || batch_bytes >= 256 * 1024
                 || batch_start.elapsed() >= std::time::Duration::from_millis(6))
         {
@@ -1047,6 +1051,7 @@ fn run_worker(
             let Some(page) = pdf.pages().get(key.page) else {
                 continue;
             };
+            batch_limit = 24;
             let size = pages[key.page];
             let scale = key
                 .factor()
