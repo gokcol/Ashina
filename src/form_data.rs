@@ -177,7 +177,7 @@ pub struct FieldValue {
 /// The values of the fields people fill: not buttons, pictures or signatures.
 pub fn values(bytes: &[u8]) -> Result<Vec<FieldValue>> {
     let doc = Document::load_mem(bytes)?;
-    Ok(crate::forms::fields(bytes)?
+    Ok(crate::forms::fields_in(&doc, bytes)?
         .into_iter()
         .filter_map(|f| {
             let kind = kind_of(&doc, f.id)?;
@@ -543,10 +543,16 @@ pub fn import(bytes: &[u8], data: &[u8], format: DataFormat) -> Result<(Vec<u8>,
     };
     let mut report = ImportReport::default();
     let mut bytes = bytes.to_vec();
+    let mut prepared = None;
     for (name, value) in incoming {
-        let doc = Document::load_mem(&bytes)?;
-        let fields = crate::forms::fields(&bytes)?;
-        let Some(field) = fields.iter().find(|f| f.name == name) else {
+        // Reload the last committed bytes only after a rejected edit. Keeping
+        // per-entry commits preserves input order, partial success and reports.
+        if prepared.is_none() {
+            prepared = Some(crate::forms::FormEdit::new(&bytes)?);
+        }
+        let edit = prepared.as_ref().context("Missing form")?;
+        let Some((index, field)) = edit.fields.iter().enumerate().find(|(_, f)| f.name == name)
+        else {
             report.unknown.push(name);
             continue;
         };
@@ -555,7 +561,7 @@ pub fn import(bytes: &[u8], data: &[u8], format: DataFormat) -> Result<(Vec<u8>,
         if field.calculated() {
             continue;
         }
-        let Some(kind) = kind_of(&doc, field.id).filter(|k| k.fillable()) else {
+        let Some(kind) = kind_of(&edit.doc, field.id).filter(|k| k.fillable()) else {
             report.unknown.push(name);
             continue;
         };
@@ -587,11 +593,20 @@ pub fn import(bytes: &[u8], data: &[u8], format: DataFormat) -> Result<(Vec<u8>,
             (FieldType::Radio, _) if value.trim().is_empty() => "Off".to_owned(),
             _ => value,
         };
-        if value == field.value || value == "Off" && field.value.is_empty() {
+        if value == field.value
+            || matches!(field.kind, crate::forms::FieldKind::Button { .. })
+                && value == "Off"
+                && field.value.is_empty()
+        {
             continue;
         }
-        match crate::forms::fill(&bytes, field.id, &value) {
-            Ok(filled) => {
+        match prepared
+            .take()
+            .context("Missing form")?
+            .apply(index, &value)
+        {
+            Ok((next, filled)) => {
+                prepared = Some(next);
                 bytes = filled;
                 report.filled += 1;
             }

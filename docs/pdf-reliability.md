@@ -26,6 +26,10 @@ Ordinary saves preserve both password roles, the existing encryption method and 
 | Desktop and CLI | Exercise all eight mode controls through mouse and touch events at generated widths, resolve every command palette label, keep restricted tabs read-only, protect recovered inputs, and check real CLI edit/reopen and destination collisions. | [Desktop](../src/desktop/tests/reliability.rs), [command palette](../src/desktop/workbench.rs), [CLI](../tests/reliability/cli.rs) |
 | Android and iPad | Send the same generated document operations, conflicting writes and malformed requests through both Rust bridges. Native Kotlin and Swift tests exercise generated page changes with annotations and form associations. | [Shared checks](../tests/support/mobile_contract.rs), [Android](../android/README.md), [iPad](../ipad/Tests/NativeTests.swift) |
 
+## Public interactive forms
+
+[3.6.3 compatibility checks and measurements](reliability-3.6.3.md) lists the public blank samples, their hashes, expected outcomes and commands. The optional tests read local files and use synthetic field values. The independent check reopens each saved PDF with pypdf, extracts display text with Poppler and compares both page renderings outside the edited widgets. The normal test suite uses generated PDFs without any external downloads.
+
 ## Existing PDF text
 
 The low-level run API returns decoded PDF operators in paint order. The desktop editor assembles complete horizontal lines, maps graphemes back to their style ranges and retains the original operators as replacement keys. Search and clipboard extraction use logical order. A matching inline UTF-16BE `ActualText` can disambiguate a row. Without it, multiple logical strings can produce the same painted row. Compare the result with the original for complex mixed-direction documents.

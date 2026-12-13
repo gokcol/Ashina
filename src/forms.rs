@@ -123,8 +123,11 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
             }
         }
     }
+    // Pop the first root first, just as we do for children. The order
+    // determines which actions remain eligible in an over-budget form.
     let mut pending: Vec<_> = roots
         .iter()
+        .rev()
         .map(|o| o.as_reference().map(|id| (id, String::new())))
         .collect::<Result<_, _>>()?;
     let mut seen = HashSet::new();
@@ -384,21 +387,50 @@ fn check_value(value: &str) -> Result<()> {
 }
 pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
     check_value(value)?;
-    let mut doc = content::editable(bytes)?;
-    let mut fields = fields_in(&doc, bytes)?;
-    let i = fields
+    let edit = FormEdit::new(bytes)?;
+    let i = edit
+        .fields
         .iter()
         .position(|f| f.id == id)
         .context("Field no longer exists")?;
-    let field = &fields[i];
-    if let Some(reason) = &field.reason {
-        anyhow::bail!("{reason}");
+    Ok(edit.apply(i, value)?.1)
+}
+
+/// A value edit never changes field definitions or page geometry. Keep those
+/// and the compiled rules across imports. Taking ownership on apply makes a
+/// partially edited document inaccessible if a calculation or write fails.
+pub(crate) struct FormEdit {
+    pub(crate) doc: Document,
+    pub(crate) fields: Vec<Field>,
+}
+
+impl FormEdit {
+    pub(crate) fn new(bytes: &[u8]) -> Result<Self> {
+        let doc = content::editable(bytes)?;
+        let fields = fields_in(&doc, bytes)?;
+        Ok(Self { doc, fields })
     }
-    let mut budget = javascript::Budget::default();
-    let value = rules::validate(field, value, &fields, &mut budget)?;
-    fields[i].value = store_value(&mut doc, field, &value)?;
-    rules::finish(&mut doc, &fields, Some(i), &mut budget)?;
-    content::serialize(&mut doc)
+
+    pub(crate) fn apply(mut self, i: usize, value: &str) -> Result<(Self, Vec<u8>)> {
+        check_value(value)?;
+        let field = self.fields.get(i).context("Field no longer exists")?;
+        if let Some(reason) = &field.reason {
+            anyhow::bail!("{reason}");
+        }
+        let mut budget = javascript::Budget::default();
+        let value = rules::validate(field, value, &self.fields, &mut budget)?;
+        self.fields[i].value = store_value(&mut self.doc, field, &value)?;
+        rules::finish(&mut self.doc, &self.fields, Some(i), &mut budget)?;
+        let bytes = content::serialize(&mut self.doc)?;
+        // A subsequent validator can read a result of the preceding edit.
+        for f in self.fields.iter_mut().filter(|f| f.calculated()) {
+            f.value = inherited(&self.doc, f.id, b"V")
+                .as_ref()
+                .map(string)
+                .unwrap_or_default();
+        }
+        Ok((self, bytes))
+    }
 }
 
 fn store_value(doc: &mut Document, field: &Field, value: &str) -> Result<String> {

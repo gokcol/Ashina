@@ -12,20 +12,25 @@ use std::{
 };
 
 const MAX_SCRIPT: usize = 8192;
-const MAX_ACTIONS: usize = 128;
+// A long form can bind the same two number helpers to hundreds of fields.
+// Count every binding and decoded byte, but only compile an exact source once.
+const MAX_PROGRAMS: usize = 128;
+const MAX_BINDINGS: usize = 512;
 const MAX_SOURCE: usize = 128 * 1024;
 
 #[derive(Default, Debug)]
 pub(super) struct Actions {
-    pub key: Option<Program>,
-    pub validate: Option<Program>,
-    pub calculate: Option<Program>,
-    pub format: Option<Program>,
+    pub key: Option<Arc<Program>>,
+    pub validate: Option<Arc<Program>>,
+    pub calculate: Option<Arc<Program>>,
+    pub format: Option<Arc<Program>>,
 }
 
 #[derive(Default)]
 pub(super) struct Limits {
-    count: usize,
+    programs: HashMap<String, Arc<Program>>,
+    attempts: usize,
+    bindings: usize,
     bytes: usize,
 }
 
@@ -131,15 +136,25 @@ impl Limits {
                     _ => anyhow::bail!("Unsupported form event"),
                 };
                 ensure!(slot.is_none(), "Duplicate field event");
-                self.count += 1;
+                self.bindings += 1;
                 ensure!(
-                    self.count <= MAX_ACTIONS && self.bytes < MAX_SOURCE,
+                    self.bindings <= MAX_BINDINGS && self.bytes < MAX_SOURCE,
                     "Form script budget exceeded"
                 );
                 let code = source(doc, action)?;
                 self.bytes += code.len();
                 ensure!(self.bytes <= MAX_SOURCE, "Form script budget exceeded");
-                *slot = Some(Program::parse(&code)?);
+                let program = if let Some(program) = self.programs.get(&code) {
+                    Arc::clone(program)
+                } else {
+                    // Failed parses must also count against the compilation budget.
+                    self.attempts += 1;
+                    ensure!(self.attempts <= MAX_PROGRAMS, "Form script budget exceeded");
+                    let program = Arc::new(Program::parse(&code)?);
+                    self.programs.insert(code, Arc::clone(&program));
+                    program
+                };
+                *slot = Some(program);
             }
         }
         Ok(found.then(|| Arc::new(actions)))

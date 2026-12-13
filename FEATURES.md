@@ -2,7 +2,7 @@
 
 Previously named **MyPDF** and **SkyPDF**. The Store listing uses **Ashina**; existing documents, settings and review exchange files remain compatible.
 
-**Release 3.6.2** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.6.3** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -112,7 +112,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Create text, checkbox, radio, dropdown, list, button, image, date and signature fields.
 - Move, resize and style fields; configure names, tooltips, requirements, choices and defaults.
 - Fill forms, clear values and flatten supported form fields.
-- Apply [sandboxed JavaScript field rules](docs/form-javascript.md) for calculations, validation and number, currency, percentage and date formatting. Undo an input and its calculated results together.
+- Apply [sandboxed JavaScript field rules](docs/form-javascript.md) for calculations, validation and number, currency, percentage, date and standard US digit formatting. Undo an input and its calculated results together.
 - Detect likely fields in paper-style forms.
 - Reusable layouts for tables, labeled fields, checklists, choice groups and signature blocks.
 - Arrange tab order by rows or columns and show field-order numbers.

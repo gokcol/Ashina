@@ -136,6 +136,21 @@ fn ordered_invoice_keeps_raw_values_and_formats_widget_appearances() {
     assert_eq!(value(&pdf, "Subtotal"), "3750");
     assert_eq!(value(&pdf, "Tax"), "750");
     assert_eq!(value(&pdf, "Grand"), "4500");
+    let reopened = Document::load_mem(&pdf).unwrap();
+    let programs: Vec<_> = reopened
+        .objects
+        .values()
+        .filter_map(|obj| {
+            obj.as_dict()
+                .ok()?
+                .get(b"FontFile2")
+                .ok()?
+                .as_reference()
+                .ok()
+        })
+        .collect();
+    assert_eq!(programs.len(), 5);
+    assert!(programs.iter().all(|id| *id == programs[0]));
     assert!(forms::fill(&pdf, grand, "0").is_err());
     assert!(forms::fill(&pdf, subtotal, "0").is_err());
     let (mut reference, reference_ids) = fields(&["Amount"]);
@@ -435,4 +450,141 @@ fn date_design_edits_retain_custom_validation_and_hidden_values_stay_private() {
     let filled = forms::fill(&redesigned, ids[0], "2.1.2026").unwrap();
     assert_eq!(value(&filled, "Date"), "02.01.2026");
     assert_eq!(value(&filled, "Hidden"), "restricted");
+}
+
+#[test]
+fn rejected_import_rolls_back_only_that_entry_including_its_calculations() {
+    let (mut doc, ids) = fields(&["Quantity", "Total", "Code", "Memo"]);
+    doc.get_dictionary_mut(ids[1]).unwrap().set(
+        "AA",
+        dictionary! {
+        "C"=>action("event.value = Number(this.getField('Quantity').value) * 2;"),
+        "F"=>action("if (event.value == 12) {event.rc=false;}")},
+    );
+    doc.get_dictionary_mut(ids[2]).unwrap().set(
+        "AA",
+        dictionary! {
+        "V"=>action("event.rc = event.value == this.getField('Total').value;")},
+    );
+    let input = content::serialize(&mut doc).unwrap();
+    let (filled, report) = form_data::import(
+        &input,
+        b"Quantity,Code,Quantity,Memo,Total\n3,6,6,Off,999\n",
+        DataFormat::Csv,
+    )
+    .unwrap();
+    assert_eq!(report.filled, 3);
+    assert_eq!(report.rejected.len(), 1);
+    assert_eq!(report.rejected[0].0, "Quantity");
+    assert_eq!(value(&filled, "Quantity"), "3");
+    assert_eq!(value(&filled, "Code"), "6");
+    assert_eq!(value(&filled, "Total"), "6");
+    assert_eq!(value(&filled, "Memo"), "Off");
+    let expected = forms::fill(&input, ids[0], "3").unwrap();
+    assert_eq!(appearance(&filled, ids[1]), appearance(&expected, ids[1]));
+}
+
+#[test]
+fn hundreds_of_repeated_actions_are_independent_and_still_bounded() {
+    let (mut doc, ids) = fields(&["First"]);
+    let template = doc.get_dictionary(ids[0]).unwrap().clone();
+    let page = doc.get_pages()[&1];
+    let form = doc
+        .catalog()
+        .unwrap()
+        .get(b"AcroForm")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let mut widgets = Vec::new();
+    for i in 0..258 {
+        let mut d = template.clone();
+        d.set("T", Object::string_literal(format!("Line{i}")));
+        d.set(
+            "AA",
+            dictionary! {
+                "K"=>action("AFNumber_Keystroke(2,1,0,0,'',true);"),
+                "F"=>action("AFNumber_Format(2,1,0,0,'',true);")
+            },
+        );
+        widgets.push(Object::Reference(doc.add_object(d)));
+    }
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", widgets.clone());
+    doc.get_dictionary_mut(form).unwrap().set("Fields", widgets);
+    let input = content::serialize(&mut doc).unwrap();
+    let all = forms::fields(&input).unwrap();
+    assert_eq!(all.iter().filter(|f| f.has_field_rules()).count(), 256);
+    assert!(forms::fill(&input, all[257].id, "7").is_err());
+    assert!(forms::fill(&input, all[180].id, "abc").is_err());
+    let saved = forms::fill(&input, all[180].id, "4.5").unwrap();
+    assert_eq!(value(&saved, "Line180"), "4.5");
+    assert_eq!(value(&saved, "Line0"), "");
+    for (i, f) in all.iter().enumerate() {
+        doc.get_dictionary_mut(f.id).unwrap().set(
+            "AA",
+            dictionary! {"V"=>action(&format!("event.rc = event.value != '{i}';"))},
+        );
+    }
+    let unique = content::serialize(&mut doc).unwrap();
+    let fields = forms::fields(&unique).unwrap();
+    assert_eq!(fields.iter().filter(|f| f.has_field_rules()).count(), 128);
+    assert!(forms::fill(&unique, fields[128].id, "1").is_err());
+}
+
+#[test]
+fn saved_invoice_matches_independently_filled_reference_at_two_zooms() -> anyhow::Result<()> {
+    use mypdf_milestone0::{file_save, properties};
+    let (mut doc, ids) = fields(&["Rate", "Total"]);
+    let blank = content::serialize(&mut doc)?;
+    let reference = forms::fill(&forms::fill(&blank, ids[0], "7")?, ids[1], "324,00")?;
+    doc.get_dictionary_mut(ids[1])?.set("AA",dictionary! {
+        "C"=>action("event.value = AFMakeNumber('302,80') * (1 + this.getField('Rate').value / 100);"),
+        "F"=>action("AFNumber_Format(2,2,0,0,'',true);")
+    });
+    let input = content::serialize(&mut doc)?;
+    let filled = forms::fill(&input, ids[0], "7")?;
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("invoice.pdf");
+    let first = file_save::write(&file, &filled, None)?;
+    let mut metadata = properties::read(&filled)?.metadata;
+    metadata.fields[0] = "Invoice QA".into();
+    let updated = properties::update(&std::fs::read(&file)?, &metadata)?;
+    file_save::write(&file, &updated, Some(first))?;
+    let reopened = std::fs::read(&file)?;
+    assert!((value(&reopened, "Total").parse::<f64>()? - 323.996).abs() < 1e-10);
+    for scale in [1., 2.] {
+        let (dimensions, pixels) = viewer::render_page(&reopened, 0, scale)?;
+        let (expected_size, expected) = viewer::render_page(&reference, 0, scale)?;
+        assert_eq!(dimensions, expected_size);
+        assert!(
+            pixels == expected,
+            "Saved page differs from literal 324,00 at {scale}x"
+        );
+        let original = viewer::render_page(&blank, 0, scale)?.1;
+        let mut changes = [0, 0];
+        for (i, (a, b)) in original
+            .chunks_exact(4)
+            .zip(pixels.chunks_exact(4))
+            .enumerate()
+        {
+            if a != b {
+                let x = (i % dimensions[0]) as f32 / scale;
+                let y = (i / dimensions[0]) as f32 / scale;
+                let row = usize::from(y >= 86.);
+                let top = 50. + 36. * row as f32;
+                assert!(
+                    (45. ..=310.).contains(&x) && (top..=top + 26.).contains(&y),
+                    "Outside field at {x},{y}"
+                );
+                changes[row] += 1;
+            }
+        }
+        assert!(
+            changes.iter().all(|n| *n > 10),
+            "Expected visible edits to both fields"
+        );
+    }
+    Ok(())
 }

@@ -429,6 +429,46 @@ mod tests {
     }
 
     #[test]
+    fn localized_amounts_and_digit_masks_respect_their_event() {
+        let calc = |code| run(code, "Calculate", "");
+        assert_eq!(
+            calc("event.value = AFMakeNumber(' 302,80 ') + AFMakeNumber(7);").unwrap(),
+            "309.8"
+        );
+        assert_eq!(
+            calc("event.value = AFMakeNumber('') === null;").unwrap(),
+            "true"
+        );
+        assert_eq!(
+            calc("event.value = AFMakeNumber('1e999') === null;").unwrap(),
+            "true"
+        );
+        assert_eq!(
+            calc("event.value = isNaN(Number('13,45'));").unwrap(),
+            "true"
+        );
+        for (kind, raw, display) in [
+            (0, "01234", "01234"),
+            (1, "012345678", "01234-5678"),
+            (2, "5550123", "555-0123"),
+            (2, "2025550123", "(202) 555-0123"),
+            (3, "000000000", "000-00-0000"),
+        ] {
+            let validate = format!("AFSpecial_Keystroke({kind});");
+            let format = format!("AFSpecial_Format({kind});");
+            for value in [raw, display, ""] {
+                assert_eq!(run(&validate, "Keystroke", value).unwrap(), value);
+            }
+            assert_eq!(run(&format, "Format", raw).unwrap(), display);
+            assert!(run(&validate, "Keystroke", &format!("X{raw}")).is_err());
+            assert!(run(&validate, "Format", raw).is_err());
+            assert!(run(&format, "Calculate", raw).is_err());
+        }
+        assert!(run("AFSpecial_Keystroke(0);", "Keystroke", "0012").is_err());
+        assert!(run("AFSpecial_Keystroke(4);", "Keystroke", "00123").is_err());
+    }
+
+    #[test]
     fn budgets_bound_deep_expressions_string_growth_and_successive_events() {
         let deep = (0..8).fold("1".to_owned(), |s, _| format!("({s} + 1 + 1 + 1 + 1)"));
         assert!(run(&format!("event.value={deep};"), "Calculate", "").is_err());

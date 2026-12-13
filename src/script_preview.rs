@@ -5,6 +5,7 @@ use crate::rich_text::{Span, directed_spans};
 use anyhow::{Context, Result, ensure};
 use resvg::tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 struct Outline(PathBuilder);
 impl ttf_parser::OutlineBuilder for Outline {
@@ -69,7 +70,18 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
         width += line.width(span.size * pixels);
         parts.push((writer, line, span, rtl));
     }
-    let offsets: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+    // The shaper exposes byte offsets, egui uses scalar indices and the
+    // pointer should target whole graphemes. Marks can have their own glyph,
+    // and one ligature can cover several selectable graphemes.
+    let mut character = 0;
+    let offsets: Vec<_> = text
+        .grapheme_indices(true)
+        .map(|(byte, g)| {
+            let start = character;
+            character += g.chars().count();
+            (byte, start..character)
+        })
+        .collect();
     let length = if vertical {
         offsets.len() as f32 * size
     } else {
@@ -82,7 +94,7 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
     };
     ensure!(w.max(h) <= 8192. && w * h <= 4_000_000.);
     let mut image = Pixmap::new(w.ceil() as u32, h.ceil() as u32).context("Invalid text size")?;
-    let mut cells = Vec::new();
+    let mut extents = vec![None::<([f32; 2], bool)>; offsets.len()];
     let mut pos = 0.;
     for (writer, line, span, rtl) in parts {
         let em = span.size * pixels;
@@ -96,11 +108,17 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
                 .context("Invalid font")?;
             let scale = em / f32::from(face.units_per_em());
             for glyph in piece.glyphs {
-                let from = offsets.partition_point(|&i| i < glyph.source.start);
-                let to = offsets.partition_point(|&i| i < glyph.source.end);
+                let from = offsets.partition_point(|(i, _)| *i <= glyph.source.start) - 1;
+                let to = offsets.partition_point(|(i, _)| *i < glyph.source.end);
+                let count = to - from;
+                ensure!(count > 0, "Empty glyph cluster");
                 let advance = glyph.advance * em / 1000.;
                 let (x, y, step) = if vertical {
-                    ((w - advance) / 2., pos + size * 1.05, em)
+                    (
+                        (w - advance) / 2.,
+                        size * (from as f32 + 1.05),
+                        size * count as f32,
+                    )
                 } else {
                     (pos + size * 0.2, size * 1.15, advance)
                 };
@@ -117,23 +135,68 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
                         None,
                     );
                 }
-                let ends = if rtl {
-                    [pos + step, pos]
-                } else {
-                    [pos, pos + step]
-                };
-                cells.push((from..to, ends));
+                let origin = if vertical { size * from as f32 } else { pos };
+                let unit = step / count as f32;
+                for (i, extent) in extents[from..to].iter_mut().enumerate() {
+                    let a =
+                        origin + unit * (if rtl && !vertical { count - 1 - i } else { i }) as f32;
+                    let b = a + unit;
+                    let ([lo, hi], reverse) = extent.unwrap_or(([a, b], rtl && !vertical));
+                    *extent = Some(([lo.min(a), hi.max(b)], reverse));
+                }
                 pos += step;
             }
         }
     }
-    cells.sort_by_key(|c| c.0.start);
+    let cells = offsets
+        .into_iter()
+        .zip(extents)
+        .filter_map(|((_, range), extent)| {
+            extent.map(|([lo, hi], reverse)| (range, if reverse { [hi, lo] } else { [lo, hi] }))
+        })
+        .collect();
     Ok(Preview { image, cells })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combining_marks_and_ligatures_have_one_pointer_cell_per_grapheme() {
+        for (text, vertical) in [
+            ("رَقْم 123", false),
+            ("שלום 42", false),
+            ("سلام", false),
+            ("a\u{301}b", true),
+        ] {
+            let result = line(
+                text,
+                &[Span {
+                    range: 0..text.len(),
+                    font: None,
+                    size: 18.,
+                    color: [0.; 3],
+                }],
+                vertical,
+                2.,
+            )
+            .unwrap();
+            let mut at = 0;
+            let mut iter = result.cells.iter();
+            for g in text.graphemes(true) {
+                let (range, [start, end]) = iter.next().unwrap();
+                let next = at + g.chars().count();
+                assert_eq!(range, &(at..next), "{text}");
+                assert!((end - start).abs() > 0., "{text}: {range:?}");
+                if vertical {
+                    assert_eq!(end - start, 36.);
+                }
+                at = next;
+            }
+            assert!(iter.next().is_none());
+        }
+    }
+
     #[test]
     fn mixed_text_hit_boxes_follow_the_shaped_outlines() {
         let text = "رقم 123 ABC";

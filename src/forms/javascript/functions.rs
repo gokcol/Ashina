@@ -22,6 +22,9 @@ pub(super) fn allowed(name: &str) -> bool {
             | "Math.sqrt"
             | "getField"
             | "this.getField"
+            | "AFMakeNumber"
+            | "AFSpecial_Keystroke"
+            | "AFSpecial_Format"
             | "AFSimple_Calculate"
             | "AFRange_Validate"
             | "AFNumber_Format"
@@ -102,6 +105,28 @@ fn fixed(n: f64, decimals: usize, style: usize) -> Result<String> {
         out.push_str(fraction);
     }
     Ok(out)
+}
+
+// The pre-defined Acrobat masks accept digits or the displayed spelling.
+// Keep the original input in /V (including leading zeros) and format only /AP.
+fn special(raw: &str, kind: usize) -> Result<String> {
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+    let formatted = match (kind, digits.len()) {
+        (0, 5) => digits.clone(),
+        (1, 9) => format!("{}-{}", &digits[..5], &digits[5..]),
+        (2, 7) => format!("{}-{}", &digits[..3], &digits[3..]),
+        (2, 10) => format!("({}) {}-{}", &digits[..3], &digits[3..6], &digits[6..]),
+        (3, 9) => format!("{}-{}-{}", &digits[..3], &digits[3..5], &digits[5..]),
+        _ => bail!("Entry does not match the field's digit mask"),
+    };
+    ensure!(
+        raw == digits || raw == formatted,
+        "Unexpected characters in field"
+    );
+    Ok(formatted)
 }
 
 fn printf(pattern: &str, v: &Value) -> Result<String> {
@@ -273,6 +298,27 @@ impl Event<'_> {
                 }
             }
             ("Number", [v]) => Number(v.number()?),
+            ("AFMakeNumber", [v]) => {
+                // Some Acrobat producers save decimal commas in /V. Never
+                // change the semantics of Number, parseFloat or valueAsString.
+                let number = match v {
+                    Number(n) => Some(*n),
+                    Text(s) => {
+                        let normalized = s.trim().replacen(',', ".", 1);
+                        normalized[..decimal_len(&normalized)].parse::<f64>().ok()
+                    }
+                    _ => None,
+                };
+                number.filter(|n| n.is_finite()).map_or(Value::Null, Number)
+            }
+            ("AFSpecial_Keystroke", [kind]) if self.name == "Keystroke" => {
+                special(&self.value.text()?, index(kind, 3)?)?;
+                Undefined
+            }
+            ("AFSpecial_Format", [kind]) if self.name == "Format" => {
+                self.value = Text(special(&self.value.text()?, index(kind, 3)?)?);
+                Undefined
+            }
             ("String", [v]) => Text(v.text()?),
             ("isNaN", [v]) => Bool(v.number()?.is_nan()),
             ("isFinite", [v]) => Bool(v.number()?.is_finite()),

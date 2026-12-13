@@ -12,6 +12,28 @@ pub struct PdfFont {
     font_bytes: Arc<[u8]>,
     annotation_fonts: OnceLock<Mutex<epaint::text::Fonts>>,
 }
+// Reuse only the immutable TrueType program, never another appearance's
+// character map or metrics. Look near the newest objects so adding one field
+// does not require scanning a large document. A new descriptor will point to
+// the same program even after it falls outside this window.
+fn embed_program(doc: &mut Document, bytes: Vec<u8>) -> ObjectId {
+    let length = bytes.len() as i64;
+    let existing = doc.objects.values().rev().take(128).find_map(|object| {
+        let descriptor = object.as_dict().ok()?;
+        if descriptor.get(b"Type").ok()?.as_name().ok()? != b"FontDescriptor" {
+            return None;
+        }
+        let id = descriptor.get(b"FontFile2").ok()?.as_reference().ok()?;
+        let stream = doc.objects.get(&id)?.as_stream().ok()?;
+        (stream.dict.len() == 2
+            && stream.dict.get(b"Length").ok()?.as_i64().ok()? == length
+            && stream.dict.get(b"Length1").ok()?.as_i64().ok()? == length
+            && stream.content == bytes)
+            .then_some(id)
+    });
+    existing.unwrap_or_else(|| doc.add_object(Stream::new(dictionary! {"Length1"=>length}, bytes)))
+}
+
 impl PdfFont {
     pub fn embed(doc: &mut Document, text: &str) -> Result<Self> {
         Self::embed_file(doc, text, &crate::document::default_font()?)
@@ -102,10 +124,7 @@ impl PdfFont {
             face.tables().glyf.is_some(),
             "Choose a TrueType font with glyph outlines"
         );
-        let font_file = doc.add_object(Stream::new(
-            dictionary! { "Length1" => font_bytes.len() as i64 },
-            font_bytes,
-        ));
+        let font_file = embed_program(doc, font_bytes);
         let descriptor = doc.add_object(dictionary! { "Type" => "FontDescriptor", "FontName" => Object::Name(font_name.as_bytes().to_vec()), "Flags" => flags, "FontBBox" => Object::Array(bbox), "ItalicAngle" => italic_angle, "Ascent" => ascent, "Descent" => descent, "CapHeight" => ascent, "StemV" => stem, "FontFile2" => font_file });
         let cid_map = doc.add_object(Stream::new(dictionary! {}, cid_map));
         let cid = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => Object::Name(font_name.as_bytes().to_vec()), "CIDSystemInfo" => dictionary! { "Registry" => Object::string_literal("Adobe"), "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 }, "FontDescriptor" => descriptor, "DW" => 1000, "W" => Object::Array(w), "CIDToGIDMap" => cid_map });

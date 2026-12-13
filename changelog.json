@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.6.3",
+      "changes": [
+        "Fill more fields on long forms that repeat the same rules. Supported calculations now handle decimal commas, and standard digit masks preserve leading zeros.",
+        "Import CSV, FDF and XFDF data faster. If a field rejects a value, Ashina keeps earlier accepted entries and their totals.",
+        "Select text more precisely in the editor. Combining marks stay with their letters, including in right-to-left and vertical text."
+      ]
+    },
+    {
       "version": "3.6.2",
       "changes": [
         "Fill interactive PDF forms with automatic totals, input checks and formatting for numbers, currencies, percentages and dates.",

@@ -1,5 +1,5 @@
-Ashina 3.6.2
+Ashina 3.6.3
 
-• Fill interactive PDF forms with automatic totals, input checks and formatting for numbers, currencies, percentages and dates.
-• In Forms, select a text field and choose Apply value. If the form rejects an entry, your draft stays available to correct. One Undo restores the input and its calculated results.
-• Supported JavaScript field rules run in a restricted interpreter without file or network access. Opening a PDF never starts a script.
+• Fill more fields on long forms that repeat the same rules. Supported calculations now handle decimal commas, and standard digit masks preserve leading zeros.
+• Import CSV, FDF and XFDF data faster. If a field rejects a value, Ashina keeps earlier accepted entries and their totals.
+• Select text more precisely in the editor. Combining marks stay with their letters, including in right-to-left and vertical text.
