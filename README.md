@@ -2,7 +2,7 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **3.6.1** (Mac build **280**) reduces memory use with multiple PDFs open and speeds up [Automations](docs/automations.md) such as numbering and watermarking large reports. Record a workflow, preview it on a copy and reuse it across files.
+**Ashina** is a native PDF reader and editor for macOS and Windows. The **3.6.2** test build (Mac build **281**) supports [sandboxed JavaScript form rules](docs/form-javascript.md). Apply a value in **Forms** to check your input, update totals and display formatted amounts. Undo restores the input and results together.
 
 [Ashina 3.6.1 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.6.1) · [Feature guide](FEATURES.md)
 
