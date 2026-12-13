@@ -304,6 +304,38 @@ proptest! {
 }
 
 #[test]
+fn consecutive_line_feeds_in_the_encrypted_user_key_survive_reopening() {
+    // A synthetic PDF from security::protect whose random 32-byte /UE contains
+    // two adjacent LFs. A property-test seed alone cannot reproduce the key.
+    let bytes = include_bytes!("adjacent-lf.pdf");
+    assert!(Pdf::new_with_password(bytes.to_vec(), "wrong").is_err());
+    let opened = Pdf::new_with_password(bytes.to_vec(), "test-copy").unwrap();
+    assert_eq!(probe(&opened).decoded().unwrap().as_ref(), b"roundtrip");
+}
+
+#[test]
+fn literal_strings_preserve_separate_line_endings() {
+    use hayro::hayro_syntax::object::String as PdfString;
+    use hayro::hayro_syntax::reader::{Reader, ReaderExt};
+
+    for eol in [b"\r".as_slice(), b"\n", b"\r\n"] {
+        for next in [b"\r".as_slice(), b"\n", b"\r\n"] {
+            if eol == b"\r" && next.starts_with(b"\n") {
+                continue; // A CR followed by LF forms a single marker.
+            }
+            for (prefix, expected) in [(b"(x".as_slice(), b"x\n\ny".as_slice()), (b"(x\\", b"x\ny")]
+            {
+                let raw = [prefix, eol, next, b"y)"].concat();
+                let value = Reader::new(&raw)
+                    .read_without_context::<PdfString<'_>>()
+                    .unwrap();
+                assert_eq!(value.as_bytes(), expected, "{raw:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn explicit_crypt_filter_is_not_silently_decoded_as_plaintext() {
     let stream = Stream::new(
         dictionary! {

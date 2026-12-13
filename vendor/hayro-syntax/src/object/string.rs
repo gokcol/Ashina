@@ -5,7 +5,7 @@ use crate::filter::ascii_hex;
 use crate::object::Object;
 use crate::object::macros::object;
 use crate::reader::Reader;
-use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+use crate::reader::{Readable, ReaderContext, Skippable};
 use crate::trivia::is_white_space_character;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
@@ -184,6 +184,14 @@ fn skip_literal(r: &mut Reader<'_>) -> Option<()> {
     Some(())
 }
 
+// A CRLF pair is one marker. Leave every subsequent marker for the next
+// iteration, including in binary strings such as an encrypted file key.
+fn finish_literal_eol(r: &mut Reader<'_>, first: u8) {
+    if first == b'\r' && r.peek_byte() == Some(b'\n') {
+        r.forward();
+    }
+}
+
 fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
     let start = r.offset();
     skip_literal(r)?;
@@ -254,7 +262,7 @@ fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
                             // the string; the resulting string value shall be
                             // identical to that which would be read if the string
                             // were not split.
-                            r.skip_eol_characters();
+                            finish_literal_eol(&mut r, next);
                         }
                         _ => result.push(next),
                     }
@@ -267,7 +275,7 @@ fn read_literal<'a>(r: &mut Reader<'a>) -> Option<StringInner<'a>> {
             // marker was a CARRIAGE RETURN (0Dh), a LINE FEED (0Ah), or both.
             b'\n' | b'\r' => {
                 result.push(b'\n');
-                r.skip_eol_characters();
+                finish_literal_eol(&mut r, byte);
             }
             other => result.push(other),
         }
