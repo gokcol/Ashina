@@ -1,4 +1,11 @@
-Work with PDFs on your Windows PC. Compare two versions of a contract, turn a scan into searchable text, fill and sign a form, or prepare a set of reports for review. Ashina processes your documents locally. No account or document upload is required.
+Read, edit and sign PDFs on your Windows PC. Fill out an invoice, compare two versions of a contract or turn a scan into searchable text. Ashina processes documents locally without an account or document upload.
+
+FILL AND SIGN
+• Fill interactive forms or design your own with text fields, checkboxes, lists and buttons.
+• On supported forms, enter a quantity or price and choose Apply value. Ashina checks your entry, recalculates totals and formats currencies, percentages and dates. A rejected entry stays available to correct.
+• Undo your entry and its calculated results together. Export form values as CSV, FDF or XFDF.
+• Ashina runs a limited set of JavaScript field rules in a sandbox without file or network access. Opening a PDF never starts a script.
+• Save an ink signature or sign with a digital ID. Choose from four signature templates, preview them in English, Turkish or German and reuse your preferred setup with Quick Sign.
 
 AUTOMATE REPEATED TASKS
 • Open Tools → Automations and choose a script by name. Preview the result on a copy, then run it on other PDFs.
@@ -25,11 +32,6 @@ REVIEW WITH OTHERS
 • Highlight passages, attach notes and voice comments, reply in threads and track review status.
 • Sketch with a mouse, pen or finger. Use a lasso to select drawings, or pinch to zoom on a touchscreen.
 • Customize stamp text, colors and borders, organize your collection and reuse your own artwork.
-
-FILL AND SIGN
-• Fill interactive forms or design your own with text fields, checkboxes, lists and buttons.
-• Supported JavaScript field rules check entries, calculate totals and format amounts and dates in a restricted interpreter. Undo the input and its results together.
-• Save an ink signature or sign with a digital ID. Choose from four signature templates and add a handwritten mark or image. Preview signature designs in English, Turkish or German before placing them. Use Quick Sign for your preferred setup.
 
 WORK WITH SCANNED AND MULTILINGUAL FILES
 • Make selected pages searchable with built-in offline OCR in English, Turkish and German.
