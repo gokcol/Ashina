@@ -59,12 +59,15 @@ fn xmp_packet(doc: &Document) -> Result<Option<Vec<u8>>> {
     }
 }
 pub fn read(bytes: &[u8]) -> Result<Properties> {
-    let doc = Document::load_mem(bytes)?;
-    let dict = info(&doc)?;
+    read_document(&Document::load_mem(bytes)?)
+}
+
+fn read_document(doc: &Document) -> Result<Properties> {
+    let dict = info(doc)?;
     let mut values: [String; 8] = Default::default();
     let mut xmp = String::new();
     let mut warning = None;
-    match xmp_packet(&doc).and_then(|packet| {
+    match xmp_packet(doc).and_then(|packet| {
         if let Some(packet) = packet {
             xmp = String::from_utf8(packet).context("XMP is not UTF-8")?;
             values = process_xmp(&xmp, None)?.1;
@@ -102,13 +105,20 @@ pub fn read(bytes: &[u8]) -> Result<Properties> {
 }
 /// Empty edited values remove that property. Unknown Info and XMP properties survive.
 pub fn update(bytes: &[u8], metadata: &Metadata) -> Result<Vec<u8>> {
+    edit_metadata(bytes, |fields| fields.clone_from(metadata))
+}
+
+/// Read and edit the same checked object graph, including for single-field script actions.
+pub(crate) fn edit_metadata(bytes: &[u8], edit: impl FnOnce(&mut Metadata)) -> Result<Vec<u8>> {
     let mut doc = crate::content::editable(bytes)?;
     ensure!(
         !crate::document::has_signatures(&doc) && !doc.catalog()?.has(b"Perms"),
         "Signed or certified PDFs keep their original metadata"
     );
-    let old = read(bytes)?;
+    let old = read_document(&doc)?;
     ensure!(old.warning.is_none(), "{}", old.warning.unwrap_or_default());
+    let mut metadata = old.metadata.clone();
+    edit(&mut metadata);
     let mut changes: [Option<String>; 8] = Default::default();
     for (i, value) in metadata.fields.iter().enumerate() {
         ensure!(value.len() <= 16384, "{} must be at most 16 KB", LABELS[i]);

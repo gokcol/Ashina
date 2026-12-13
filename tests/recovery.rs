@@ -165,6 +165,20 @@ fn recovery_child() {
             &convert::blank(321., 456.).unwrap(),
         )
         .unwrap();
+    // Replace one tab's snapshot, close another, and leave a third untouched.
+    let second = convert::blank(420., 594.).unwrap();
+    store.write(8, "Latest.pdf".into(), 2, 0, &second).unwrap();
+    store
+        .write(
+            8,
+            "Latest.pdf".into(),
+            3,
+            0,
+            &convert::blank(500., 700.).unwrap(),
+        )
+        .unwrap();
+    store.write(9, "Closed.pdf".into(), 1, 0, &second).unwrap();
+    store.clear(9).unwrap();
     fs::write(root.join("ready"), b"ready").unwrap();
     loop {
         std::thread::park();
@@ -268,8 +282,17 @@ fn real_process_kill_releases_lock_and_recovers_complete_pdf() {
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
     let mut reader = Store::new(&temp.path().join("copies")).unwrap();
-    let entries = reader.scan().unwrap().0;
-    assert_eq!(entries.len(), 1);
+    let (mut entries, warnings) = reader.scan().unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(entries.len(), 2);
+    entries.sort_by_key(|entry| entry.metadata.original.clone());
+    assert_eq!(entries[1].metadata.original, PathBuf::from("Latest.pdf"));
+    assert_eq!(entries[1].metadata.revision, 3);
+    let latest = reader.read(&entries[1]).unwrap();
+    assert_eq!(
+        mypdf_milestone0::annotations::page_geometry(&latest).unwrap()[0].0,
+        [0., 0., 500., 700.]
+    );
     let pdf = reader.read(&entries[0]).unwrap();
     assert_eq!(entries[0].metadata.revision, 9);
     let geometry = mypdf_milestone0::annotations::page_geometry(&pdf).unwrap();

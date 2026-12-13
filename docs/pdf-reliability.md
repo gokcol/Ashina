@@ -43,6 +43,26 @@ ASHINA_TEXT_CORPUS=/path/to/samples cargo test --locked --bin ashina multilingua
 
 The corpus directory contains single-line PDFs and a `cases.json` object. Map each filename stem to a two-element array of original and replacement strings. Use alphanumeric names with optional hyphens. Set `ASHINA_TEXT_OUTPUT` to an empty directory to retain the saved PDFs for visual review in another renderer. The test refuses to overwrite an existing file.
 
+## Desktop performance and failure recovery
+
+The regular suite runs a workflow on pages sharing the same image. It checks the output page count, rotations, text, metadata and shared image references. A desktop worker processes 50 files, including five damaged inputs and one output name collision. A separate test cancels between processing and publication. All originals and earlier outputs must survive.
+
+The protected edit test saves and reopens an encrypted PDF, rejects a stale write and a wrong password, then signs a separate unlocked copy with a synthetic identity. It checks signature integrity and coverage, verifies that the text survived, and checks that both files remain unchanged after disallowed operations. The crash test terminates a child process after committed snapshots. Recovery must return the latest revision of each open tab and omit a tab whose snapshot was cleared.
+
+Use optimized builds and run these larger checks one at a time.
+
+```sh
+cargo test --release --locked --test automation_load large_automation_report -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --bin ashina editor_responsiveness -- --ignored --nocapture --test-threads=1
+cargo run --release --locked --example history_memory_stress -- --cycles 18 --hold-seconds 0
+```
+
+- **Automations** runs five passes over a 300-page report with a shared 4096 × 4096 grayscale scan. Each pass numbers the pages, applies a watermark, sets the author and rotates two pages. Elapsed time excludes fixture generation and output validation.
+- **Editor** opens eight 120-page documents with separate 2048 × 2048 scans. Time to readiness includes generating those documents. Each run measures 200 alternating text insertions and backspaces, then 200 drag events. The test checks the edited text and final coordinates after commit. The per-frame times include input handling, layout, tessellation and cache trimming. They exclude native event delivery, GPU presentation and the VM display.
+- **History** cycles image updates and checks the retained history budget, undo, redo and release of the source buffer after closing.
+
+For Mac process memory, run `/usr/bin/time -l` on the compiled test executable with the same filter and test arguments. Running it on Cargo would include compilation. Use the same target, fixture, number of passes and profile when comparing revisions. Report medians from repeated alternating runs and separate native and emulated Windows results.
+
 ## Running the checks
 
 From the project root, use the Rust version in [the CI workflow](../.github/workflows/check.yml).

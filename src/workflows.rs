@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use lopdf::{Dictionary, Object};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,11 +37,14 @@ pub fn process(
     cancel: &crate::ocr::Cancellation,
 ) -> Result<Vec<u8>> {
     ensure!(options.active(), "Choose at least one operation");
-    crate::content::editable(bytes)?;
     cancel.check()?;
-    let mut result = bytes.to_vec();
+    // Each writer checks editability before changing the PDF. OCR starts by
+    // inspecting pages, so check permissions before that work as well.
+    let mut result = Cow::Borrowed(bytes);
     if options.ocr {
-        result = crate::ocr::recognize_cancellable(&result, cancel, &|_| {})?.0;
+        crate::content::editable(bytes)?;
+        cancel.check()?;
+        result = Cow::Owned(crate::ocr::recognize_cancellable(bytes, cancel, &|_| {})?.0);
     }
     cancel.check()?;
     if options.numbers {
@@ -50,7 +54,7 @@ pub fn process(
             position: crate::header_footer::Position::BottomCenter,
             ..Default::default()
         };
-        result = crate::header_footer::apply(&result, &stamp)?.0;
+        result = Cow::Owned(crate::header_footer::apply(&result, &stamp)?.0);
     }
     cancel.check()?;
     if !options.watermark.trim().is_empty() {
@@ -71,17 +75,17 @@ pub fn process(
             opacity: options.opacity,
             ..Default::default()
         };
-        result = crate::watermark::apply(&result, &watermark)?.0;
+        result = Cow::Owned(crate::watermark::apply(&result, &watermark)?.0);
     }
     cancel.check()?;
     if let Some(level) = options.compression {
         let level = crate::compress::Level::ALL
             .get(level)
             .ok_or_else(|| anyhow::anyhow!("Invalid compression quality"))?;
-        result = crate::compress::reduce(&result, *level)?.0;
+        result = Cow::Owned(crate::compress::reduce(&result, *level)?.0);
     }
     cancel.check()?;
-    Ok(result)
+    Ok(result.into_owned())
 }
 /// A separate destination folder is required. Existing files are never replaced.
 pub fn batch_output(source: &Path, destination: &Path, bytes: &[u8]) -> Result<PathBuf> {

@@ -1479,6 +1479,11 @@ pub fn clean_render_copy(bytes: &[u8], doc: &mut Document) -> Result<Vec<u8>> {
     if load(doc).is_empty() || !inspect(doc).rewritable() {
         return Ok(bytes.to_vec());
     }
+    render_without_managed(doc)
+}
+
+/// The viewer already inspected permissions and loaded the live overlays.
+pub(crate) fn render_without_managed(doc: &mut Document) -> Result<Vec<u8>> {
     remove_managed(doc)?;
     let mut output = vec![];
     doc.save_to(&mut output)?;
@@ -1490,6 +1495,10 @@ pub fn clean_render_copy(bytes: &[u8], doc: &mut Document) -> Result<Vec<u8>> {
 /// bytes, signature evidence, and explicit image interpolation choices remain
 /// unchanged. Foreign images and appearances are never adjusted.
 pub fn interpolated_image_render_copy(bytes: &[u8], doc: &mut Document) -> Result<Vec<u8>> {
+    Ok(interpolated_image_override(doc)?.unwrap_or_else(|| bytes.to_vec()))
+}
+
+pub(crate) fn interpolated_image_override(doc: &mut Document) -> Result<Option<Vec<u8>>> {
     // Verify every candidate against the original graph before adding objects.
     let mut budget = RenderImageBudget::default();
     let mut changes = vec![];
@@ -1515,7 +1524,7 @@ pub fn interpolated_image_render_copy(bytes: &[u8], doc: &mut Document) -> Resul
         }
     }
     if changes.is_empty() {
-        return Ok(bytes.to_vec());
+        return Ok(None);
     }
     for (page, mut values, replacements) in changes {
         for (index, appearance) in replacements {
@@ -1525,7 +1534,7 @@ pub fn interpolated_image_render_copy(bytes: &[u8], doc: &mut Document) -> Resul
     }
     let mut output = vec![];
     doc.save_to(&mut output)?;
-    Ok(output)
+    Ok(Some(output))
 }
 
 const MAX_RENDER_IMAGE_COPIES: usize = 256;
