@@ -938,7 +938,7 @@ pub fn kind_of(doc: &Document, field: ObjectId) -> Option<FieldType> {
     })
 }
 
-fn valid_button_uri(uri: &str) -> bool {
+pub(crate) fn valid_button_uri(uri: &str) -> bool {
     let lower = uri.to_ascii_lowercase();
     (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
         && uri.len() <= 2000

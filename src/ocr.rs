@@ -438,10 +438,24 @@ pub fn recognize_selected_cancellable(
     cancellation: &Cancellation,
     progress: &dyn Fn(Progress),
 ) -> Result<(Vec<u8>, Report)> {
+    recognize_optional(bytes, selected, cancellation, progress)?
+        .context("Every selected page already has text you can search and copy")
+}
+
+/// In an automated workflow a searchable document needs no OCR pass.
+pub(crate) fn recognize_optional(
+    bytes: &[u8],
+    selected: Option<&[usize]>,
+    cancellation: &Cancellation,
+    progress: &dyn Fn(Progress),
+) -> Result<Option<(Vec<u8>, Report)>> {
     cancellation.check()?;
     ensure!(available(), "Recognize Text needs macOS or Windows");
     progress(Progress::default());
     let (wanted, selected_count) = needs_text(bytes, selected, cancellation, progress)?;
+    if !wanted.iter().any(|&needs_ocr| needs_ocr) {
+        return Ok(None);
+    }
     recognize_pages(
         bytes,
         &wanted,
@@ -450,6 +464,7 @@ pub fn recognize_selected_cancellable(
         progress,
         &|page, recognizing| read_page_cancellable(bytes, page, cancellation, recognizing),
     )
+    .map(Some)
 }
 
 type PageReader<'a> = dyn Fn(usize, &dyn Fn()) -> Result<Vec<Line>> + 'a;

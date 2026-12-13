@@ -4,6 +4,8 @@ use std::sync::mpsc;
 #[cfg(all(target_os = "macos", not(test)))]
 pub(super) const WORKFLOW_ITEMS: &[(&str, &str)] = &[
     ("templates", "Document Templates…"),
+    ("scripts", "Script Library…"),
+    ("automations", "Automations…"),
     ("batch", "Batch Processing…"),
     ("sharing_copy", "Prepare Copy for Sharing…"),
     ("workflow_settings", "Workflow Settings…"),
@@ -573,6 +575,8 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "check_updates" => "arrow.clockwise",
         "templates" => "doc.text",
         "batch" => "square.stack.3d.up",
+        "scripts" => "books.vertical",
+        "automations" => "bolt.circle",
         "workflow_settings" | "settings" => "gearshape",
         "quick_sign" | "sign" | "sign_manage" | "validate" => "signature",
         _ => match label {

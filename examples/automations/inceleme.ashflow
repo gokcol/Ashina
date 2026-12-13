@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "İnceleme kopyası",
+  "steps": [
+    {
+      "action": "script",
+      "code": "let adet = doc.page_count();\nprint(`Sayfa sayısı = ${adet}`);\nif adet > 1 { doc.add_page_numbers(); }"
+    },
+    { "action": "watermark", "text": "TASLAK", "percent": 18 },
+    { "action": "set_title", "text": "İnceleme kopyası" },
+    { "action": "compress", "quality": "balanced" }
+  ]
+}

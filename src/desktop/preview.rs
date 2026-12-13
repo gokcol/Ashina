@@ -497,6 +497,9 @@ const SCENES: &[&str] = &[
     "ReusableColorPickerMore",
     "Templates",
     "Batch",
+    "ScriptLibrary",
+    "FunctionBrowser",
+    "Automations",
     "SharingCopy",
     "Home",
     "HomeEmpty",
@@ -1518,14 +1521,22 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         "WorkflowSettings" => Some("workflow_settings"),
         "Templates" => Some("templates"),
         "Batch" => Some("batch"),
+        "ScriptLibrary" => Some("scripts"),
+        "FunctionBrowser" | "Automations" => Some("automations"),
         "SharingCopy" => Some("sharing_copy"),
         _ => None,
     } {
         app.productivity_action(action, &ctx);
+        if collection == "FunctionBrowser" {
+            app.productivity.show_browser_for_preview();
+        }
         for _ in 0..4 {
             preview.capture(&mut app, &ctx);
         }
-        if collection == "SharingCopy" {
+        if matches!(
+            collection,
+            "SharingCopy" | "Automations" | "ScriptLibrary" | "FunctionBrowser"
+        ) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while app.productivity.is_busy() {
                 assert!(std::time::Instant::now() < deadline);
@@ -1792,6 +1803,35 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
         "{scene}: Home visibility"
     );
     let text = rendered_text(output);
+    if scene == "ScriptLibrary" {
+        for label in [
+            "Script Library",
+            "Review copy",
+            "Searchable archive",
+            "Run preview",
+        ] {
+            assert!(
+                text.iter().any(|s| s == label),
+                "Missing {label} in {text:?}"
+            );
+        }
+    }
+    if scene == "FunctionBrowser" {
+        for label in ["Function Browser", "All categories", "Insert at cursor"] {
+            assert!(
+                text.iter().any(|s| s == label),
+                "Missing {label} in {text:?}"
+            );
+        }
+    }
+    if scene == "Automations" {
+        for label in ["Automations", "Custom script", "Watermark", "Run preview"] {
+            assert!(
+                text.iter().any(|s| s == label),
+                "Missing {label} in {text:?}"
+            );
+        }
+    }
     if scene == "ShareMenu" {
         assert!(text.iter().any(|s| s.contains("Review comments (2)")));
     }
@@ -2932,4 +2972,96 @@ fn reading_layout_preview() {
     app.inspector = true;
     wait(&mut app, &mut preview);
     save(&mut app, &mut preview, "compare");
+}
+
+#[test]
+fn automation_preview_opens_an_independent_unsaved_tab() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let original = mypdf_milestone0::convert::blank(595., 842.).unwrap();
+    app.open_memory("Original.pdf".into(), original.clone(), &ctx);
+    let mut preview = Preview::default();
+    let wait = |app: &mut Viewer, preview: &mut Preview| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while app.productivity.is_busy() || app.tabs[app.active].session.is_none() {
+            preview.capture(app, &ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        preview.settle(app, &ctx);
+    };
+    wait(&mut app, &mut preview);
+    for (i, size) in [vec2(1200., 820.), vec2(800., 560.)]
+        .into_iter()
+        .enumerate()
+    {
+        preview.size = Some(size);
+        app.active = 0;
+        app.home.visible = false;
+        app.action(if i == 0 { "automations" } else { "scripts" }, &ctx);
+        assert!(app.productivity.owns_input());
+        for label in ["Run preview", "Open in tab"] {
+            wait(&mut app, &mut preview);
+            let frame = preview.capture(&mut app, &ctx);
+            let text = rendered_text(&frame);
+            if label == "Open in tab" {
+                assert!(text.iter().any(|s| s == "Applied watermark"), "{text:?}");
+                assert!(text.iter().any(|s| s == "Save copy…"));
+                if let Some(path) = std::env::var_os("MYPDF_PREVIEW_DIR") {
+                    let frame = preview.capture(&mut app, &ctx);
+                    preview.save(
+                        &ctx,
+                        frame,
+                        &PathBuf::from(path).join(format!("automation-result-{i}.png")),
+                    );
+                }
+            }
+            let r = frame
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .unwrap_or_else(|| panic!("{label} missing at {size:?} with {text:?}"))
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                r.y0 >= 0. && r.y1 <= f64::from(size.y) && r.x0 >= 0. && r.x1 <= f64::from(size.x),
+                "{label}: {size:?}: {r:?}"
+            );
+            let pos = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
+            for pressed in [true, false] {
+                preview.capture_with(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        assert!(!app.productivity.owns_input());
+        assert_eq!(app.tabs.len(), i + 2);
+        wait(&mut app, &mut preview);
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().source.as_ref(),
+            original.as_slice()
+        );
+        let copy = &app.tabs[app.active];
+        assert!(!copy.has_destination);
+        assert_ne!(
+            copy.session.as_ref().unwrap().source.as_ref(),
+            original.as_slice()
+        );
+        assert!(app.tabs[..app.active].iter().all(|t| t.path != copy.path));
+    }
 }
