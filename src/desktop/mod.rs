@@ -3598,10 +3598,10 @@ mod tests {
             .rect;
         let point = page.min + vec2(80., 100.);
         click(&mut app, point);
-        // Page inspection can still be resolving the click on a busy runner.
-        // Type as soon as the editor exists, without a second click or refocus.
+        // Inspection may resolve the click asynchronously. Observe placement
+        // directly: egui's read_response can surrender focus on the click frame.
         let text_id = egui::Id::new((app.tabs[0].id, 0_usize, "inline_new_text"));
-        until(&mut app, &ctx, |_| ctx.read_response(text_id).is_some());
+        until(&mut app, &ctx, |app| app.content.text_editor_active());
         assert!(
             ctx.memory(|m| m.has_focus(text_id)),
             "Placement must focus the on-page editor"
