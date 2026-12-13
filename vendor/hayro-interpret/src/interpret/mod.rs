@@ -517,6 +517,11 @@ pub fn interpret<'a>(
                 }
 
                 device.begin_marked_content(bdc.0, mcid);
+                if let Some(value) = dict_or_stream(bdc.1).and_then(|(props, _)| {
+                    props.get::<hayro_syntax::object::String<'_>>(b"ActualText")
+                }) {
+                    device.actual_text(value.as_bytes());
+                }
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}
             TypedInstruction::EndMarkedContent(_) => {

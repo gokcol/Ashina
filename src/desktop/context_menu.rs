@@ -757,6 +757,26 @@ fn formatted_inline_text(
     mypdf_milestone0::clipboard_text::from_styled_text(shown, &style)
 }
 
+pub(super) fn run_candidates(key: Key, runs: &[document::TextRun]) -> Vec<InlineText> {
+    let mut drafts = Vec::new();
+    for (ordinal, run) in runs.iter().enumerate() {
+        if let Some(rect) = run.rect {
+            drafts.push(InlineText {
+                key,
+                target: InlineTarget::Run(ordinal),
+                geometry: run.layout.clone(),
+                original: run.text.clone(),
+                text: run.text.clone(),
+                rect,
+                size: run.size,
+                color: run.color,
+                font: run.base_font.clone(),
+                focus: true,
+            });
+        }
+    }
+    drafts
+}
 pub(super) fn candidates(state: &ContentState, tab: &Tab, page: usize) -> Vec<InlineText> {
     let Some(s) = &tab.session else { return vec![] };
     let key = (tab.id, s.revision(), page);
@@ -764,22 +784,7 @@ pub(super) fn candidates(state: &ContentState, tab: &Tab, page: usize) -> Vec<In
     if let Some(info) = state.inspection.as_ref().filter(|i| i.key == key)
         && let Ok(runs) = &info.text
     {
-        for (ordinal, run) in runs.iter().enumerate() {
-            if let Some(rect) = run.rect {
-                drafts.push(InlineText {
-                    key,
-                    target: InlineTarget::Run(ordinal),
-                    geometry: run.layout.clone(),
-                    original: run.text.clone(),
-                    text: run.text.clone(),
-                    rect,
-                    size: run.size,
-                    color: run.color,
-                    font: run.base_font.clone(),
-                    focus: true,
-                });
-            }
-        }
+        drafts = run_candidates(key, runs);
     }
     for a in s.annotations.iter().filter(|a| {
         a.page == page && !a.object.hidden && !a.object.locked && a.object.text.is_some()
@@ -2474,6 +2479,8 @@ mod tests {
                 size: 12.,
                 color: [0.; 3],
                 layout: Some(document::RunLayout {
+                    vertical: false,
+                    actual_text: None,
                     text: "e[orts".into(),
                     origin: [x, y + 10.],
                     end: [x + 48., y + 10.],

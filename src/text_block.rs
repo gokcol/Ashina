@@ -100,8 +100,13 @@ pub fn replace(bytes: &[u8], page: u32, block: &Replacement) -> Result<Vec<u8>> 
         "Select some text first"
     );
     let before = crate::text_geometry::runs(bytes, page)?;
+    let fonts = doc.get_page_fonts(id)?;
     let mut selected = HashSet::new();
     let mut operators = HashSet::new();
+    ensure!(
+        block.selection.runs.is_empty() || !crate::text_order::unsafe_to_edit(&block.text),
+        "The replacement contains unsupported or unmapped characters. The original text is unchanged."
+    );
     for (ordinal, expected) in &block.selection.runs {
         let run = before
             .get(*ordinal)
@@ -110,10 +115,23 @@ pub fn replace(bytes: &[u8], page: u32, block: &Replacement) -> Result<Vec<u8>> 
             run.text == *expected && run.rect.is_some(),
             "The text changed; select it again"
         );
+        ensure!(
+            !crate::text_order::unsafe_to_edit(expected),
+            "This selection contains unsupported or unmapped characters. The original text is unchanged."
+        );
+        ensure!(
+            !run.layout.as_ref().is_some_and(|g| g.vertical)
+                && !fonts.get(run.font.as_bytes()).is_some_and(|font| font
+                    .get_deref(b"Encoding", &doc)
+                    .and_then(Object::as_name)
+                    .is_ok_and(|name| name.ends_with(b"-V"))),
+            "Edit a single vertical run to preserve its writing direction."
+        );
         ensure!(selected.insert(*ordinal), "Duplicate text selection");
         operators.insert(run.operator_index);
     }
     let mut content = doc.get_and_decode_page_content(id)?;
+    crate::document::clear_replaced_text(&mut content.operations, &operators)?;
     let mut render_mode = 0;
     let mut stack = Vec::new();
     for (index, op) in content.operations.iter_mut().enumerate() {

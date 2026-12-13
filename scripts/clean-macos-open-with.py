@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Remove obsolete MyPDF registrations from Finder's Open With menu.
+"""Check Ashina build products or tidy Finder's Open With menu.
 
+--check inspects this checkout's artifacts and dist without using Launch Services.
 Preview by default; --apply unregisters only noninstalled dev.mypdf.* bundles.
 --apply --archive also makes verified ZIP backups and retires obsolete managed
 app copies without deleting their contents, preventing Finder re-registration.
@@ -110,6 +111,33 @@ def bundle_info(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError('The app information plist is not a dictionary')
     return value
+
+
+def check_outputs(repository: Path) -> int:
+    """Find loose PDF handlers even if Finder hasn't registered them yet."""
+    problems = 0
+    for app in discover_bundles([repository / 'artifacts', repository / 'dist']):
+        plist = app / 'Contents/Info.plist'
+        if not plist.is_file() or not no_symlink_ancestors(plist):
+            continue
+        try:
+            info = bundle_info(app)
+        except (OSError, ValueError, plistlib.InvalidFileException) as error:
+            print(f'Could not inspect {plist}: {error}', file=sys.stderr)
+            problems += 1
+            continue
+        if not str(info.get('CFBundleIdentifier', '')).startswith('dev.mypdf.'):
+            continue
+        if any('com.adobe.pdf' in entry.get('LSItemContentTypes', [])
+               or 'pdf' in entry.get('CFBundleTypeExtensions', [])
+               for entry in info.get('CFBundleDocumentTypes', [])):
+            print(f'Loose PDF handler: {app.relative_to(repository)}', file=sys.stderr)
+            problems += 1
+    if problems:
+        print('Keep installable Ashina copies inside DMGs or ZIPs.', file=sys.stderr)
+        return 1
+    print('No loose Ashina PDF handlers in artifacts or dist.')
+    return 0
 
 
 def archive_eligibility(path: Path, roots: list[Path], installed: Path,
@@ -405,11 +433,16 @@ def dump_database() -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true', help='Check this project for loose Ashina PDF handlers, read-only')
     parser.add_argument('--apply', action='store_true', help='Unregister the previewed copies; do not delete any files')
     parser.add_argument('--archive', action='store_true',
                         help='With --apply, archive obsolete managed app copies after verified restoration')
     parser.add_argument('--report', type=Path, help='Save before/after MyPDF registrations as JSON')
     args = parser.parse_args()
+    if args.check:
+        if args.apply or args.archive or args.report:
+            parser.error('--check is a standalone read-only build check')
+        return check_outputs(REPOSITORY)
     if args.archive and not args.apply:
         parser.error('--archive requires --apply; the default preview does not change files')
     if sys.platform != 'darwin' or not REGISTER.is_file():

@@ -2,11 +2,11 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. In **3.3.0** (Mac build **274**), Navigation and Inspector can float over the PDF. Move, resize and minimize either panel independently. Choose a color under **Settings → Appearance → Floating panels**.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **3.5.0** (Mac build **275**) adds visual comparison for scans and graphics, horizontal reading, Book and Grid views, optional page curls and a separate reading position for each PDF.
 
-[Ashina 3.3.0 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.3.0) · [Feature guide](FEATURES.md)
+[Ashina 3.5.0 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.5.0) · [Feature guide](FEATURES.md)
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.3.0/Ashina-3.3.0.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.5.0/Ashina-3.5.0.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -56,10 +56,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.3.0) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.5.0) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.3.0-Setup-arm64.exe` or `Ashina-3.3.0-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.3.0-Setup.exe` or `Ashina-3.3.0-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · `Ashina-3.5.0-Setup-arm64.exe` or `Ashina-3.5.0-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · `Ashina-3.5.0-Setup.exe` or `Ashina-3.5.0-windows-x64.zip` for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
@@ -85,7 +85,7 @@ All three copy workflows work locally. Batch recipes, placement preferences and 
 
 Taken from the running app on macOS, with made-up sample documents (`cargo run --release --example demo_docs -- <folder>` creates them).
 
-**Compare Documents:** two versions side by side, with changed (amber), removed (red) and added (green) words marked and listed.
+**Compare Documents** shows both versions side by side. Compare words, page images or both, then step through the highlighted changes.
 
 ![Compare Documents showing two versions of a service agreement side by side](docs/screenshots/compare.png)
 
@@ -210,17 +210,23 @@ sh scripts/bundle-macos.sh
 sh scripts/bundle-macos.sh --debug
 ```
 
-The Mac bundle is `dist/Ashina.app`. The bundle script itself installs nothing. Regular bundles declare that they open PDFs with the *Alternate* rank, so once copied to Applications, Ashina appears in Finder's **Open With** menu while the default PDF app stays the same. Use `sh scripts/bundle-macos.sh --review --output "dist/Ashina Review.app"` for test bundles: `--review` (also `--no-document-handlers`), `--debug`, and output names ending in `Review.app` omit document handlers before signing, keeping test apps out of Open With. Release and rollback bundles retain their original metadata. `scripts/release-macos.sh` makes the release: it builds for Apple Silicon, signs with a Developer ID, notarizes and staples the app, and wraps it in a signed, notarized DMG (its header says which settings it needs). On Windows, GitHub Actions lints and tests Ashina on every push (platform-specific OCR and certificate-store tests cover their native backends; native print tests cover both platforms), and the hand-run **Windows build** workflow builds `Ashina.exe` (with its icon and version details), packs it into `Ashina-<version>-windows-x64.zip`, builds the `Ashina-<version>-Setup.exe` installer with Inno Setup (`packaging/windows/MyPDF.iss`), and can attach both to a release. The installer needs no administrator rights: it installs for the current user (or for everyone, if chosen), adds a Start menu entry and an uninstaller, and, when its "Open with" option is ticked, lists Ashina in the Open With menu for PDF files; uninstalling removes that entry again. The Windows app is not yet code-signed, so Windows SmartScreen asks before the first launch; the 0.95.1 app and installer (install, Start menu, Open With, uninstall) have been tried by hand on Windows 11 in Parallels Desktop and work.
+Local Mac builds produce `dist/Ashina.app` with a separate preview identifier and no PDF document types. This also applies to optimized builds and custom output paths. The bundle script installs nothing. The existing `--review` and `--no-document-handlers` flags are still supported.
 
-To tidy stale Mac **Open With** entries, preview `python3 scripts/clean-macos-open-with.py`, then add `--apply`. It unregisters noninstalled Ashina copies and keeps `/Applications/Ashina.app` registered. App bundles, signed backups, other applications and user data remain intact. For durable cleanup, `--apply --archive` verifies ZIP backups of obsolete managed builds, then retains their original bytes in inert folders with `ArchivedContents` instead of `Contents`; each manifest records both restore methods and any ZIP omission of the OS-managed root access attribute, with the retained folder providing all original metadata. Running apps, tracked source, unexpected files and other applications are protected.
+For distribution, use `sh scripts/release-macos.sh`. It builds the PDF-capable app in a temporary folder, signs it with a Developer ID and packages it in a signed DMG. Set the notary profile as described in the script to notarize and staple the app and DMG. The installed app appears in Finder’s **Open With** menu with the *Alternate* rank. The release and rollback folders retain disk images without loose app copies.
+
+On Windows, GitHub Actions lints and tests Ashina on every push (platform-specific OCR and certificate-store tests cover their native backends; native print tests cover both platforms), and the hand-run **Windows build** workflow builds `Ashina.exe` (with its icon and version details), packs it into `Ashina-<version>-windows-x64.zip`, builds the `Ashina-<version>-Setup.exe` installer with Inno Setup (`packaging/windows/MyPDF.iss`), and can attach both to a release. The installer needs no administrator rights: it installs for the current user (or for everyone, if chosen), adds a Start menu entry and an uninstaller, and, when its "Open with" option is ticked, lists Ashina in the Open With menu for PDF files; uninstalling removes that entry again. The Windows app is not yet code-signed, so Windows SmartScreen asks before the first launch; the 0.95.1 app and installer (install, Start menu, Open With, uninstall) have been tried by hand on Windows 11 in Parallels Desktop and work.
+
+Run `python3 -B scripts/clean-macos-open-with.py --check` after manual packaging or installation. It checks `artifacts` and `dist` for app bundles that Finder could register as PDF editors, including renamed backups. The release script runs this read-only check automatically.
+
+For stale **Open With** entries, preview `python3 scripts/clean-macos-open-with.py`, then add `--apply` to unregister noninstalled Ashina copies and refresh the installed app. This keeps all files and the default PDF viewer intact. Finder can rediscover loose app copies. For eligible legacy builds, `--apply --archive` verifies ZIP backups and keeps the original bytes in inactive folders with restore instructions. The archive tool skips unrecognized payloads, including modern Sparkle frameworks.
 
 ### Build storage and cleanup
 
 Desktop and iPad development/test builds disable full debug symbols and incremental compilation. This keeps output smaller at the cost of slower rebuilds after source edits; dependency outputs are still reused. For a debugging session, opt in with `CARGO_PROFILE_DEV_DEBUG=line-tables-only` (or `CARGO_PROFILE_TEST_DEBUG=line-tables-only`). The Swift bridge shares a module cache per target/profile rather than making one for every build fingerprint.
 
-Routine local Mac updates use `bundle-macos.sh` and skip notarization unless the maintainer explicitly requests it. Developer ID signing can still be used for these local installs. Keep the published release and rollback intact; do not run release packaging just to update Applications.
+For an install-only Mac build, create a temporary directory with `mktemp -d` and run `sh scripts/bundle-macos.sh --distribution --output "$temporary/Ashina.app"` with `temporary` set to that directory. This uses the production identifier and PDF association. Sign the app and notarize it when requested. Keep the installed copy in `/Applications` and remove the temporary staging directory after verifying installation. If you need a backup, keep the original DMG or a verified ZIP. Avoid loose `.app` backups such as `previous-installed.app`. Leave the published release and rollback intact when updating only the local installation.
 
-Mac release packaging builds the Apple Silicon app once. On an Intel packaging host, only the icon helper is built separately for the host. `bundle-macos.sh` supports `--target` and `--output` and honors `CARGO_TARGET_DIR`. A completed release goes into `dist/release`; the previous release becomes `dist/rollback`. Signing/notarization failures preserve both existing releases. Before retiring an older rollback, its user-data/recovery backup is verified and retained separately under `artifacts/preserved`, with identical backups deduplicated. Keep current Windows downloads and their checksums beside the Mac release. Keep one rollback app, and retain any user-data/recovery snapshots independently of obsolete app binaries. Avoid per-build copies of the entire app or release outside these locations.
+Mac release packaging builds the Apple Silicon app once. On an Intel packaging host, only the icon helper is built separately for the host. `bundle-macos.sh` supports `--target` and `--output` and honors `CARGO_TARGET_DIR`. A completed release goes into `dist/release` and the previous release becomes `dist/rollback`. Signing or notarization failures preserve both existing releases. Before retiring an older rollback, the script verifies and retains its user data and recovery backups under `artifacts/preserved`, deduplicating identical backups. Keep Windows downloads and their checksums beside the Mac release.
 
 Compiler outputs can still accumulate when dependencies, targets or toolchains change. Stop builds, inspect the cleanup preview, then apply it when needed:
 
@@ -355,7 +361,14 @@ The left panel's tabs are icons: **Pages**, **Outline**, **Search** and **Marks*
 
 **Recognize Text…** (Edit PDF on Mac, Scan & OCR on Windows, the Export panel, or the button under an empty search) makes scanned pages searchable. Choose all pages, the current page or a custom range. Mac uses Apple Vision; Windows includes Tesseract with English, Turkish and German models. Recognition runs locally and leaves pages that already contain text unchanged. The results window shows the recognized text for review and copying. The PDF keeps its appearance and gains an invisible text layer for search, selection and copy; save it to retain that layer. Recognition supports progress and cancellation.
 
-**Compare Documents…** (File menu, or the side-by-side pages button next to Print) shows two versions of a document side by side. Choose the older and newer version from the open documents or a file; the open document starts as the newer one. Words that were changed are marked amber on both, removed words red on the older version, and added words green on the newer one, with a thin mark where text was taken out or put in. The list on the right counts and shows every change with its page. Click a change, a mark or **Previous / Next** (↑ ↓) to bring both versions to it. **Swap sides** compares the other way round, and **Done** returns to the document. Only text is compared, line by line and then word by word; scans need **Recognize Text** first.
+**Tools → Compare Documents…** opens two versions side by side. Choose open tabs or files. The active document starts as the newer version. Select **Text**, **Visual** or **Combined** in the chooser or change the mode in the comparison toolbar.
+
+- **Text** compares words. Changed words are amber, removals red and additions green. For word-level comparison of scanned pages, run Recognize Text first.
+- **Visual** compares page images locally, including scans, visible signatures, illustrations and layout changes. No OCR is required. With unequal page counts, Ashina uses page previews to align matching pages around insertions and removals. Very different documents can fall back to matching by position.
+- **Combined** lists word edits together with visible changes. The list groups visual differences within a changed word with that word.
+
+Click a change in the right panel, click its highlighted region or press ↑ and ↓ to step through the results. **Swap sides** reverses the comparison. **Done** returns to your document. Visual comparison samples up to 144 dpi with a maximum long edge of 1,800 pixels. Small color differences and fine detail can be missed. It compares rendered appearances, so use signature verification to check a signature’s validity.
+
 
 **Zen mode** (⇧⌘F, the sunrise button at the right of the toolbar, or **View → Zen Mode**) is for reading: the window goes full screen and only the pages remain. The page number appears briefly when it changes; the arrow keys and Space turn pages, and links still work. Move the pointer to the bottom for previous/next-page controls and Leave Zen, or to the top for a small exit bar. Esc or ⇧⌘F also leaves Zen. Your mode and window size come back as they were.
 
@@ -380,9 +393,18 @@ The footer distinguishes **Saved**, **Unsaved changes**, **Saving…** and **Rec
 
 Recovery lives under `~/Library/Application Support/MyPDF/recovery` (or `MYPDF_DATA_DIR/recovery`). Copies contain PDF content and source path metadata, and are not encrypted separately. Limits: 256 MB per PDF, 2 GB per running session. Recovery preserves the latest completed snapshot, not unsaved typing inside unapplied inspectors, SVG Studio or signing dialogs. A crash before the first snapshot, storage failure, or a long-running export can leave changes newer than the last copy unrecovered. Undo history is not restored.
 
-## Drawing, stamps and Mac dialogs
+## Page layouts and reading positions
 
-New documents open at **Fit width**, using the **first page** as the reference with narrow, balanced side gutters. All pages share that scale; a later landscape or oversized page does not shrink the first page or change the zoom while navigating. Fit modes respond to window and panel size changes while preserving the reading position; manual zoom remains fixed. Fit Page is available for a whole-page overview. Read mode omits the unused tools ribbon to give the document more space. The footer offers Continuous, Single page and Facing pages layouts. Ashina remembers each recent document’s page, vertical position, zoom, layout and panel visibility locally, without changing the PDF. Back/Forward buttons (Option/Alt + Left/Right) retrace page jumps; ordinary Up/Down and Left/Right still turn pages in Read mode.
+New PDFs open in **Continuous** view at **Fit width**. Ashina uses the width of the first page so later changes in paper size keep the same zoom. Choose the **Page layout** icon beside the zoom controls in the bottom bar to switch views.
+
+- **Continuous**, **Single page** and **Facing pages** remain available. **Horizontal** places pages in a strip from left to right. Swipe sideways or use the arrow keys. A vertical mouse wheel moves through the strip when the page fits vertically.
+- **Book** shows two pages with a shaded binding. Choose left-to-right or right-to-left reading and a separate cover. At Fit page, swipe, drag from an outer edge or use the arrow keys. Choose **Read in full screen** for Zen mode.
+- **Settings → Appearance → Reading → Animate page turns** enables a paper curl for Book, Single page and Horizontal. It starts off. When enabled, use the wheel or swipe to turn one page at a time at Fit page. Zoom in to pan freely.
+- **Grid** fits 1, 2, 4, 6, 8, 12 or 16 pages on screen. **Auto** chooses a grid for the available window. In Read, double-click a page to enlarge it and press Esc to return. Previous and Next move one group at a time.
+
+Ashina saves each file’s reading position, zoom, layout and panel visibility locally. To reopen a file in the default layout while keeping its page, clear **Remember layout for this PDF**. Reading positions are independent of Recents and tied to the file path. Option/Alt + Left/Right retraces page jumps.
+
+## Drawing, stamps and Mac dialogs
 
 PDFs with nonembedded fonts use installed substitutes for the standard serif, sans-serif and monospace families. Named and regional CID font fallbacks also use available local fonts, including the appropriate face inside a font collection. Rendering, search geometry and export previews share this resolver. Embedded fonts and the PDF's text positions remain unchanged. Coverage depends on the installed fonts and valid character mappings; substitution cannot reconstruct missing encodings or shaping omitted by the original PDF.
 

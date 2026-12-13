@@ -765,6 +765,11 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     app.editor.mode = editing::Mode::Annotate;
     app.tabs[0].zoom = Zoom::Page;
     let mut preview = Preview::default();
+    if collection == "Home" {
+        // Show the entire first row of Recents, including the resume label
+        // below the two-line filename and the Windows menu bar above Home.
+        preview.size = Some(vec2(1200., 960.));
+    }
     if let Ok(size) = std::env::var("MYPDF_PREVIEW_SIZE") {
         let (w, h) = size.split_once('x').expect("Use WIDTHxHEIGHT");
         preview.size = Some(vec2(w.parse().unwrap(), h.parse().unwrap()));
@@ -1562,6 +1567,10 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
             vec2(120., 190.)
         } else if collection == "ContextBlank" {
             vec2(450., 600.)
+        } else if collection == "ContextImage" {
+            // Target the interior of the image. Only the unfilled drawing
+            // requires a click on the left edge.
+            vec2(275., 395.)
         } else {
             vec2(150., 380.)
         };
@@ -1807,7 +1816,7 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
     if scene == "Home" {
         assert!(
             text.iter().any(|value| value == "Resume · page 2"),
-            "Home must show the saved position of its fictional multi-page reading list"
+            "Home must show the saved reading position. Visible text: {text:?}"
         );
     }
     if scene == "DocumentSearch" {
@@ -1861,7 +1870,7 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
 
     for (owner, title) in [
         ("TransparentImage", "Remove background"),
-        ("Prompt", "SVG Studio"),
+        ("Prompt", "Edit stamp artwork"),
         ("SheetLayout", "Multiple pages per sheet"),
         ("SignatureImage", "Handwritten signature"),
         ("CropImage", "Crop image"),
@@ -1872,7 +1881,7 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
         assert_eq!(
             text.iter().any(|t| t == title),
             scene == owner,
-            "{scene}: expected only its own modal/window; found title {title:?}. Visible text: {text:?}"
+            "{scene}: {title:?} belongs only to {owner}. Visible text: {text:?}"
         );
     }
     if matches!(scene, "FormDesign" | "FormOrder" | "FormDrag") {
@@ -1897,7 +1906,7 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
     if scene == "ContextDrawing" || scene == "ContextImage" {
         assert!(
             text.iter().any(|t| t == "Duplicate"),
-            "{scene}: context menu must be open"
+            "{scene}: context menu must be open. Visible text: {text:?}"
         );
     }
     if scene == "EditBlank" {
@@ -1950,10 +1959,13 @@ fn visual_scenes_are_independent_and_check_expected_content() {
     for scene in [
         "TransparentImage",
         "Viewer",
+        "Home",
         "EditBlank",
         "FormOrder",
         "FormDrag",
         "ContextDrawing",
+        "ContextImage",
+        "Prompt",
     ] {
         capture_scene(scene, egui::Theme::Light, None);
     }
@@ -2773,4 +2785,151 @@ fn floating_panels_move_resize_and_dock_independently() {
     tap(&mut preview, &mut app, "Stamps");
     check_toggle(&mut preview, &mut app, "Hide Inspector · Stamps", true);
     assert!(app.tabs[0].session.as_ref().unwrap().annotations.is_empty());
+}
+
+#[test]
+#[ignore = "Save desktop reading layouts and comparison to MYPDF_PREVIEW_DIR"]
+fn reading_layout_preview() {
+    use mypdf_milestone0::convert;
+    use reading::PageLayout;
+    let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").unwrap());
+    std::fs::create_dir_all(&root).unwrap();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.set_theme(egui::ThemePreference::Light);
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let mut preview = Preview {
+        size: Some(vec2(1150., 800.)),
+        ..Default::default()
+    };
+    let text=(1..=38).map(|i|format!("# Field notes   /   {i:02}\n\nThe spring survey took place along the coast. Observers worked in pairs, recording each sighting and its location. The first birds arrived soon after sunrise.\n\n## Morning observations\n\nAt low tide the water receded beyond the old pier. The team counted 24 nests along the western bank and checked their positions against the map.\n\n")).collect::<String>();
+    app.open_memory(
+        "Field notes.pdf".into(),
+        convert::text_to_pdf(&text, true).unwrap(),
+        &ctx,
+    );
+    let wait = |app: &mut Viewer, preview: &mut Preview| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            preview.capture(app, &ctx);
+            if app
+                .tabs
+                .iter()
+                .all(|t| t.index_done && t.pending.is_empty())
+                && app.comparison.as_ref().is_none_or(|c| c.result.is_some())
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        preview.settle(app, &ctx);
+    };
+    let save = |app: &mut Viewer, preview: &mut Preview, name: &str| {
+        let out = preview.capture(app, &ctx);
+        preview.save(&ctx, out, &root.join(format!("{name}.png")));
+    };
+    let click = |app: &mut Viewer, preview: &mut Preview, name: &str| {
+        let out = preview.capture(app, &ctx);
+        let update = out.platform_output.accesskit_update.unwrap();
+        let r = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .1
+            .bounds()
+            .unwrap();
+        let pos = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
+        for pressed in [true, false] {
+            preview.capture_with(
+                app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        preview.settle(app, &ctx);
+    };
+    wait(&mut app, &mut preview);
+    click(&mut app, &mut preview, "Page layout");
+    click(&mut app, &mut preview, "Grid");
+    wait(&mut app, &mut preview);
+    assert_eq!(app.tabs[0].page_layout, PageLayout::Grid);
+    save(&mut app, &mut preview, "grid");
+    click(&mut app, &mut preview, "Book");
+    wait(&mut app, &mut preview);
+    assert_eq!(app.tabs[0].page_layout, PageLayout::Book);
+    save(&mut app, &mut preview, "book-picker");
+    egui::Popup::close_all(&ctx);
+    app.tabs[0].turn(true);
+    wait(&mut app, &mut preview);
+    save(&mut app, &mut preview, "book");
+    theme::set_page_curl(true).unwrap();
+    for (mode, prefix) in [
+        (PageLayout::Book, "sheet"),
+        (PageLayout::Single, "single"),
+        (PageLayout::Horizontal, "horizontal"),
+    ] {
+        app.tabs[0].choose_layout(mode);
+        wait(&mut app, &mut preview);
+        if mode == PageLayout::Horizontal {
+            save(&mut app, &mut preview, "strip");
+        }
+        app.tabs[0].turn(true);
+        for frame in 0..=30 {
+            let out = preview.capture(&mut app, &ctx);
+            if std::env::var_os("ASHINA_TURN_FRAMES").is_some() || frame == 12 {
+                preview.save(&ctx, out, &root.join(format!("{prefix}-{frame:02}.png")));
+            }
+            if frame == 12 {
+                assert!(app.tabs[0].turn_animation.is_some());
+            }
+        }
+        assert!(app.tabs[0].turn_animation.is_none());
+    }
+    theme::set_page_curl(false).unwrap();
+    let first = &text[..text.find("# Field notes   /   02").unwrap()];
+    for (name, n) in [("Original.pdf", "24"), ("Revision.pdf", "37")] {
+        app.open_memory(
+            name.into(),
+            convert::text_to_pdf(&first.replace("24", n), true).unwrap(),
+            &ctx,
+        );
+    }
+    wait(&mut app, &mut preview);
+    app.request_compare();
+    use mypdf_milestone0::annotations;
+    let shape = annotations::Annotation::new(
+        0,
+        [47., 173., 222., 192.],
+        annotations::Kind::Rectangle,
+        annotations::Style::default(),
+    );
+    app.tabs[2]
+        .session
+        .as_mut()
+        .unwrap()
+        .commit(vec![shape])
+        .unwrap();
+    app.compare_chooser.as_mut().unwrap().older = Some(comparison::Pick::Tab(app.tabs[1].id));
+    preview.settle(&mut app, &ctx);
+    save(&mut app, &mut preview, "compare-choose");
+    app.compare_chooser = None;
+    app.start_compare(
+        comparison::Pick::Tab(app.tabs[1].id),
+        comparison::Pick::Tab(app.tabs[2].id),
+        &ctx,
+    );
+    app.comparison.as_mut().unwrap().mode = comparison::Mode::Combined;
+    app.inspector = true;
+    wait(&mut app, &mut preview);
+    save(&mut app, &mut preview, "compare");
 }

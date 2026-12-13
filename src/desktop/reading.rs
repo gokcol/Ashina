@@ -1,15 +1,27 @@
 //! Page fitting and reading shortcuts share the actual document viewport.
 use super::*;
+pub(super) use mypdf_milestone0::home::ReadingOptions;
+#[path = "reading/book.rs"]
+pub(super) mod book;
+#[path = "reading/controls.rs"]
+mod controls;
+#[path = "reading/layout.rs"]
+mod layout;
 
 pub(super) const GUTTER: f32 = 12.;
 pub(super) const GAP: f32 = 24.;
 
+// Stable codes used by both saved workspaces and per-file reading state.
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum PageLayout {
     #[default]
-    Continuous,
-    Single,
-    Facing,
+    Continuous = 0,
+    Single = 1,
+    Facing = 2,
+    Horizontal = 3,
+    Book = 4,
+    Grid = 5,
 }
 impl PageLayout {
     pub fn label(self) -> &'static str {
@@ -17,12 +29,18 @@ impl PageLayout {
             Self::Continuous => "Continuous",
             Self::Single => "Single page",
             Self::Facing => "Facing pages",
+            Self::Horizontal => "Horizontal",
+            Self::Grid => "Grid",
+            Self::Book => "Book",
         }
     }
     pub fn from_code(code: u8) -> Self {
         match code {
             1 => Self::Single,
             2 => Self::Facing,
+            3 => Self::Horizontal,
+            4 => Self::Book,
+            5 => Self::Grid,
             _ => Self::Continuous,
         }
     }
@@ -38,7 +56,8 @@ pub(super) struct LayoutKey {
     viewport: egui::Vec2,
     zoom: Zoom,
     mode: PageLayout,
-    single_page: usize,
+    first: usize,
+    options: ReadingOptions,
 }
 
 #[derive(Clone, Copy)]
@@ -133,11 +152,11 @@ impl Tab {
             viewport,
             zoom,
             mode: self.page_layout,
-            single_page: if self.page_layout == PageLayout::Single {
-                self.page
-            } else {
-                0
-            },
+            first: self
+                .page_layout
+                .group(self.page, self.reading_options, viewport)
+                .0,
+            options: self.reading_options,
         };
         if self.document_layout_key == Some(key)
             && let Some(layout) = &self.document_layout
@@ -146,12 +165,13 @@ impl Tab {
         }
         (
             key,
-            Arc::new(Layout::arrange(
+            Arc::new(Layout::arrange_with(
                 &self.pages,
                 key.zoom,
                 key.viewport,
                 key.mode,
-                key.single_page,
+                key.first,
+                key.options,
             )),
         )
     }
@@ -162,6 +182,7 @@ impl Layout {
     pub fn new(pages: &[PageSize], zoom: Zoom, viewport: egui::Vec2) -> Self {
         Self::arrange(pages, zoom, viewport, PageLayout::Continuous, 0)
     }
+    #[cfg(test)]
     pub fn arrange(
         pages: &[PageSize],
         zoom: Zoom,
@@ -169,6 +190,37 @@ impl Layout {
         mode: PageLayout,
         current: usize,
     ) -> Self {
+        Self::arrange_with(
+            pages,
+            zoom,
+            viewport,
+            mode,
+            current,
+            ReadingOptions::default(),
+        )
+    }
+    fn arrange_with(
+        pages: &[PageSize],
+        zoom: Zoom,
+        viewport: egui::Vec2,
+        mode: PageLayout,
+        current: usize,
+        options: ReadingOptions,
+    ) -> Self {
+        if matches!(
+            mode,
+            PageLayout::Horizontal | PageLayout::Grid | PageLayout::Book
+        ) && !pages.is_empty()
+        {
+            return layout::arrange(
+                pages,
+                zoom,
+                viewport,
+                mode,
+                current.min(pages.len() - 1),
+                options,
+            );
+        }
         // The first page is the reference for both fit modes. Keep one
         // scale throughout a mixed-size document; later pages never zoom it.
         let scale = pages.first().map_or(1., |page| {
@@ -285,14 +337,38 @@ impl Viewer {
             }
         }
         let read = self.editor.mode == editing::Mode::Read;
+        if read
+            && tab.grid_return.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            tab.return_to_grid();
+            return;
+        }
+        let next = tab.adjacent(true).unwrap_or(tab.page);
+        let previous = tab.adjacent(false).unwrap_or(tab.page);
+        let rtl = tab.rtl_book();
         for (key, page) in [
-            (egui::Key::PageDown, tab.page + 1),
-            (egui::Key::PageUp, tab.page.saturating_sub(1)),
+            (egui::Key::PageDown, next),
+            (egui::Key::PageUp, previous),
             (egui::Key::Home, 0),
             (egui::Key::End, tab.pages.len().saturating_sub(1)),
-            (egui::Key::ArrowDown, tab.page + 1),
-            (egui::Key::ArrowUp, tab.page.saturating_sub(1)),
+            (egui::Key::ArrowDown, next),
+            (egui::Key::ArrowUp, previous),
+            (egui::Key::ArrowRight, if rtl { previous } else { next }),
+            (egui::Key::ArrowLeft, if rtl { next } else { previous }),
         ] {
+            if matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight)
+                && (!read
+                    || !matches!(
+                        tab.page_layout,
+                        PageLayout::Book
+                            | PageLayout::Grid
+                            | PageLayout::Horizontal
+                            | PageLayout::Single
+                    ))
+            {
+                continue;
+            }
             if !read && matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown) {
                 continue;
             }
@@ -399,6 +475,295 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         (dir, app, ctx)
+    }
+
+    #[test]
+    fn book_cover_rtl_keyboard_animation_and_finger_swipe() {
+        let (_dir, mut app, ctx) = loaded();
+        let size = vec2(1200., 820.);
+        let t = &mut app.tabs[0];
+        assert_eq!(t.page_layout, PageLayout::Continuous);
+        assert!(!theme::page_curl());
+        t.choose_layout(PageLayout::Book);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let layout = app.tabs[0].document_layout.as_ref().unwrap();
+        assert!(layout.rects[0].is_positive() && !layout.rects[1].is_positive());
+        assert!(layout.rects[0].left() > layout.size.x / 2.);
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            key(egui::Key::ArrowRight, egui::Modifiers::NONE),
+        );
+        assert_eq!(app.tabs[0].page, 1);
+        assert!(app.tabs[0].turn_animation.is_none());
+        let r = &app.tabs[0].document_layout.as_ref().unwrap().rects;
+        assert!(r[1].right() < r[2].left());
+        app.tabs[0].reading_options.rtl = true;
+        theme::set_page_curl(true).unwrap();
+        frame(&mut app, &ctx, size, vec![]);
+        let r = &app.tabs[0].document_layout.as_ref().unwrap().rects;
+        assert!(r[2].right() < r[1].left());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.tabs[0]
+            .rasters
+            .keys()
+            .any(|k| k.page == 1 && !k.thumbnail)
+        {
+            assert!(std::time::Instant::now() < end);
+            frame(&mut app, &ctx, size, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            key(egui::Key::ArrowRight, egui::Modifiers::NONE),
+        );
+        assert_eq!(app.tabs[0].page, 0);
+        assert!(app.tabs[0].turn_animation.is_some());
+        theme::set_page_curl(false).unwrap();
+        let center = app.tabs[0].document_view.unwrap().0.center();
+        use egui::TouchPhase::*;
+        for (phase, x) in [(Start, -110.), (Move, -40.), (End, 15.)] {
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::Touch {
+                    device_id: egui::TouchDeviceId(9),
+                    id: egui::TouchId(4),
+                    phase,
+                    pos: center + vec2(x, 0.),
+                    force: None,
+                }],
+            );
+        }
+        frame(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.tabs[0].page, 1);
+        assert!(app.tabs[0].turn_animation.is_none());
+    }
+
+    #[test]
+    fn curl_setting_controls_single_and_horizontal_steps_without_animating_free_scroll() {
+        let (_dir, mut app, ctx) = loaded();
+        let size = vec2(1200., 820.);
+        for mode in [PageLayout::Single, PageLayout::Horizontal] {
+            app.tabs[0].choose_layout(mode);
+            app.tabs[0].jump(0);
+            frame(&mut app, &ctx, size, vec![]);
+            theme::set_page_curl(true).unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                frame(&mut app, &ctx, size, vec![]);
+                if app.tabs[0]
+                    .rasters
+                    .keys()
+                    .any(|k| k.page == 0 && !k.thumbnail)
+                    && app.tabs[0].pending.is_empty()
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < end);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(app.tabs[0].turn_animation.is_none());
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                key(egui::Key::ArrowRight, egui::Modifiers::NONE),
+            );
+            assert_eq!(app.tabs[0].page, 1);
+            assert!(app.tabs[0].turn_animation.is_some(), "{mode:?}");
+            theme::set_page_curl(false).unwrap();
+            frame(&mut app, &ctx, size, vec![]);
+            assert!(app.tabs[0].turn_animation.is_none());
+            frame(
+                &mut app,
+                &ctx,
+                size,
+                key(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+            );
+            assert_eq!(app.tabs[0].page, 0);
+            assert!(app.tabs[0].turn_animation.is_none());
+        }
+    }
+
+    #[test]
+    fn grids_cover_every_page_once_and_fit_mixed_paper_sizes() {
+        let pages: Vec<_> = (0..37)
+            .map(|i| {
+                if i % 3 == 0 {
+                    PageSize {
+                        width: 820.,
+                        height: 580.,
+                    }
+                } else {
+                    PageSize {
+                        width: 595.,
+                        height: 842.,
+                    }
+                }
+            })
+            .collect();
+        for grid in [0, 1, 2, 4, 6, 8, 12, 16] {
+            let options = ReadingOptions {
+                grid,
+                ..Default::default()
+            };
+            for view in [vec2(720., 520.), vec2(1750., 1000.)] {
+                let mut seen = vec![];
+                let mut at = 0;
+                while at < pages.len() {
+                    let layout = Layout::arrange_with(
+                        &pages,
+                        Zoom::Page,
+                        view,
+                        PageLayout::Grid,
+                        at,
+                        options,
+                    );
+                    let group = PageLayout::Grid.group(at, options, view);
+                    assert_eq!(group.0, at);
+                    if grid != 0 {
+                        assert_eq!(group.1, grid as usize);
+                    }
+                    for (i, r) in layout
+                        .rects
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| r.is_positive())
+                    {
+                        assert!(Rect::from_min_size(pos2(0., 0.), view).contains_rect(*r));
+                        assert!(
+                            !layout.rects[..i]
+                                .iter()
+                                .any(|o| o.is_positive() && r.intersects(*o))
+                        );
+                        assert_eq!(layout.page_at(r.center().to_vec2()), i);
+                        seen.push(i);
+                    }
+                    at += group.1;
+                }
+                assert_eq!(seen, (0..pages.len()).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn grid_double_click_escape_and_book_edge_drag() {
+        let (_dir, mut app, ctx) = loaded();
+        let size = vec2(1200., 820.);
+        app.tabs[0].choose_layout(PageLayout::Grid);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let position = |t: &Tab, page: usize| {
+            let (view, offset, _) = t.document_view.unwrap();
+            t.document_layout.as_ref().unwrap().rects[page].translate(view.min.to_vec2() - offset)
+        };
+        let mouse = |app: &mut Viewer, pos, pressed| {
+            frame(
+                app,
+                &ctx,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+        };
+        let pos = position(&app.tabs[0], 2).center();
+        for down in [true, false, true, false] {
+            mouse(&mut app, pos, down);
+        }
+        frame(&mut app, &ctx, size, vec![]);
+        assert_eq!(app.tabs[0].page, 2);
+        assert_eq!(app.tabs[0].page_layout, PageLayout::Single);
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        assert_eq!(app.tabs[0].page_layout, PageLayout::Grid);
+        assert_eq!(app.tabs[0].page, 2);
+        app.tabs[0].jump(0);
+        app.tabs[0].choose_layout(PageLayout::Book);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let pos = position(&app.tabs[0], 0).right_center() - vec2(7., 0.);
+        mouse(&mut app, pos, true);
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(pos - vec2(90., 0.))],
+        );
+        mouse(&mut app, pos - vec2(110., 0.), false);
+        assert_eq!(app.tabs[0].page, 1);
+    }
+
+    #[test]
+    fn horizontal_wheel_and_saved_offset_survive_reopening() {
+        let (_dir, mut app, ctx) = loaded();
+        let size = vec2(1200., 820.);
+        app.tabs[0].choose_layout(PageLayout::Horizontal);
+        app.tabs[0].jump(1);
+        for _ in 0..4 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let tab = &app.tabs[0];
+        let (view, offset, _) = tab.document_view.unwrap();
+        let layout = tab.document_layout.as_ref().unwrap();
+        assert!(
+            layout.rects[0].right() < layout.rects[1].left()
+                && layout.rects[1].right() < layout.rects[2].left()
+        );
+        assert_eq!(tab.page, 1);
+        frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![
+                egui::Event::PointerMoved(view.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -18.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..15 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        let moved = app.tabs[0].document_view.unwrap().1.x;
+        assert!(moved > offset.x + 2., "{moved} {offset:?}");
+        app.remember_reading(&ctx, true);
+        let path = app.tabs[0].path.clone();
+        app.close(0);
+        app.open(path, &ctx);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.tabs[0].document_view.is_none() {
+            assert!(std::time::Instant::now() < end);
+            frame(&mut app, &ctx, size, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for _ in 0..4 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        assert_eq!(app.tabs[0].page_layout, PageLayout::Horizontal);
+        assert_eq!(app.tabs[0].page, 1);
+        assert!((app.tabs[0].document_view.unwrap().1.x - moved).abs() < 2.);
     }
 
     #[test]
@@ -731,8 +1096,11 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&workspace_file).unwrap()).unwrap();
         assert_eq!(
-            saved["tabs"][0]["view"],
-            serde_json::to_value(latest).unwrap()
+            serde_json::from_value::<mypdf_milestone0::home::ReadingState>(
+                saved["tabs"][0]["view"].clone()
+            )
+            .unwrap(),
+            latest
         );
     }
 
@@ -783,7 +1151,7 @@ const READING_SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1
 #[derive(Default)]
 pub(super) struct Memory {
     active: Option<u64>,
-    pending: HashMap<PathBuf, mypdf_milestone0::home::ReadingState>,
+    pub(super) pending: HashMap<PathBuf, mypdf_milestone0::home::ReadingState>,
     pending_since: Option<std::time::Instant>,
     changed: Option<std::time::Instant>,
     written: Option<std::time::Instant>,
@@ -832,6 +1200,16 @@ impl Memory {
     }
 }
 impl Tab {
+    fn reading_left(&self) -> f32 {
+        self.document_view
+            .zip(self.document_layout.as_ref())
+            .and_then(|((view, offset, _), l)| {
+                l.rects.get(self.page).filter(|r| r.is_positive()).map(|r| {
+                    ((offset.x + view.width() * 0.5 - r.center().x) / l.scale * 10.).round() / 10.
+                })
+            })
+            .unwrap_or(0.)
+    }
     fn reading_position(&self) -> (usize, f32) {
         let top = self
             .document_view
@@ -846,7 +1224,7 @@ impl Tab {
         (self.page, top)
     }
     pub(super) fn push_history(&mut self) {
-        let position = self.reading_position();
+        let position = (self.reading_position(), self.reading_left());
         if self.back.last() != Some(&position) {
             self.back.push(position);
         }
@@ -861,8 +1239,9 @@ impl Tab {
         } else {
             self.back.pop()
         };
-        if let Some((page, top)) = destination {
-            let now = self.reading_position();
+        if let Some(((page, top), left)) = destination {
+            let now = (self.reading_position(), self.reading_left());
+            self.jump_left = Some(left);
             if forward {
                 self.back.push(now);
             } else {
@@ -895,20 +1274,23 @@ impl Viewer {
             && tab.jump.is_none()
         {
             let (page, top) = tab.reading_position();
+            let zoom = tab.grid_return.unwrap_or(tab.zoom);
             let state = mypdf_milestone0::home::ReadingState {
                 page,
                 top: (top * 10.).round() / 10.,
-                scale: if let Zoom::Scale(s) = tab.zoom {
+                scale: if let Zoom::Scale(s) = zoom {
                     Some(s)
                 } else {
                     None
                 },
-                fit_page: tab.zoom == Zoom::Page,
-                layout: match tab.page_layout {
-                    PageLayout::Continuous => 0,
-                    PageLayout::Single => 1,
-                    PageLayout::Facing => 2,
+                fit_page: zoom == Zoom::Page,
+                layout: if tab.grid_return.is_some() {
+                    PageLayout::Grid as u8
+                } else {
+                    tab.page_layout as u8
                 },
+                options: tab.reading_options,
+                left: tab.reading_left(),
                 sidebar: self.sidebar,
                 inspector: self.inspector,
             };

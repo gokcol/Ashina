@@ -1,4 +1,5 @@
 //! Portable document worker and searchable glyph geometry for the desktop viewer.
+mod reading;
 use anyhow::{Context as _, Result, bail};
 use hayro::hayro_interpret::{self as interpret, Device, font::Glyph};
 use hayro::hayro_syntax::Pdf;
@@ -370,9 +371,13 @@ struct PaintedRun {
 
 #[derive(Default)]
 struct TextDevice {
+    marked: crate::text_order::MarkedText,
+    non_horizontal: bool,
     result: PageText,
     previous: Option<(hayro::kurbo::Point, hayro::kurbo::Vec2, f32)>,
     glyph_styles: Vec<TextStyle>,
+    positions: Vec<(f32, f32)>,
+    actual_rows: HashMap<usize, Arc<str>>,
     fonts: HashMap<u128, FontStyle>,
     recoveries: HashMap<u128, crate::text_recovery::LigatureRecovery>,
     painted: HashMap<(u64, i32, i32), Vec<PaintedRun>>,
@@ -447,6 +452,7 @@ impl TextDevice {
     }
 
     fn append(&mut self, glyph: &ExtractedGlyph) {
+        self.non_horizontal |= glyph.direction.x < 0.999;
         let mut new_line = self.result.lines.is_empty();
         if let Some((previous, direction, size)) = self.previous {
             let delta = glyph.origin - previous;
@@ -479,6 +485,8 @@ impl TextDevice {
             rect: glyph.rect,
         });
         self.glyph_styles.push(glyph.style.clone());
+        self.positions
+            .push((glyph.origin.x as f32, glyph.end.x as f32));
         if new_line {
             self.result.lines.push(TextLine {
                 range: start..end,
@@ -489,10 +497,17 @@ impl TextDevice {
             line.range.end = end;
             line.left = line.left.min(glyph.origin.x as f32);
         }
+        if let Some(actual) = self.marked.current() {
+            self.actual_rows
+                .entry(self.result.lines.len() - 1)
+                .or_insert(actual);
+        }
         self.previous = Some((glyph.end, glyph.direction, glyph.style.size));
     }
 
     fn finish(mut self) -> PageText {
+        self.logical_rows();
+        self.reading_order();
         for (glyph, style) in self.result.glyphs.iter().zip(self.glyph_styles) {
             match self.result.spans.last_mut() {
                 Some(span) if span.style == style => span.range.end = glyph.range.end,
@@ -507,6 +522,15 @@ impl TextDevice {
 }
 
 impl<'a> Device<'a> for TextDevice {
+    fn begin_marked_content(&mut self, _: &[u8], _: Option<i32>) {
+        self.marked.begin();
+    }
+    fn actual_text(&mut self, bytes: &[u8]) {
+        self.marked.actual(bytes);
+    }
+    fn end_marked_content(&mut self) {
+        self.marked.end();
+    }
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {
         self.last_fill = None;
     }
@@ -584,9 +608,20 @@ impl<'a> Device<'a> for TextDevice {
                 Glyph::Outline(g) => g.advance_width().unwrap_or(500.0) as f64,
                 Glyph::Type3(_) => 500.0,
             };
-            let end = transform * hayro::kurbo::Point::new(advance, 0.0);
+
             let basis = transform * hayro::kurbo::Point::new(0.0, 1000.0) - origin;
-            let axis = transform * hayro::kurbo::Point::new(1000.0, 0.0) - origin;
+            let axis = if run.vertical {
+                -basis
+            } else {
+                transform * hayro::kurbo::Point::new(1000.0, 0.0) - origin
+            };
+            let end = origin
+                + axis
+                    * if run.vertical {
+                        f64::from(-glyph.vertical_advance) / 1000.
+                    } else {
+                        advance / 1000.
+                    };
             let size = basis.hypot() as f32;
             let fallback_bounds = || {
                 (transform * Rect::new(0.0, -200.0, advance.max(200.0), 800.0).to_path(0.1))
@@ -726,6 +761,7 @@ pub enum Event {
         annotations: Vec<crate::annotations::Annotation>,
         capabilities: crate::annotations::Capabilities,
         editing_warning: Option<String>,
+        recovered: bool,
     },
     Indexed {
         page: usize,
@@ -758,16 +794,41 @@ impl Drop for Worker {
         self.alive.store(false, Ordering::Relaxed);
     }
 }
+struct RestrictedView {
+    original: Arc<[u8]>,
+    copy: bool,
+    capabilities: crate::annotations::Capabilities,
+}
+
 impl Worker {
     pub fn open(path: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
-        Self::spawn(Some(path), None, wake)
+        Self::spawn(Some(path), None, None, wake)
     }
     pub fn from_bytes(bytes: Arc<[u8]>, wake: impl Fn() + Send + 'static) -> Self {
-        Self::spawn(None, Some(bytes), wake)
+        Self::spawn(None, Some(bytes), None, wake)
+    }
+    pub(crate) fn restricted(
+        clear: Arc<[u8]>,
+        original: Arc<[u8]>,
+        copy: bool,
+        capabilities: crate::annotations::Capabilities,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        Self::spawn(
+            None,
+            Some(clear),
+            Some(RestrictedView {
+                original,
+                copy,
+                capabilities,
+            }),
+            wake,
+        )
     }
     fn spawn(
         path: Option<PathBuf>,
         bytes: Option<Arc<[u8]>>,
+        restricted: Option<RestrictedView>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (tx, events) = mpsc::sync_channel(2);
@@ -784,7 +845,7 @@ impl Worker {
                     Some(bytes) => bytes,
                     None => read_input(path.as_deref().context("Missing PDF input")?)?,
                 };
-                run_worker(bytes, &rx, &running, &send)
+                run_worker(bytes, &rx, &running, &send, restricted)
             }));
             match outcome {
                 Ok(Err(e)) => send(Event::Failed(format!("{e:#}"))),
@@ -824,19 +885,39 @@ fn read_input(path: &Path) -> Result<Arc<[u8]>> {
     Ok(buffer.into())
 }
 fn run_worker(
-    bytes: Arc<[u8]>,
+    mut bytes: Arc<[u8]>,
     rx: &mpsc::Receiver<RasterKey>,
     alive: &AtomicBool,
     send: &impl Fn(Event),
+    restricted: Option<RestrictedView>,
 ) -> Result<()> {
     if crate::security::needs_password(&bytes) {
         send(Event::PasswordNeeded(bytes));
         return Ok(());
     }
-    let (annotations, capabilities, rendering, editing_warning) =
+    let mut recovered = false;
+    let allow_copy = restricted.as_ref().is_none_or(|view| view.copy);
+    let (annotations, capabilities, rendering, editing_warning) = if let Some(view) = &restricted {
+        (
+            vec![],
+            view.capabilities.clone(),
+            bytes.to_vec(),
+            Some("Protected PDF. Editing and export are unavailable in this session.".to_string()),
+        )
+    } else {
         match lopdf::Document::load_mem(&bytes) {
+            Ok(doc) if doc.is_encrypted() => {
+                send(Event::PasswordNeeded(bytes));
+                return Ok(());
+            }
             Ok(mut doc) => {
                 let caps = crate::annotations::inspect(&doc);
+                if doc.xref_start == 0 && caps.rewritable() {
+                    // Rebase only reconstructed, unsigned files. Keep the damaged input
+                    // on disk until the user has explicitly chosen a destination.
+                    bytes = crate::content::serialize(&mut doc)?.into();
+                    recovered = true;
+                }
                 let annotations = crate::annotations::load(&doc);
                 let rendering = if caps.rewritable() {
                     crate::annotations::clean_render_copy(&bytes, &mut doc)?
@@ -857,7 +938,8 @@ fn run_worker(
                 bytes.to_vec(),
                 Some(format!("Editing is unavailable for this PDF: {e}")),
             ),
-        };
+        }
+    };
     let pdf = open_render_pdf(rendering, &bytes)?;
     if pdf.pages().is_empty() || pdf.pages().len() > 10_000 {
         bail!("The PDF must contain between 1 and 10,000 pages.");
@@ -883,16 +965,17 @@ fn run_worker(
     // A badge reports presence only, never cryptographic validity or trust.
     let signed = capabilities.signed;
     send(Event::Loaded {
-        bytes,
+        bytes: restricted.map_or(bytes, |view| view.original),
         pages: pages.clone(),
         signed,
         annotations,
         capabilities,
         editing_warning,
+        recovered,
     });
     let render_cache = hayro::RenderCache::new();
     let text_cache = interpret::InterpreterCache::new();
-    let mut indexed = 0;
+    let mut indexed = if allow_copy { 0 } else { pages.len() };
     let mut index_bytes = 0;
     let mut index_limited = false;
     let mut index_finished = false;
@@ -1001,6 +1084,12 @@ impl PageRenderer {
             .unwrap_or_else(|_| bytes.to_vec());
         Ok(Self {
             pdf: open_render_pdf(rendering, bytes)?,
+        })
+    }
+    pub(crate) fn page_sizes(&self) -> impl Iterator<Item = PageSize> + '_ {
+        self.pdf.pages().iter().map(|p| {
+            let (width, height) = p.render_dimensions();
+            PageSize { width, height }
         })
     }
     pub fn render(&self, page: usize, scale: f32) -> Result<([usize; 2], Vec<u8>)> {

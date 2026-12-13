@@ -3,6 +3,43 @@
 use super::*;
 use mypdf_milestone0::compare::{Change, Kind};
 
+mod job;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Mode {
+    #[default]
+    Text,
+    Visual,
+    Combined,
+}
+impl Mode {
+    const ALL: [Self; 3] = [Self::Text, Self::Visual, Self::Combined];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Visual => "Visual",
+            Self::Combined => "Combined",
+        }
+    }
+    fn description(self) -> &'static str {
+        match self {
+            Self::Text => "Find added, removed and changed words. For scans, choose Visual.",
+            Self::Visual => {
+                "Compare the appearance of pages, including scans, signatures, drawings and formatting."
+            }
+            Self::Combined => "Show word edits alongside changes to images, signatures and layout.",
+        }
+    }
+}
+fn region_label(change: &Change) -> &'static str {
+    match (change.old_at, change.new_at, change.kind) {
+        (None, Some(_), _) => "Page added",
+        (Some(_), None, _) => "Page removed",
+        (_, _, Kind::Added) => "New visible content",
+        (_, _, Kind::Removed) => "Visible content removed",
+        _ => "Page appearance changed",
+    }
+}
+
 /// A version to compare: an open document or a file.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Pick {
@@ -11,6 +48,7 @@ pub(super) enum Pick {
 }
 /// Choosing the two versions.
 pub(super) struct Chooser {
+    mode: Mode,
     pub older: Option<Pick>,
     pub newer: Option<Pick>,
 }
@@ -18,7 +56,8 @@ pub(super) struct Chooser {
 pub(super) struct Comparison {
     pub older: u64,
     pub newer: u64,
-    job: Option<mpsc::Receiver<Result<Vec<Change>, String>>>,
+    job: Option<job::Job>,
+    pub(super) mode: Mode,
     pub result: Option<Result<Arc<Vec<Change>>, String>>,
     pub selected: Option<usize>,
     /// Scroll both versions (and the list) to the selected change.
@@ -32,6 +71,7 @@ impl Comparison {
             older,
             newer,
             job: None,
+            mode: Mode::Text,
             result: None,
             selected: None,
             reveal: false,
@@ -114,6 +154,14 @@ fn marks(changes: &[Change], side: Side, page: usize) -> Vec<(usize, [f32; 4])> 
     for (index, change) in changes.iter().enumerate() {
         let words = side.words(change);
         if words.is_empty() {
+            if change.is_visual() {
+                if let Some((p, r)) = side.at(change)
+                    && p == page
+                {
+                    out.push((index, r));
+                }
+                continue;
+            }
             // Where the words were taken out or would go.
             if let Some((p, r)) = side.at(change)
                 && p == page
@@ -195,6 +243,7 @@ fn column(
     selected: Option<usize>,
     reveal: bool,
     tick: u64,
+    editor: &mut editing::EditorState,
 ) -> Option<usize> {
     ui.horizontal(|ui| {
         ui.add_space(12.);
@@ -255,6 +304,16 @@ fn column(
                 vec2(size.width * scale, size.height * scale),
             );
             paint_page(ui, tab, page, page_rect, scale, tick);
+            // The regular page worker omits editable overlays, including saved stamps.
+            if let Some(s) = tab.session.as_ref().filter(|s| s.editable) {
+                for a in s
+                    .annotations
+                    .iter()
+                    .filter(|a| a.page == page && !a.object.hidden)
+                {
+                    editing::paint_annotation(editor, ui.ctx(), ui.painter(), page_rect, scale, a);
+                }
+            }
             for (index, r) in marks(changes, side, page) {
                 let mark = Rect::from_min_max(
                     page_rect.min + vec2(r[0], r[1]) * scale,
@@ -267,13 +326,26 @@ fn column(
                 ui.painter().rect_filled(
                     mark,
                     2.,
-                    tint.gamma_multiply(if chosen { 0.42 } else { 0.24 }),
+                    tint.gamma_multiply(if changes[index].is_visual() {
+                        if chosen { 0.17 } else { 0.08 }
+                    } else if chosen {
+                        0.42
+                    } else {
+                        0.24
+                    }),
                 );
-                if chosen {
+                if chosen || changes[index].is_visual() {
                     ui.painter().rect_stroke(
                         mark,
                         2.,
-                        Stroke::new(1.5, tint),
+                        Stroke::new(
+                            if chosen { 2. } else { 1. },
+                            if chosen {
+                                tint
+                            } else {
+                                tint.gamma_multiply(0.65)
+                            },
+                        ),
                         egui::StrokeKind::Outside,
                     );
                 }
@@ -299,7 +371,11 @@ impl Viewer {
                 .map(|t| Pick::Tab(t.id)),
             _ => None,
         };
-        self.compare_chooser = Some(Chooser { older, newer });
+        self.compare_chooser = Some(Chooser {
+            older,
+            newer,
+            mode: Mode::Text,
+        });
     }
 
     fn pick_name(&self, pick: &Pick) -> String {
@@ -339,17 +415,32 @@ impl Viewer {
                 ui.set_width(380.);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
-                    ui::badge(ui.painter(), r, Icon::Compare, ui::Fill::Brand, Color32::WHITE);
+                    ui::badge(
+                        ui.painter(),
+                        r,
+                        Icon::Compare,
+                        ui::Fill::Brand,
+                        Color32::WHITE,
+                    );
                     ui.add_space(12.);
                     ui::title(ui, "Compare documents", 16.);
-                    ui.label(
-                        RichText::new("See two versions side by side, with the words that were added, removed or changed marked on both.")
-                            .size(13.)
-                            .color(theme::muted()),
-                    );
                 });
-                ui.add_space(14.);
-                for (side, title) in [(Side::Older, "Older version"), (Side::Newer, "Newer version")] {
+                ui.add_space(10.);
+                if let Some(i) =
+                    ui::segmented(ui, &Mode::ALL.map(Mode::label), chooser.mode as usize)
+                {
+                    chooser.mode = Mode::ALL[i];
+                }
+                ui.label(
+                    RichText::new(chooser.mode.description())
+                        .size(12.5)
+                        .color(theme::muted()),
+                );
+                ui.add_space(10.);
+                for (side, title) in [
+                    (Side::Older, "Older version"),
+                    (Side::Newer, "Newer version"),
+                ] {
                     let (current, name) = match side {
                         Side::Older => (&mut chooser.older, &names[0]),
                         Side::Newer => (&mut chooser.newer, &names[1]),
@@ -392,11 +483,13 @@ impl Viewer {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
                     ui.allocate_ui(vec2(half, 32.), |ui| {
-                        cancel = ui::dialog_button(ui, "Cancel", ui::DialogTone::Secondary).clicked();
+                        cancel =
+                            ui::dialog_button(ui, "Cancel", ui::DialogTone::Secondary).clicked();
                     });
                     ui.allocate_ui(vec2(half, 32.), |ui| {
                         ui.add_enabled_ui(ready, |ui| {
-                            start = ui::dialog_button(ui, "Compare", ui::DialogTone::Primary).clicked();
+                            start =
+                                ui::dialog_button(ui, "Compare", ui::DialogTone::Primary).clicked();
                         });
                     });
                 });
@@ -429,6 +522,9 @@ impl Viewer {
         if start && ready {
             if let (Some(older), Some(newer)) = (chooser.older, chooser.newer) {
                 self.start_compare(older, newer, ctx);
+                if let Some(c) = &mut self.comparison {
+                    c.mode = chooser.mode;
+                }
             }
         } else if !cancel {
             self.compare_chooser = Some(chooser);
@@ -447,6 +543,10 @@ impl Viewer {
         let (Some(older), Some(newer)) = (tab_of(self, older), tab_of(self, newer)) else {
             return;
         };
+        if older == newer {
+            self.status = Some(("Choose two different documents.".into(), true));
+            return;
+        }
         if let Some(index) = self.tabs.iter().position(|t| t.id == newer) {
             self.active = index;
         }
@@ -477,28 +577,25 @@ impl Viewer {
                     .map(|e| (self.tabs[i].name(), e))
             }) {
                 c.result = Some(Err(format!("{tab} could not be opened. {error}")));
-            } else if [a, b].iter().all(|&i| self.tabs[i].index_done) {
-                let texts = |tab: &Tab| -> Vec<PageText> {
-                    tab.text
-                        .iter()
-                        .map(|t| t.as_deref().cloned().unwrap_or_default())
-                        .collect()
-                };
-                let (old, new) = (texts(&self.tabs[a]), texts(&self.tabs[b]));
-                c.limited = [a, b].iter().any(|&i| self.tabs[i].search_limited)
-                    || old.iter().chain(&new).any(|t| t.limited);
-                let (tx, rx) = mpsc::channel();
-                let wake = ctx.clone();
-                std::thread::spawn(move || {
-                    let result =
-                        std::panic::catch_unwind(|| mypdf_milestone0::compare::compare(&old, &new))
-                            .unwrap_or_else(|_| {
-                                Err("Ashina could not compare these documents.".into())
-                            });
-                    let _ = tx.send(result);
-                    wake.request_repaint();
-                });
-                c.job = Some(rx);
+            } else if [a, b].iter().any(|&i| {
+                self.tabs[i]
+                    .protection
+                    .as_ref()
+                    .is_some_and(|p| p.restricted())
+            }) {
+                c.result = Some(Err(
+                    "Comparison is unavailable for this protected PDF.".into()
+                ));
+            } else if [a, b].iter().all(|&i| {
+                !self.tabs[i].pages.is_empty()
+                    && (c.mode == Mode::Visual || self.tabs[i].index_done)
+            }) {
+                c.limited = c.mode != Mode::Visual
+                    && [a, b].iter().any(|&i| {
+                        self.tabs[i].search_limited
+                            || self.tabs[i].text.iter().flatten().any(|t| t.limited)
+                    });
+                c.job = Some(job::Job::start(&self.tabs[a], &self.tabs[b], c.mode, ctx));
             }
         }
         if let Some(job) = &c.job {
@@ -541,6 +638,7 @@ impl Viewer {
                 .unwrap_or_default()
         });
         let (mut done, mut swap) = (false, false);
+        let mut mode = c.mode;
         egui::TopBottomPanel::top("compare_bar")
             .frame(
                 egui::Frame::new()
@@ -551,13 +649,18 @@ impl Viewer {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(20., 20.), egui::Sense::hover());
                     ui::draw_icon(ui.painter(), r, Icon::Compare, theme::accent());
-                    ui.label(
-                        RichText::new("Compare")
-                            .font(ui::bold(ui, 14.))
-                            .color(theme::ink()),
-                    );
+                    egui::ComboBox::from_id_salt("compare_mode")
+                        .width(112.)
+                        .selected_text(mode.label())
+                        .show_ui(ui, |ui| {
+                            for option in Mode::ALL {
+                                ui.selectable_value(&mut mode, option, option.label())
+                                    .on_hover_text(option.description());
+                            }
+                        });
                     ui.add_space(6.);
-                    ui.add(
+                    ui.add_sized(
+                        [(ui.available_width() - 400.).max(0.), ui::target_size(29.)],
                         egui::Label::new(
                             RichText::new(format!("{}  →  {}", names[0], names[1]))
                                 .size(12.5)
@@ -570,11 +673,9 @@ impl Viewer {
                         done = ui
                             .add(ActionButton::new(Icon::Check, "Done").primary())
                             .clicked();
-                        // Compare replaces the main toolbar. Keep the floating
-                        // change list reachable here after minimizing it.
-                        if panels::Side::Right.floating(ctx)
-                            && panels::Side::Right
-                                .toggle(ui, self.inspector, || Some((Icon::Compare, "Changes")))
+                        // Keep the change list reachable even when its panel is closed.
+                        if panels::Side::Right
+                            .toggle(ui, self.inspector, || Some((Icon::Compare, "Changes")))
                         {
                             self.inspector = !self.inspector;
                         }
@@ -635,7 +736,11 @@ impl Viewer {
                                 ui.add_space(ui.available_height() * 0.4);
                                 ui.spinner();
                                 ui.label(
-                                    RichText::new("Reading both versions…").color(theme::muted()),
+                                    RichText::new(c.job.as_ref().map_or_else(
+                                        || "Reading both versions…".into(),
+                                        job::Job::label,
+                                    ))
+                                    .color(theme::muted()),
                                 );
                             });
                         });
@@ -680,6 +785,7 @@ impl Viewer {
                         selected,
                         reveal,
                         tick,
+                        &mut self.editor,
                     ) {
                         clicked = Some(index);
                     }
@@ -691,9 +797,17 @@ impl Viewer {
         {
             c.select(index);
         }
-        if swap && let Some(c) = &mut self.comparison {
-            let (older, newer) = (c.newer, c.older);
+        if let Some(c) = &mut self.comparison
+            && (swap || mode != c.mode)
+        {
+            let (older, newer) = if swap {
+                (c.newer, c.older)
+            } else {
+                (c.older, c.newer)
+            };
             *c = Comparison::new(older, newer);
+            c.mode = mode;
+            ctx.request_repaint();
             if let Some(index) = self.tabs.iter().position(|t| t.id == newer) {
                 self.active = index;
             }
@@ -734,7 +848,11 @@ impl Viewer {
                 }
                 ui.add_space(8.);
                 if changes.is_empty() {
-                    ui::callout(ui, ui::Tone::Success, "No differences in the text: both versions have the same words in the same order.");
+                    ui::callout(ui, ui::Tone::Success, match c.mode {
+                        Mode::Text=>"Both versions have the same words in the same order.",
+                        Mode::Visual=>"No visible differences found at the comparison resolution.",
+                        Mode::Combined=>"No text or visual differences found at the comparison resolution.",
+                    });
                 }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     for (index, change) in changes.iter().enumerate() {
@@ -752,6 +870,12 @@ impl Viewer {
                                         ui.label(RichText::new(format!("Page {}", change.page() + 1)).size(11.5).color(theme::muted()));
                                     });
                                 });
+                                if change.is_visual() {
+                                    ui.label(region_label(change));
+                                    if let (Some((a,_)),Some((b,_)))=(change.old_at,change.new_at) && a!=b{
+                                        ui.small(format!("Page {} → {}",a+1,b+1));
+                                    }
+                                }
                                 let (old, new) = (change.old_text(), change.new_text());
                                 if !old.is_empty() {
                                     ui.add(egui::Label::new(RichText::new(shorten(&old, 160)).size(12.5).strikethrough().color(theme::danger())).wrap());
@@ -776,7 +900,7 @@ impl Viewer {
                     }
                     ui.add_space(4.);
                     ui.label(
-                        RichText::new("Only text is compared; pictures and formatting are not.")
+                        RichText::new(c.mode.description())
                             .size(11.5)
                             .color(theme::muted()),
                     );
@@ -789,6 +913,68 @@ impl Viewer {
 mod tests {
     use super::*;
     use eframe::App;
+
+    #[test]
+    fn comparison_includes_unsaved_artwork_and_avoids_counting_a_word_twice() {
+        use mypdf_milestone0::{annotations, convert};
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        for n in ["24", "37"] {
+            app.open_memory(
+                format!("{n}.pdf").into(),
+                convert::text_to_pdf(&format!("Counted {n} nests"), false).unwrap(),
+                &ctx,
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let frame = |app: &mut Viewer| {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 800.))),
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        while app.tabs.iter().any(|t| !t.index_done) {
+            frame(&mut app);
+        }
+        let newer = app.tabs[1].session.as_mut().unwrap();
+        let mark = annotations::Annotation::new(
+            0,
+            [100., 320., 200., 400.],
+            annotations::Kind::Rectangle,
+            annotations::Style::default(),
+        );
+        newer.commit(vec![mark]).unwrap();
+        let older = app.tabs[0].id;
+        let newer = app.tabs[1].id;
+        for mode in [Mode::Visual, Mode::Combined] {
+            app.start_compare(Pick::Tab(older), Pick::Tab(newer), &ctx);
+            app.comparison.as_mut().unwrap().mode = mode;
+            while app.comparison.as_ref().unwrap().result.is_none() {
+                frame(&mut app);
+            }
+            let session = app.comparison.as_ref().unwrap();
+            let changes = session.result.as_ref().unwrap().as_ref().unwrap();
+            assert!(
+                changes
+                    .iter()
+                    .any(|c| c.is_visual() && c.new_at.unwrap().1[1] > 300.)
+            );
+            if mode == Mode::Combined {
+                assert_eq!(changes.len(), 2, "{changes:?}");
+                assert_eq!(changes[0].old_text(), "24");
+                assert_eq!(changes[0].new_text(), "37");
+            } else {
+                assert!(changes.iter().all(Change::is_visual));
+            }
+            assert_eq!(session.selected, Some(0));
+            assert!(app.tabs[1].session.as_ref().unwrap().dirty());
+        }
+    }
 
     #[test]
     fn two_versions_are_compared_side_by_side_and_changes_can_be_stepped() {

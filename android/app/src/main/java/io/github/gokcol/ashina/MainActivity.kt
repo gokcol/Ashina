@@ -316,6 +316,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(-1, dp(50)))
             addView(button("New blank PDF", R.drawable.ic_new_file, Control.OUTLINED) { blank() },
                 LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
+            addView(button("Privacy policy", R.drawable.ic_lock) { showPrivacyPolicy() })
         }
         return ScrollView(this).apply {
             isFillViewport = true
@@ -836,7 +837,14 @@ class MainActivity : Activity() {
                     }
                 })
             }
+            add(MenuAction("Privacy policy", R.drawable.ic_lock) { showPrivacyPolicy() })
         })
+    }
+
+    private fun showPrivacyPolicy() {
+        val policy = assets.open("privacy-policy.txt").bufferedReader().use { it.readText().trimEnd() }
+        AlertDialog.Builder(this).setTitle("Privacy policy").setMessage(policy)
+            .setPositiveButton("Done", null).show()
     }
 
     private fun share() {

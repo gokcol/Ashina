@@ -7,3 +7,5 @@ Upstream: hayro-interpret 0.8.0, licensed under MIT or Apache-2.0 (original lice
 Embedded font handling and CFF/Symbol/Dingbats lookup are unchanged. The regression is in `tests/render_font_fallback.rs`.
 
 `OutlineGlyph::font_name` also exposes the original PostScript font name through the existing font variants, including standard Type1/nonembedded fonts. MyPDF uses this metadata to retain clipboard font styling and to require an exact font identity before verifying a damaged ligature mapping against local glyph outlines. These accessors do not change rendering or the embedded font bytes. Clipboard extraction regressions are in `tests/viewer_copy.rs`.
+
+The text device now receives the writing direction of a glyph run, the font’s vertical advances, and an optional callback with inline `ActualText` bytes. Ashina uses these for column geometry and logical text ordering. Other devices may ignore the callback. The desktop round trips in [multilingual.rs](../../src/desktop/tests/multilingual.rs) exercise these additions.

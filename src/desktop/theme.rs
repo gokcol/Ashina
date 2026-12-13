@@ -543,6 +543,7 @@ thread_local! {
     static STYLE: Cell<Style> = const { Cell::new(Style::Studio) };
     static ICON_STYLE: Cell<IconStyle> = const { Cell::new(IconStyle::Selective) };
     static PANEL_TINT: Cell<PanelTint> = const { Cell::new(PanelTint::SoftGray) };
+    static PAGE_CURL: Cell<bool> = const { Cell::new(false) };
     static TOUCH_TARGET: Cell<f32> = const { Cell::new(0.) };
     static DENSITY: Cell<Density> = const { Cell::new(Density::Compact) };
     static DARK_MODE: Cell<bool> = const { Cell::new(false) };
@@ -568,6 +569,14 @@ pub(super) fn set_icon_style(style: IconStyle) {
 }
 pub(super) fn panel_tint() -> PanelTint {
     PANEL_TINT.with(Cell::get)
+}
+pub(super) fn page_curl() -> bool {
+    PAGE_CURL.with(Cell::get)
+}
+pub(super) fn set_page_curl(enabled: bool) -> anyhow::Result<()> {
+    save_current("page_turn", if enabled { "curl" } else { "off" })?;
+    PAGE_CURL.with(|v| v.set(enabled));
+    Ok(())
 }
 pub(super) fn set_panel_tint(tint: PanelTint) -> anyhow::Result<()> {
     save_current("floating_panel_tint", tint.key())?;
@@ -702,7 +711,11 @@ pub(super) fn restore_preferences() -> ThemePreference {
     set_icon_style(decode_icon_style(&value));
     set_density(decode_density(&value));
     PANEL_TINT.with(|s| s.set(decode_panel_tint(&value)));
+    PAGE_CURL.with(|s| s.set(decode_page_curl(&value)));
     preference
+}
+fn decode_page_curl(value: &serde_json::Value) -> bool {
+    value.get("page_turn").and_then(|v| v.as_str()) == Some("curl")
 }
 fn decode_icon_style(value: &serde_json::Value) -> IconStyle {
     IconStyle::from_key(
@@ -877,6 +890,20 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    #[test]
+    fn page_curl_requires_opt_in_and_survives_style_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!decode_page_curl(&serde_json::Value::Null));
+        assert!(!decode_page_curl(
+            &serde_json::json!({"page_turn":"unknown"})
+        ));
+        for effect in ["curl", "off"] {
+            save_field(dir.path(), "page_turn", effect).unwrap();
+            save_field(dir.path(), "style", "sage").unwrap();
+            let value = super::super::preferences::load(dir.path(), "interface.json").unwrap();
+            assert_eq!(decode_page_curl(&value), effect == "curl");
         }
     }
     #[test]

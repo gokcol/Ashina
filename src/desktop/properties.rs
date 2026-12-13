@@ -99,7 +99,7 @@ impl Viewer {
                         egui::Grid::new("document_details").num_columns(2).spacing([14., 6.]).show(ui, |ui| {
                             let page = tab.pages.get(tab.page);
                             let size = page.map(|p| format!("{:.1} × {:.1} mm ({:.0} × {:.0} pt)", p.width*25.4/72., p.height*25.4/72., p.width, p.height)).unwrap_or_default();
-                            let protection = if tab.signed || tab.signed_original.is_some() { "Digitally signed — metadata is read-only" } else if tab.password.is_some() { "Password protected — unlocked for this session" } else if writable { "No encryption; document editing allowed" } else { "Document is read-only" };
+                            let protection = if tab.signed || tab.signed_original.is_some() { "Digitally signed — metadata is read-only" } else if tab.protection.as_ref().is_some_and(|p| p.restricted()) { "Password protected — read-only" } else if tab.protection.is_some() { "Password protected — unlocked for this session" } else if writable { "No encryption; document editing allowed" } else { "Document is read-only" };
                             for (label, value) in [
                                 ("PDF version",p.version.clone()),
                                 ("Pages",tab.pages.len().to_string()),

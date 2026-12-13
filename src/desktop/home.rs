@@ -1597,6 +1597,7 @@ mod tests {
         std::fs::write(&saved, &bytes).unwrap();
         app.save_tx
             .send(Ok(save::Completed {
+                protection: None,
                 path: saved.clone(),
                 id,
                 revision: 0,

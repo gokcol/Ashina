@@ -1,4 +1,6 @@
-use anyhow::{Context, Result};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use anyhow::Context;
+use anyhow::Result;
 use image::RgbaImage;
 
 #[cfg(target_os = "macos")]

@@ -2,6 +2,17 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.5.0",
+      "changes": [
+        "Compare two PDFs side by side in Tools → Compare Documents. Choose Text, Visual or Combined and step through changes to words, images, scans and layout.",
+        "Open Page layout beside the zoom controls. Scroll horizontally, read a book with a separate cover or fit up to 16 pages in a grid. Vertical scrolling remains the default.",
+        "Turn on Animate page turns in Settings → Appearance → Reading for a paper curl in Book, Single page and Horizontal views. It starts off.",
+        "Ashina remembers your position, zoom and layout separately for each PDF, even when you clear Recents.",
+        "Text selection and editing handle more multilingual documents. Ashina checks whether the original text and fonts support a reliable edit.",
+        "Improved handling of password-protected documents, restricted permissions and saving encrypted PDFs."
+      ]
+    },
+    {
       "version": "3.3.0",
       "changes": [
         "Float Navigation or Inspector over the PDF using the pin in its header. Both panels start docked. Move and resize each one independently, and Ashina remembers your layout.",

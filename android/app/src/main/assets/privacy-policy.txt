@@ -1,0 +1,17 @@
+Ashina for Android privacy policy
+Effective 29 November 2026 · Version 1.1.1
+Developer: Orhan Gökçöl
+
+Files and data
+Ashina processes the PDFs you open or create on your device. It reads PDF contents and file names to display and search documents, store open tabs and reading positions, and save changes such as notes, handwritten signatures, and form entries. Documents and edits may contain personal or sensitive information.
+
+Ashina has no user accounts, advertising, usage analytics, or automatic crash reporting. The developer does not receive your documents, edits, or usage data through Ashina.
+
+Sharing, saving, and printing
+When you choose Share or Print, Android hands the PDF to the app or print service you select. When you save a copy or open a PDF from a cloud provider in Android Files, that provider may handle the file under its own privacy policy.
+
+Storage and deletion
+Ashina keeps working copies, document names, and reading positions in app-private storage protected by Android. Working copies are kept while their tabs remain open, including across restarts. Closing a tab removes its working copy and reading position. Temporary sharing and printing copies are kept in the app cache. Clear Ashina’s storage in Android Settings or uninstall Ashina to remove local app data. Copies you saved, shared, or printed remain at their destinations.
+
+Privacy questions
+Contact the developer through https://github.com/gokcol/Ashina/issues. Issues are public, so keep private files and information out of your message. GitHub handles information you post according to its own privacy policy.

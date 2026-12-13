@@ -59,6 +59,11 @@ pub enum Event {
     Cancelled,
 }
 
+#[cfg(any(
+    test,
+    target_os = "windows",
+    all(target_os = "macos", mypdf_apple_translation)
+))]
 impl Event {
     fn terminal(&self) -> bool {
         matches!(self, Self::Finished | Self::Failed(_) | Self::Cancelled)

@@ -3475,6 +3475,22 @@ pub(super) fn appearance_settings(ui: &mut egui::Ui) {
         );
     });
     ui.add_space(6.);
+    settings_group(ui, Icon::Read, "Reading", |ui| {
+        let mut enabled = theme::page_curl();
+        if ui.checkbox(&mut enabled, "Animate page turns").changed() {
+            let error = theme::set_page_curl(enabled)
+                .err()
+                .map(|e| format!("Could not save page turns: {e}"));
+            ui.ctx().data_mut(|d| d.insert_temp(error_id, error));
+            ui.ctx().request_repaint();
+        }
+        ui.label(
+            RichText::new("Curl the page in Book, Single page and Horizontal views.")
+                .small()
+                .color(theme::muted()),
+        );
+    });
+    ui.add_space(6.);
     settings_group(ui, Icon::Shapes, "Icon colors", |ui| {
         let columns = if ui.available_width() >= 530. { 3 } else { 1 };
         let width = (ui.available_width() - 8. * (columns - 1) as f32) / columns as f32;

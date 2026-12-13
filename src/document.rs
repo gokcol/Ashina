@@ -37,6 +37,9 @@ pub struct TextRun {
 /// bounding box alone cannot distinguish a word gap from a narrow digit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunLayout {
+    pub vertical: bool,
+    #[serde(skip)]
+    pub actual_text: Option<std::sync::Arc<str>>,
     pub text: String,
     pub origin: [f32; 2],
     pub end: [f32; 2],
@@ -102,6 +105,105 @@ fn shown_bytes(op: &Operation) -> Result<Option<Vec<u8>>> {
         ),
         _ => None,
     })
+}
+
+/// Do not leave a stale accessibility string over deleted/replaced text.
+/// A shared ActualText span can only be replaced as one unit. Keep MCIDs,
+/// clipping, and other marked-content properties in place.
+pub(crate) fn clear_replaced_text(
+    ops: &mut [Operation],
+    selected: &std::collections::HashSet<usize>,
+) -> Result<()> {
+    let mut stack = Vec::new();
+    let mut count = 0;
+    let mut replaced = 0;
+    for i in 0..ops.len() {
+        let op = &ops[i];
+        match op.operator.as_str() {
+            "BDC" | "BMC" => stack.push((i, count, replaced)),
+            "EMC" => {
+                if let Some((start, total, edits)) = stack.pop()
+                    && edits != replaced
+                    && let Some(Object::Dictionary(props)) = ops[start].operands.get_mut(1)
+                    && props.has(b"ActualText")
+                {
+                    ensure!(
+                        count - total == replaced - edits,
+                        "This line shares a text description. Select the complete line to edit it safely."
+                    );
+                    props.remove(b"ActualText");
+                }
+            }
+            "Tj" | "TJ" | "'" | "\"" if shown_bytes(op)?.is_some_and(|v| !v.is_empty()) => {
+                count += 1;
+                if selected.contains(&i) {
+                    replaced += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    ensure!(
+        !stack.iter().any(|&(start, _, edits)| edits != replaced
+            && ops[start]
+                .operands
+                .get(1)
+                .and_then(|o| o.as_dict().ok())
+                .is_some_and(|d| d.has(b"ActualText"))),
+        "The text description is incomplete. Cannot safely replace this text."
+    );
+    Ok(())
+}
+
+fn vertical_codes(name: &[u8], old: &str, text: &str) -> Result<()> {
+    ensure!(
+        name.starts_with(b"Uni") && (name.ends_with(b"-UCS2-V") || name.ends_with(b"-UTF16-V")),
+        "This vertical font has no supported Unicode mapping. The original text is unchanged."
+    );
+    ensure!(
+        text.is_empty() || old.chars().count() == text.chars().count(),
+        "Keep the same number of characters to preserve vertical spacing."
+    );
+    ensure!(
+        unicode_codes_mapped(name, text),
+        "This vertical font cannot display one of the replacement characters."
+    );
+    Ok(())
+}
+
+fn unicode_codes_mapped(name: &[u8], text: &str) -> bool {
+    use hayro::hayro_interpret::hayro_cmap::{CMap, CMapName};
+    let resolver = crate::render_fonts::settings().cmap_resolver;
+    let Some(data) = resolver(CMapName::from_bytes(name)) else {
+        return false;
+    };
+    let Some(cmap) = CMap::parse(data, move |n| resolver(n)) else {
+        return false;
+    };
+    text.chars().all(|c| {
+        c.len_utf16() == 1
+            && cmap
+                .lookup_cid_code(c as u32, 2)
+                .is_some_and(|cid| cid != 0)
+    })
+}
+
+fn replace_vertical_array(op: &mut Operation, codes: &[u8]) -> Result<()> {
+    let array = op.operands[0].as_array_mut()?;
+    let mut rest = codes;
+    for obj in array {
+        if let Object::String(data, _) = obj {
+            ensure!(
+                data.len().is_multiple_of(2) && data.len() <= rest.len(),
+                "Unsupported vertical glyph spacing"
+            );
+            let len = data.len();
+            data.copy_from_slice(&rest[..len]);
+            rest = &rest[data.len()..];
+        }
+    }
+    ensure!(rest.is_empty(), "Vertical text length changed");
+    Ok(())
 }
 
 pub fn text_runs(bytes: &[u8], page: u32) -> Result<Vec<TextRun>> {
@@ -244,19 +346,39 @@ pub fn replace_text_object_reporting(
         selected.text == expected,
         "The text changed; select it again before editing"
     );
+    ensure!(
+        !crate::text_order::unsafe_to_edit(expected)
+            && !crate::text_order::unsafe_to_edit(replacement),
+        "This text contains unsupported or unmapped characters. The original text is unchanged."
+    );
+    clear_replaced_text(&mut content.operations, &[index].into_iter().collect())?;
     let seen: std::collections::HashSet<char> = runs
         .iter()
         .filter(|r| r.font == selected.font)
         .flat_map(|r| r.text.chars())
         .collect();
-    let own = {
+    let (own, vertical) = {
         let fonts = doc.get_page_fonts(page_id)?;
         let font = fonts
             .get(selected.font.as_bytes())
             .context("font disappeared")?;
         let encoding = font.get_font_encoding(&doc)?;
+        let name = font
+            .get_deref(b"Encoding", &doc)
+            .and_then(Object::as_name)
+            .unwrap_or_default();
+        let vertical = name.ends_with(b"-V");
+        if vertical {
+            vertical_codes(name, expected, replacement)?;
+        }
         let encoded = encoding.string_to_bytes(replacement);
-        (encoding.bytes_to_string(&encoded)? == replacement
+        let supported =
+            vertical || !name.starts_with(b"Uni") || unicode_codes_mapped(name, replacement);
+        let reuse = supported
+            && !crate::unicode_text::complex(replacement)
+            && encoding
+                .bytes_to_string(&encoded)
+                .is_ok_and(|s| s == replacement)
             && crate::unicode_text::missing_glyphs(
                 &doc,
                 font,
@@ -264,19 +386,28 @@ pub fn replace_text_object_reporting(
                 &seen,
                 replacement,
             )
-            .is_empty())
-        .then_some(encoded)
+            .is_empty();
+        ensure!(
+            !vertical || reuse,
+            "Cannot replace vertical text without its original font."
+        );
+        (reuse.then_some(encoded), vertical)
     };
     let first = selected.operator_index;
     let mut families = vec![];
+    let mut painted = replacement.to_owned();
     let inserted = match own {
         Some(encoded) => {
             let op = &mut content.operations[first];
-            let value = Object::String(encoded, StringFormat::Hexadecimal);
-            match op.operator.as_str() {
-                "TJ" => op.operands = vec![Object::Array(vec![value])],
-                "\"" => op.operands[2] = value,
-                _ => op.operands[0] = value,
+            if vertical && op.operator == "TJ" && !encoded.is_empty() {
+                replace_vertical_array(op, &encoded)?;
+            } else {
+                let value = Object::String(encoded, StringFormat::Hexadecimal);
+                match op.operator.as_str() {
+                    "TJ" => op.operands = vec![Object::Array(vec![value])],
+                    "\"" => op.operands[2] = value,
+                    _ => op.operands[0] = value,
+                }
             }
             1
         }
@@ -284,6 +415,7 @@ pub fn replace_text_object_reporting(
             use crate::unicode_text::{Preferred, Writer};
             let mut writer = Writer::new(&Preferred::LikePdfFont(selected.base_font.clone()))?;
             let line = writer.shape(replacement)?;
+            painted = line.painted();
             let ids = writer.embed(&mut doc)?;
             let mut resources = crate::content::resources(&doc, page_id)?;
             let mut fonts = doc
@@ -341,28 +473,16 @@ pub fn replace_text_object_reporting(
     let stream = doc.add_object(Stream::new(Dictionary::new(), content.encode()?));
     doc.get_dictionary_mut(page_id)?.set("Contents", stream);
     let output = crate::content::serialize(&mut doc)?;
-    // Read the new text back. Right-to-left and complex scripts extract in visual
-    // or cluster order, so for those every character must be present instead.
+    // Compare exact ordered cluster labels. Sorting or deduplicating would
+    // accept transposed words, missing repeats and broken character maps.
     let shown: String = text_runs(&output, page)?
         .iter()
         .filter(|r| (first..first + inserted).contains(&r.operator_index))
         .map(|r| r.text.as_str())
         .collect();
-    let written = crate::unicode_text::visible(replacement);
-    let sorted = |text: &str| {
-        // Glyphs inside reordered clusters may have no Unicode value of their own.
-        let mut chars: Vec<char> = text
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '\u{FFFD}')
-            .collect();
-        chars.sort_unstable();
-        chars.dedup();
-        chars
-    };
     ensure!(
-        shown == written
-            || crate::unicode_text::complex(replacement) && sorted(&shown) == sorted(&written),
-        "saved replacement failed verification"
+        shown == painted,
+        "Cannot verify the exact text in this font. The original is unchanged."
     );
     Ok((output, families))
 }

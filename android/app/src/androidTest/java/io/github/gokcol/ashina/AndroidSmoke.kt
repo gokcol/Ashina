@@ -102,9 +102,46 @@ class AndroidSmoke : Instrumentation() {
         } finally {
             bitmap.recycle()
         }
+
+        // A reproducible sequence through the actual Kotlin -> JNI -> PDF path.
+        // Track page identity independently of the current page index.
+        val random = kotlin.random.Random(431)
+        val sizes = call("inspect").getJSONArray("sizes")
+        val expected = MutableList(2) { page ->
+            val size = sizes.getJSONArray(page)
+            size.getDouble(0) to size.getDouble(1)
+        }
+        var reviewerPage = 1
+        repeat(12) { step ->
+            if (random.nextBoolean()) {
+                edit("reorder", "order" to JSONArray("[1,0]"))
+                expected.reverse()
+                reviewerPage = 1 - reviewerPage
+            } else {
+                val page = random.nextInt(2)
+                edit("rotate", "page" to page, "clockwise" to random.nextBoolean())
+                expected[page] = expected[page].second to expected[page].first
+            }
+            val reopened = call("inspect")
+            val actual = reopened.getJSONArray("sizes")
+            check(actual.length() == expected.size)
+            expected.forEachIndexed { index, size ->
+                val pair = actual.getJSONArray(index)
+                check(pair.getDouble(0) == size.first && pair.getDouble(1) == size.second) {
+                    "Unexpected page dimensions at step $step"
+                }
+            }
+            check(reopened.getJSONArray("notes").getJSONObject(0).getInt("page") == reviewerPage)
+            check(field("Reviewer").getJSONArray("widgets").getJSONObject(0).getInt("page") == reviewerPage)
+            check(field("Reviewer").getString("value") == "Gökçöl")
+        }
     }
 
     private fun activitySmoke(original: File) {
+        val prefs = targetContext.getSharedPreferences("document", Activity.MODE_PRIVATE)
+        check(JSONArray(prefs.getString("tabs", "[]")).length() == 0) {
+            "AndroidSmoke needs a clean test profile with no open documents"
+        }
         val shared = File(targetContext.cacheDir, "shared").apply { mkdirs() }
         fun shareUri(label: String): Pair<File, Uri> {
             val name = "${UUID.randomUUID()}.pdf"
@@ -131,7 +168,6 @@ class AndroidSmoke : Instrumentation() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
         var activity = launch()
-        val prefs = targetContext.getSharedPreferences("document", Activity.MODE_PRIVATE)
         waitUntil("workspace restore") { prefs.contains("tabs") }
         addMonitor(monitor)
         try {
@@ -230,6 +266,11 @@ class AndroidSmoke : Instrumentation() {
         check(partial.errors.size == 1)
         check(partial.view.tabs.map { it.title } == listOf("Android-QA.pdf", "Packet.pdf"))
         check(partial.view.tabs.first().dirty)
+
+        // Only the two synthetic documents exist in this fresh test profile.
+        // Close them so a second invocation starts with the same state.
+        partial.view.tabs.map { it.id }.forEach { workspace.close(it) }
+        listOf(first, packet, invalid).forEach { it.delete() }
     }
 
     @Suppress("DEPRECATION")

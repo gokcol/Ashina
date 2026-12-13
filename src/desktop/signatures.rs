@@ -243,6 +243,7 @@ impl Tab {
         self.zoom = source.zoom;
         self.scale = source.scale;
         self.page_layout = source.page_layout;
+        self.reading_options = source.reading_options;
         self.view_preferences = source.view_preferences.clone();
         self.document_view = source.document_view;
         self.document_layout = source.document_layout.clone();

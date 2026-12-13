@@ -391,6 +391,17 @@ pub fn apply(bytes: &[u8], operation: &Operation) -> Result<Vec<u8>> {
         old_geometry.len() == ids.len(),
         "The PDF has inconsistent page trees"
     );
+    let mut labels = crate::navigation_edit::PageLabels::default();
+    let structural = matches!(
+        operation,
+        Operation::Reorder(_)
+            | Operation::Delete(_)
+            | Operation::InsertBlank { .. }
+            | Operation::InsertPdf { .. }
+    );
+    if structural {
+        labels.capture(&doc, &ids)?;
+    }
     let mut geometry_changed = false;
     match operation {
         Operation::Reorder(order) => {
@@ -444,6 +455,7 @@ pub fn apply(bytes: &[u8], operation: &Operation) -> Result<Vec<u8>> {
             );
             other.renumber_objects_with(doc.max_id + 1);
             let additional: Vec<_> = other.get_pages().into_values().collect();
+            labels.capture(&other, &additional)?;
             // Import page graphs, not the second document's catalog, scripts or field hierarchy.
             for &id in &additional {
                 other.get_dictionary_mut(id)?.remove(b"Parent");
@@ -539,9 +551,9 @@ pub fn apply(bytes: &[u8], operation: &Operation) -> Result<Vec<u8>> {
             // metadata and appearances exactly as they were, including widgets.
         }
     }
-    // Resizing keeps the page tree and labels: no page was inserted or moved.
-    if !matches!(operation, Operation::Resize { .. }) {
+    if structural {
         set_tree(&mut doc, &ids)?;
+        labels.apply(&mut doc, &ids)?;
     }
     let result = serialize(&mut doc)?;
     if geometry_changed && !managed.is_empty() {
@@ -623,6 +635,8 @@ pub fn extract(bytes: &[u8], pages: &[usize]) -> Result<Vec<u8>> {
     let mut doc = read_source(bytes)?;
     let ids = materialize(&mut doc)?;
     selection(pages, ids.len())?;
+    let mut labels = crate::navigation_edit::PageLabels::default();
+    labels.capture(&doc, &ids)?;
     let kept: Vec<_> = pages.iter().map(|i| ids[*i]).collect();
     let removed: Vec<ObjectId> = ids
         .iter()
@@ -643,6 +657,7 @@ pub fn extract(bytes: &[u8], pages: &[usize]) -> Result<Vec<u8>> {
     let root = doc.add_object(catalog);
     doc.trailer.set("Root", root);
     set_tree(&mut doc, &kept)?;
+    labels.apply(&mut doc, &kept)?;
     serialize(&mut doc)
 }
 
@@ -671,4 +686,37 @@ pub fn parse_range(text: &str, count: usize) -> Result<Vec<usize>> {
     }
     ensure!(!result.is_empty(), "Select at least one page");
     Ok(result.into_iter().collect())
+}
+
+/// Stage the complete split and publish only into a freshly reserved folder.
+/// Both temporary directories clean up on early returns, including failed moves.
+pub fn split_into(
+    bytes: &[u8],
+    every: usize,
+    destination: &std::path::Path,
+    stem: &str,
+) -> Result<(std::path::PathBuf, usize)> {
+    ensure!(
+        every > 0 && !stem.is_empty() && !stem.contains(['/', '\\']),
+        "Invalid split name or page count"
+    );
+    let count = read_source(bytes)?.get_pages().len();
+    let staging = tempfile::Builder::new()
+        .prefix(".ashina-split-")
+        .tempdir_in(destination)?;
+    let all: Vec<_> = (0..count).collect();
+    for (i, chunk) in all.chunks(every).enumerate() {
+        crate::write_new(
+            &staging.path().join(format!("{stem}-{:03}.pdf", i + 1)),
+            &extract(bytes, chunk)?,
+        )?;
+    }
+    let folder = tempfile::Builder::new()
+        .prefix(&format!("{stem}-split-"))
+        .tempdir_in(destination)?;
+    for entry in std::fs::read_dir(staging.path())? {
+        let entry = entry?;
+        std::fs::rename(entry.path(), folder.path().join(entry.file_name()))?;
+    }
+    Ok((folder.keep(), count.div_ceil(every)))
 }

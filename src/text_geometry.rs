@@ -99,6 +99,7 @@ pub fn runs(bytes: &[u8], page: u32) -> Result<Vec<crate::document::TextRun>> {
         crate::render_fonts::settings(),
     );
     let mut device = Geometry {
+        marked: Default::default(),
         boxes: HashMap::new(),
         glyphs: HashMap::new(),
         spacing,
@@ -134,6 +135,8 @@ fn number(op: &Operation, index: usize) -> f32 {
 }
 
 struct PositionedText {
+    vertical: bool,
+    actual_text: Option<std::sync::Arc<str>>,
     text: Option<String>,
     origin: [f32; 2],
     end: [f32; 2],
@@ -146,6 +149,8 @@ impl PositionedText {
     fn layout(&self, spaces: &HashMap<u128, f32>) -> crate::document::RunLayout {
         crate::document::RunLayout {
             text: self.text.clone().unwrap_or_default(),
+            vertical: self.vertical,
+            actual_text: self.actual_text.clone(),
             origin: self.origin,
             end: self.end,
             direction: self.direction,
@@ -168,7 +173,7 @@ fn collected_layout(
     let mut text = original.to_owned();
     // Glyph Unicode may be unavailable or differ for ligatures/custom encodings.
     // Never replace decoded operator contents with an unverified transcription.
-    if plain.as_deref() == Some(original) {
+    if !first.vertical && plain.as_deref() == Some(original) {
         text.clear();
         let mut previous: Option<crate::document::RunLayout> = None;
         for glyph in glyphs {
@@ -179,7 +184,7 @@ fn collected_layout(
             {
                 text.push(' ');
             }
-            text.push_str(&layout.text);
+            text.push_str(&crate::text_order::physical_glyph(&layout.text));
             previous = Some(layout);
         }
     }
@@ -191,6 +196,7 @@ fn collected_layout(
 }
 
 struct Geometry {
+    marked: crate::text_order::MarkedText,
     boxes: HashMap<usize, (Rect, f32)>,
     glyphs: HashMap<usize, Vec<Option<PositionedText>>>,
     spacing: HashMap<usize, [f32; 2]>,
@@ -198,6 +204,15 @@ struct Geometry {
     count: usize,
 }
 impl<'a> Device<'a> for Geometry {
+    fn begin_marked_content(&mut self, _: &[u8], _: Option<i32>) {
+        self.marked.begin();
+    }
+    fn actual_text(&mut self, bytes: &[u8]) {
+        self.marked.actual(bytes);
+    }
+    fn end_marked_content(&mut self) {
+        self.marked.end();
+    }
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
@@ -234,12 +249,23 @@ impl<'a> Device<'a> for Geometry {
                 interpret::hayro_cmap::BfString::String(s) => s,
             });
             let positioned = match &**glyph {
-                Glyph::Outline(g) => g.advance_width().and_then(|advance| {
+                Glyph::Outline(g) => (if run.vertical {
+                    Some(-glyph.vertical_advance)
+                } else {
+                    g.advance_width()
+                })
+                .and_then(|advance| {
                     let [character, word] = self.spacing.get(&id).copied()?;
-                    let axis = transform * Point::new(1., 0.) - origin;
+                    let axis = transform
+                        * (if run.vertical {
+                            Point::new(0., -1.)
+                        } else {
+                            Point::new(1., 0.)
+                        })
+                        - origin;
                     let units_to_page = axis.hypot() as f32;
                     if !advance.is_finite()
-                        || advance <= 0.
+                        || advance < 0.
                         || !units_to_page.is_finite()
                         || units_to_page <= 0.
                     {
@@ -249,15 +275,14 @@ impl<'a> Device<'a> for Geometry {
                     if space {
                         self.font_spaces.insert(g.font_cache_key(), advance);
                     }
-                    let end = transform
-                        * Point::new(
-                            (advance + character + if space { word } else { 0. }) as f64,
-                            0.,
-                        );
+                    let end = origin
+                        + axis * f64::from(advance + character + if space { word } else { 0. });
                     if !origin.is_finite() || !end.is_finite() {
                         return None;
                     }
                     Some(PositionedText {
+                        vertical: run.vertical,
+                        actual_text: self.marked.current(),
                         text: unicode.clone(),
                         origin: [origin.x as f32, origin.y as f32],
                         end: [end.x as f32, end.y as f32],

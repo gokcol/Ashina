@@ -95,16 +95,15 @@ fn smaller(doc: &Document, id: ObjectId, level: Level) -> Option<(Vec<u8>, u32, 
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 100_000_000 {
         return None;
     }
-    let filters: Vec<Vec<u8>> = match d.get(b"Filter").map(|f| resolve(doc, f)) {
-        Ok(Object::Name(f)) => vec![f.clone()],
-        Ok(Object::Array(a)) => a
-            .iter()
-            .filter_map(|f| f.as_name().ok().map(<[u8]>::to_vec))
-            .collect(),
-        _ => vec![],
+    // Use the same filter list as the decoder. Dropping an indirect name
+    // could turn encoded bytes into "raw pixels" during JPEG conversion.
+    let filters = if d.has(b"Filter") {
+        stream.filters().ok()?
+    } else {
+        vec![]
     };
     let image: image::DynamicImage = match filters.as_slice() {
-        [f] if f == b"DCTDecode" => {
+        [b"DCTDecode"] => {
             let decoded =
                 image::load_from_memory_with_format(&stream.content, image::ImageFormat::Jpeg)
                     .ok()?;
@@ -114,20 +113,15 @@ fn smaller(doc: &Document, id: ObjectId, level: Level) -> Option<(Vec<u8>, u32, 
                 _ => return None,
             }
         }
-        [] | [_] if filters.is_empty() || filters[0] == b"FlateDecode" => {
+        [] | [b"FlateDecode"] => {
             if d.has(b"DecodeParms") {
                 return None;
             }
-            let raw = if filters.is_empty() {
-                stream.content.clone()
-            } else {
-                stream.decompressed_content().ok()?
-            };
             let expected = w as usize * h as usize * n as usize;
-            if raw.len() < expected {
+            let raw = stream.get_plain_content_with_limit(expected).ok()?;
+            if raw.len() != expected {
                 return None;
             }
-            let raw = raw[..expected].to_vec();
             if n == 3 {
                 image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, raw)?)
             } else {

@@ -520,6 +520,33 @@ mod tests {
         }
     }
 
+    // EndDoc can return before the virtual printer creates or finishes the file.
+    // Wait for a complete snapshot, then parse and render those same bytes.
+    fn read_printed_pdf(path: &Path) -> Vec<u8> {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let pending = match std::fs::read(path) {
+                Ok(bytes) if bytes.trim_ascii_end().ends_with(b"%%EOF") => return bytes,
+                Ok(bytes) => format!("incomplete PDF ({} bytes)", bytes.len()),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound
+                        || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) =>
+                {
+                    e.to_string()
+                }
+                Err(e) => panic!("Cannot read {}: {e}", path.display()),
+            };
+            assert!(
+                Instant::now() < deadline,
+                "Print to PDF timed out: {pending}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     #[ignore = "Requires the Windows Microsoft Print to PDF virtual printer; writes only a temporary PDF"]
     fn windows_virtual_printer_outputs_the_selected_page() {
@@ -607,13 +634,13 @@ mod tests {
                 Some(&output),
             )
             .unwrap();
-        let printed = lopdf::Document::load(&output).unwrap();
+        let printed_bytes = read_printed_pdf(&output);
+        let printed = lopdf::Document::load_mem(&printed_bytes).unwrap();
         assert_eq!(
             printed.get_pages().len(),
             1,
             "only the requested page is printed"
         );
-        let printed_bytes = std::fs::read(&output).unwrap();
         let (_, rgba) = viewer::render_page(&printed_bytes, 0, 1.0).unwrap();
         let red = rgba
             .chunks_exact(4)

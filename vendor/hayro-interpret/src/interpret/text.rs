@@ -53,7 +53,8 @@ pub(crate) fn append_text_string<'a>(
                 * Affine::translate(origin_displacement);
             let glyph = font.get_glyph(font.map_code(code), code, ctx, resources);
 
-            ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
+            let vertical_advance = if font.is_horizontal() {0.} else {font.code_advance(code).y as f32};
+            ctx.glyph_scratch.push(PositionedGlyph { glyph, transform, vertical_advance });
         }
 
         ctx.get_mut().text_state.apply_code_advance(code, adv);
@@ -83,6 +84,7 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
     let clip_path = {
         let run = GlyphRun {
             glyphs: &ctx.glyph_scratch,
+            vertical: !ctx.get().text_state.font_horizontal(),
         };
 
         let clip_path = if matches!(
