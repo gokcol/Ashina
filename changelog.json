@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.6.2",
+      "changes": [
+        "Fill interactive PDF forms with automatic totals, input checks and formatting for numbers, currencies, percentages and dates.",
+        "In Forms, select a text field and choose Apply value. If the form rejects an entry, your draft stays available to correct. One Undo restores the input and its calculated results.",
+        "Supported JavaScript field rules run in a restricted interpreter without file or network access. Opening a PDF never starts a script."
+      ]
+    },
+    {
       "version": "3.6.1",
       "changes": [
         "Keep more PDFs open with less memory. Ashina now shares the original PDF data with the viewer whenever the page can be displayed directly.",

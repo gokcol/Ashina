@@ -28,6 +28,7 @@ REVIEW WITH OTHERS
 
 FILL AND SIGN
 • Fill interactive forms or design your own with text fields, checkboxes, lists and buttons.
+• Supported JavaScript field rules check entries, calculate totals and format amounts and dates in a restricted interpreter. Undo the input and its results together.
 • Save an ink signature or sign with a digital ID. Choose from four signature templates and add a handwritten mark or image. Preview signature designs in English, Turkish or German before placing them. Use Quick Sign for your preferred setup.
 
 WORK WITH SCANNED AND MULTILINGUAL FILES
