@@ -1,4 +1,10 @@
-Read a report, compare two revisions, mark up a drawing or sign a form without switching apps. Ashina is a desktop PDF reader and editor for Windows. It works locally, with no account or document upload required.
+Work with PDFs on your Windows PC. Compare two versions of a contract, turn a scan into searchable text, fill and sign a form, or prepare a set of reports for review. Ashina processes your documents locally. No account or document upload is required.
+
+AUTOMATE REPEATED TASKS
+• Open Tools → Automations and choose a script by name. Preview the result on a copy, then run it on other PDFs.
+• Record supported edits such as rotating pages and changing the document title. Save the workflow in your Script Library and star it for quick access.
+• Use Quick Batch to run OCR, add page numbers or watermarks and compress up to 50 PDFs. Ashina saves new copies and keeps your originals.
+• Build workflows with visual steps or write Rhai scripts. Browse 89 PDF functions, use autocomplete and test a script one step at a time. Ask for a name, date or page range when you run it.
 
 READ AT YOUR OWN PACE
 • Keep several PDFs open in tabs, organize them into groups and find a document by name.
@@ -11,24 +17,18 @@ COMPARE TWO VERSIONS
 • Combined mode brings both kinds of changes into one list. Step through highlighted additions, removals and edits.
 
 EDIT AND ORGANIZE
-• Edit supported text, add images and text, adjust table cells and update document properties.
+• Edit supported text in place, move text boxes and resize images. Update table cells, add rows or columns and change document properties.
 • Start with a blank page, merge files, split a document, extract pages or drag thumbnails into a new order. Rotate, crop and resize individual pages.
 • Export text to Word, Markdown or plain text, and save pages as images.
-
-AUTOMATE REPEATED TASKS
-• Choose a script by name in Tools → Automations. Preview the result on a copy and keep your favorites at the top of the menu.
-• Record supported edits such as rotating pages and updating document properties. Save the steps to reuse on other files.
-• Use Quick Batch to run OCR, add page numbers or watermarks and compress up to 50 PDFs at a time.
-• Customize workflows with visual steps or Rhai scripts. Ask for a date, name or page range each time a workflow runs.
 
 REVIEW WITH OTHERS
 • Highlight passages, attach notes and voice comments, reply in threads and track review status.
 • Sketch with a mouse, pen or finger. Use a lasso to select drawings, or pinch to zoom on a touchscreen.
-• Customize stamps, reuse your own artwork and keep your favorite tools close at hand.
+• Customize stamp text, colors and borders, organize your collection and reuse your own artwork.
 
 FILL AND SIGN
 • Fill interactive forms or design your own with text fields, checkboxes, lists and buttons.
-• Save an ink signature or sign with a digital ID. Preview signature designs in English, Turkish or German before placing them. Use Quick Sign for your preferred setup.
+• Save an ink signature or sign with a digital ID. Choose from four signature templates and add a handwritten mark or image. Preview signature designs in English, Turkish or German before placing them. Use Quick Sign for your preferred setup.
 
 WORK WITH SCANNED AND MULTILINGUAL FILES
 • Make selected pages searchable with built-in offline OCR in English, Turkish and German.

@@ -181,6 +181,9 @@ impl Flow {
             .join("\n")
     }
     pub fn validate(&self) -> Result<()> {
+        self.validated_source().map(drop)
+    }
+    fn validated_source(&self) -> Result<String> {
         ensure!(self.version == 1, "Unsupported workflow version");
         ensure!(
             !self.name.trim().is_empty()
@@ -216,11 +219,12 @@ impl Flow {
             };
             ensure!(valid, "Check step {} ({})", index + 1, step.label());
         }
+        let source = self.source();
         ensure!(
-            self.source().len() <= MAX_SOURCE,
+            source.len() <= MAX_SOURCE,
             "Workflow exceeds 32 KB of Rhai code"
         );
-        Ok(())
+        Ok(source)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() as u64 <= MAX_FILE, "Workflow file is too large");
@@ -235,8 +239,7 @@ impl Flow {
         Ok(bytes)
     }
     pub fn check(&self) -> Result<()> {
-        self.validate()?;
-        runtime::check(&self.source())
+        runtime::check(&self.validated_source()?)
     }
     pub fn run(&self, bytes: Vec<u8>, cancel: Arc<ocr::Cancellation>) -> Result<Output> {
         self.run_with_inputs(bytes, cancel, &Inputs::default())
@@ -247,8 +250,7 @@ impl Flow {
         cancel: Arc<ocr::Cancellation>,
         inputs: &Inputs,
     ) -> Result<Output> {
-        self.validate()?;
-        runtime::run(&self.source(), bytes, cancel, inputs, None)
+        runtime::run(&self.validated_source()?, bytes, cancel, inputs, None)
     }
     pub fn run_interactive(
         &self,
@@ -257,8 +259,13 @@ impl Flow {
         inputs: &Inputs,
         interaction: Interaction,
     ) -> Result<Output> {
-        self.validate()?;
-        runtime::run(&self.source(), bytes, cancel, inputs, Some(interaction))
+        runtime::run(
+            &self.validated_source()?,
+            bytes,
+            cancel,
+            inputs,
+            Some(interaction),
+        )
     }
 }
 

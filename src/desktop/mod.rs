@@ -463,6 +463,12 @@ impl Viewer {
         app
     }
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.open_tab(path, None, ctx);
+    }
+    fn open_memory(&mut self, path: PathBuf, bytes: Vec<u8>, ctx: &egui::Context) {
+        self.open_tab(path, Some(bytes), ctx);
+    }
+    fn open_tab(&mut self, path: PathBuf, memory: Option<Vec<u8>>, ctx: &egui::Context) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.active = i;
@@ -481,7 +487,14 @@ impl Viewer {
         }
         self.next_id += 1;
         let wake = ctx.clone();
-        let worker = Worker::open(path.clone(), move || wake.request_repaint());
+        // A new, imported or recovered tab already has bytes. Its display name
+        // must not start a second worker reading a possibly unrelated disk file.
+        let source: Option<Arc<[u8]>> = memory.map(Into::into);
+        let from_disk = source.is_none();
+        let worker = match &source {
+            Some(bytes) => Worker::from_bytes(bytes.clone(), move || wake.request_repaint()),
+            None => Worker::open(path.clone(), move || wake.request_repaint()),
+        };
         let wake = ctx.clone();
         let search_worker = viewer::SearchWorker::new(move || wake.request_repaint());
         let saved_view = self
@@ -496,17 +509,17 @@ impl Viewer {
             document_group: self.tab_controls.current_group,
             placement_guides: None,
             id: self.next_id,
-            has_destination: true,
+            has_destination: from_disk,
             disk_fingerprint: None,
             path,
             worker,
-            bytes: None,
+            bytes: source,
             pages: vec![],
             signed: false,
             signed_original: None,
             signatures: Default::default(),
-            unsaved_on_load: false,
-            remember_open: true,
+            unsaved_on_load: !from_disk,
+            remember_open: from_disk,
             session: None,
             capabilities: None,
             editing_warning: None,

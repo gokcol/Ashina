@@ -2,7 +2,7 @@
 mod reading;
 use anyhow::{Context as _, Result, bail};
 use hayro::hayro_interpret::{self as interpret, Device, font::Glyph};
-use hayro::hayro_syntax::Pdf;
+use hayro::hayro_syntax::{Pdf, PdfData};
 use hayro::kurbo::{BezPath, Rect, Shape};
 use interpret::{
     BlendMode, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps, SoftMask, TransformExt,
@@ -901,7 +901,7 @@ fn run_worker(
         (
             vec![],
             view.capabilities.clone(),
-            bytes.to_vec(),
+            None,
             Some("Protected PDF. Editing and export are unavailable in this session.".to_string()),
         )
     } else {
@@ -920,9 +920,13 @@ fn run_worker(
                 }
                 let annotations = crate::annotations::load(&doc);
                 let rendering = if caps.rewritable() {
-                    crate::annotations::clean_render_copy(&bytes, &mut doc)?
+                    if annotations.is_empty() {
+                        None
+                    } else {
+                        Some(crate::annotations::render_without_managed(&mut doc)?)
+                    }
                 } else {
-                    image_render_copy(&bytes, &mut doc)
+                    image_render_copy(&mut doc)
                 };
                 (annotations, caps, rendering, None)
             }
@@ -935,12 +939,12 @@ fn run_worker(
                     needs_signing_preparation: false,
                     unlocked: false,
                 },
-                bytes.to_vec(),
+                None,
                 Some(format!("Editing is unavailable for this PDF: {e}")),
             ),
         }
     };
-    let pdf = open_render_pdf(rendering, &bytes)?;
+    let pdf = open_render_pdf(rendering, || Arc::new(bytes.clone()).into())?;
     if pdf.pages().is_empty() || pdf.pages().len() > 10_000 {
         bail!("The PDF must contain between 1 and 10,000 pages.");
     }
@@ -1080,10 +1084,10 @@ pub struct PageRenderer {
 impl PageRenderer {
     pub fn new(bytes: &[u8]) -> Result<Self> {
         let rendering = lopdf::Document::load_mem(bytes)
-            .map(|mut doc| image_render_copy(bytes, &mut doc))
-            .unwrap_or_else(|_| bytes.to_vec());
+            .ok()
+            .and_then(|mut doc| image_render_copy(&mut doc));
         Ok(Self {
-            pdf: open_render_pdf(rendering, bytes)?,
+            pdf: open_render_pdf(rendering, || bytes.to_vec().into())?,
         })
     }
     pub(crate) fn page_sizes(&self) -> impl Iterator<Item = PageSize> + '_ {
@@ -1122,17 +1126,23 @@ pub fn render_page(bytes: &[u8], page: usize, scale: f32) -> Result<([usize; 2],
     PageRenderer::new(bytes)?.render(page, scale)
 }
 
-fn image_render_copy(bytes: &[u8], doc: &mut lopdf::Document) -> Vec<u8> {
+fn image_render_copy(doc: &mut lopdf::Document) -> Option<Vec<u8>> {
     // Display preparation must never prevent a PDF from opening. Preserve the
     // source on malformed/unsupported appearance metadata or serialization errors.
-    crate::annotations::interpolated_image_render_copy(bytes, doc)
-        .unwrap_or_else(|_| bytes.to_vec())
+    crate::annotations::interpolated_image_override(doc)
+        .ok()
+        .flatten()
 }
 
-fn open_render_pdf(rendering: Vec<u8>, original: &[u8]) -> Result<Pdf> {
-    Pdf::new(rendering)
-        .or_else(|_| Pdf::new(original.to_vec()))
-        .map_err(|error| anyhow::anyhow!("Could not read this PDF ({error:?})"))
+// Only an actual appearance override needs a second buffer. Keep the original lazy
+// so a borrowed PageRenderer input is copied only if Hayro needs to own it.
+fn open_render_pdf(rendering: Option<Vec<u8>>, original: impl FnOnce() -> PdfData) -> Result<Pdf> {
+    if let Some(bytes) = rendering
+        && let Ok(pdf) = Pdf::new(bytes)
+    {
+        return Ok(pdf);
+    }
+    Pdf::new(original()).map_err(|error| anyhow::anyhow!("Could not read this PDF ({error:?})"))
 }
 
 /// Exact original bytes, atomically published to a fresh path. Existing files are never replaced.
@@ -1145,13 +1155,31 @@ mod render_copy_tests {
     use super::*;
 
     #[test]
+    fn unmodified_rendering_uses_the_shared_document_buffer() {
+        let bytes: Arc<[u8]> = crate::convert::blank(200., 100.).unwrap().into();
+        let mut doc = lopdf::Document::load_mem(&bytes).unwrap();
+        let rendering = image_render_copy(&mut doc);
+        assert!(rendering.is_none());
+        let pdf = open_render_pdf(rendering, || Arc::new(bytes.clone()).into()).unwrap();
+        assert_eq!(pdf.data().as_ref().as_ptr(), bytes.as_ptr());
+    }
+
+    #[test]
     fn unsupported_derived_pdf_falls_back_to_original_without_changing_it() {
         let source = crate::convert::blank(200., 100.).unwrap();
         let original = source.clone();
-        let parsed = open_render_pdf(b"invalid viewing copy".to_vec(), &source).unwrap();
+        let parsed = open_render_pdf(Some(b"invalid viewing copy".to_vec()), || {
+            source.clone().into()
+        })
+        .unwrap();
         assert_eq!(parsed.pages().len(), 1);
         assert_eq!(parsed.pages()[0].render_dimensions(), (200., 100.));
         assert_eq!(source, original);
-        assert!(open_render_pdf(b"invalid viewing copy".to_vec(), b"invalid original").is_err());
+        assert!(
+            open_render_pdf(Some(b"invalid viewing copy".to_vec()), || {
+                b"invalid original".to_vec().into()
+            })
+            .is_err()
+        );
     }
 }

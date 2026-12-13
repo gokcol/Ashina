@@ -344,6 +344,72 @@ fn signature_contents_ending_in_a_zero_byte_are_extracted_whole() {
     }
 }
 #[tokio::test]
+async fn protected_edits_survive_save_and_signing_a_separate_copy() -> anyhow::Result<()> {
+    use mypdf_milestone0::{content, file_save, security, workflows};
+    let files = tempfile::tempdir()?;
+    let original = files.path().join("report.pdf");
+    let copy = files.path().join("signed.pdf");
+    let protected = security::protect(&convert::blank(595., 842.)?, PASSWORD)?;
+    let version = file_save::write(&original, &protected, None)?;
+    let opened = security::open(protected.clone().into(), PASSWORD)?;
+    let clear = security::unlock(&protected, PASSWORD)?;
+    let edited = content::add_text(
+        &clear,
+        1,
+        "Edited before signing",
+        [50., 220., 320., 60.],
+        16.,
+        [0.; 3],
+    )?;
+    let encrypted = opened.protection().save(&edited)?;
+    let latest = file_save::write(&original, &encrypted, Some(version))?;
+    assert_ne!(latest, version);
+    assert!(file_save::write(&original, &protected, Some(version)).is_err());
+    let saved = std::fs::read(&original)?;
+    assert!(security::needs_password(&saved));
+    assert!(security::unlock(&saved, "incorrect").is_err());
+    let clear = security::unlock(&saved, PASSWORD)?;
+    let signer = identity::FileSigner::load(&id().pkcs12, PASSWORD, None)?;
+    let request = signing::DesktopSigningRequest {
+        field: "Approval".into(),
+        rect: Some([60., 60., 300., 140.]),
+        ..Default::default()
+    };
+    let signed = signing::sign_custom(&clear, &signer, &request).await?;
+    file_save::write(&copy, &signed, None)?;
+    let signed = std::fs::read(&copy)?;
+    let checks = signing::verify(&signed, None)?;
+    assert_eq!(checks.len(), 1);
+    let check = &checks[0];
+    assert!(
+        check.crypto_valid
+            && check.digest_matches
+            && check.byte_range_valid
+            && check.covers_current_file
+    );
+    assert!(
+        lopdf::Document::load_mem(&signed)?
+            .extract_text(&[1])?
+            .contains("Edited before signing")
+    );
+    assert!(opened.protection().save(&signed).is_err());
+    assert!(
+        workflows::process(
+            &signed,
+            &workflows::BatchOptions {
+                numbers: true,
+                ..Default::default()
+            },
+            &Default::default()
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(original)?, encrypted);
+    assert_eq!(std::fs::read(copy)?, signed);
+    Ok(())
+}
+
+#[tokio::test]
 async fn signed_pdfs_edit_incrementally_and_signatures_can_be_removed() {
     use mypdf_milestone0::{content, signature_edit};
     let signer = identity::FileSigner::load(&id().pkcs12, PASSWORD, None).unwrap();

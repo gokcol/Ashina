@@ -71,12 +71,10 @@ impl Document {
             text.len() <= 1024 && !text.contains(char::is_control),
             "Invalid metadata value"
         );
-        let mut info = properties::read(&self.bytes)?.metadata;
-        info.fields[index] = text.to_string();
-        self.change(
-            properties::LABELS[index],
-            properties::update(&self.bytes, &info)?,
-        )
+        let bytes = properties::edit_metadata(&self.bytes, |info| {
+            text.clone_into(&mut info.fields[index]);
+        })?;
+        self.change(properties::LABELS[index], bytes)
     }
 }
 

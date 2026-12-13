@@ -1976,24 +1976,6 @@ impl Viewer {
             Err(e) => self.status = Some((format!("{e:#}"), true)),
         }
     }
-    pub(super) fn open_memory(&mut self, path: PathBuf, bytes: Vec<u8>, ctx: &egui::Context) {
-        let previous_count = self.tabs.len();
-        self.open(path, ctx);
-        // A duplicate path or a full tab bar must never replace an existing document.
-        if self.tabs.len() == previous_count {
-            return;
-        }
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            let source: Arc<[u8]> = bytes.into();
-            tab.bytes = Some(source.clone());
-            tab.unsaved_on_load = true;
-            tab.has_destination = false;
-            tab.disk_fingerprint = None;
-            tab.remember_open = false;
-            let wake = ctx.clone();
-            tab.worker = Worker::from_bytes(source, move || wake.request_repaint());
-        }
-    }
     pub(super) fn automatic_edit(&mut self, ctx: &egui::Context) {
         self.editor.mode = editing::Mode::Edit;
         self.redaction.active = false;
@@ -5477,6 +5459,10 @@ fn embedded_image_overlay(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "edit_benchmark.rs"]
+mod edit_benchmark;
 
 #[cfg(test)]
 mod tests {

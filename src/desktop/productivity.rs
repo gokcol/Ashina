@@ -675,17 +675,28 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dest = root.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        let good = root.path().join("good.pdf");
-        let bad = root.path().join("bad.pdf");
         let bytes = mypdf_milestone0::convert::blank(300., 400.).unwrap();
-        std::fs::write(&good, &bytes).unwrap();
-        std::fs::write(&bad, b"broken PDF").unwrap();
+        let files: Vec<_> = (0..50)
+            .map(|i| root.path().join(format!("input-{i}.pdf")))
+            .collect();
+        let input = |i: usize| {
+            if i.is_multiple_of(10) {
+                b"broken PDF".as_slice()
+            } else {
+                &bytes
+            }
+        };
+        for (i, path) in files.iter().enumerate() {
+            std::fs::write(path, input(i)).unwrap();
+        }
+        let previous = dest.join("input-1-processed.pdf");
+        std::fs::write(&previous, b"earlier export").unwrap();
         let mut state = State::default();
         state.prefs.recipe.numbers = true;
         let flow = studio::quick::recipe(&state.prefs.recipe);
         state.run_files(
             &egui::Context::default(),
-            vec![good.clone(), bad.clone()],
+            files.clone(),
             dest.clone(),
             move |bytes, cancel| {
                 let out = flow.run(bytes, cancel)?;
@@ -704,12 +715,58 @@ mod tests {
                 _ => panic!("unexpected preview"),
             }
         }
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].starts_with('✓'));
-        assert!(rows[1].contains("bad.pdf"));
-        assert!(dest.join("good-processed.pdf").exists());
-        assert!(!dest.join("bad-processed.pdf").exists());
-        assert_eq!(std::fs::read(good).unwrap(), bytes);
-        assert_eq!(std::fs::read(bad).unwrap(), b"broken PDF");
+        assert_eq!(rows.len(), files.len());
+        assert_eq!(std::fs::read(&previous).unwrap(), b"earlier export");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 46);
+        for (i, path) in files.iter().enumerate() {
+            assert_eq!(std::fs::read(path).unwrap(), input(i));
+            let suffix = if i == 1 { "-2" } else { "" };
+            let out = dest.join(format!("input-{i}-processed{suffix}.pdf"));
+            if i.is_multiple_of(10) {
+                assert!(rows[i].contains(&format!("input-{i}.pdf")));
+                assert!(!out.exists());
+            } else {
+                assert!(rows[i].starts_with('✓'));
+                let processed = std::fs::read(out).unwrap();
+                assert_ne!(processed, bytes);
+                assert_eq!(
+                    lopdf::Document::load_mem(&processed)
+                        .unwrap()
+                        .get_pages()
+                        .len(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cancelling_a_completed_batch_step_never_publishes_the_pending_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let path = root.path().join("source.pdf");
+        let bytes = mypdf_milestone0::convert::blank(300., 400.).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut state = State::default();
+        state.run_files(
+            &egui::Context::default(),
+            vec![path.clone(), path.clone()],
+            dest.clone(),
+            |bytes, cancel| {
+                cancel.cancel();
+                Ok((bytes, vec![]))
+            },
+        );
+        let receive = || {
+            state
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap()
+        };
+        assert!(matches!(receive(),Event::Row(row) if !row.starts_with('✓')));
+        assert!(matches!(receive(), Event::Done));
+        assert_eq!(std::fs::read_dir(dest).unwrap().count(), 0);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 }
