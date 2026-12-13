@@ -981,48 +981,52 @@ impl Session {
         if annotations == self.annotations {
             return Ok(());
         }
-        if previous != Some(self.revision)
-            || self.past.is_empty()
-            || !self.future.is_empty()
-            || self.saved == self.revision
+        // A drag or property edit usually preserves object order. In that
+        // case compare adjacent pairs and skip building two ID maps.
+        let changed: Vec<_> = if self.annotations.len() == annotations.len()
+            && self
+                .annotations
+                .iter()
+                .zip(&annotations)
+                .all(|(a, b)| a.id == b.id)
         {
-            self.past.push(Snapshot {
-                source: self.source.clone(),
-                annotations: self.annotations.clone(),
-                revision: self.revision,
-                name: self.name.clone(),
-                focus: self.focus,
-            });
-        }
-        self.future.clear();
-        self.name = None;
-        self.next += 1;
-        self.revision = self.next;
-        let before: std::collections::HashMap<_, _> = self
-            .annotations
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (&a.id, (i, a)))
-            .collect();
-        let after: std::collections::HashMap<_, _> = annotations
-            .iter()
-            .enumerate()
-            .map(|(i, a)| (&a.id, (i, a)))
-            .collect();
-        let changed: Vec<_> = annotations
-            .iter()
-            .enumerate()
-            .filter(|(i, a)| before.get(&a.id).is_none_or(|old| *old != (*i, *a)))
-            .map(|(_, a)| a)
-            .chain(
-                self.annotations
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, a)| after.get(&a.id).is_none_or(|new| *new != (*i, *a)))
-                    .map(|(_, a)| a),
-            )
-            .collect();
-        self.focus = changed.first().map(|first| {
+            let pairs = self
+                .annotations
+                .iter()
+                .zip(&annotations)
+                .filter(|(a, b)| a != b);
+            pairs
+                .clone()
+                .map(|(_, b)| b)
+                .chain(pairs.map(|(a, _)| a))
+                .collect()
+        } else {
+            let before: std::collections::HashMap<_, _> = self
+                .annotations
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (&a.id, (i, a)))
+                .collect();
+            let after: std::collections::HashMap<_, _> = annotations
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (&a.id, (i, a)))
+                .collect();
+            annotations
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| before.get(&a.id).is_none_or(|old| *old != (*i, *a)))
+                .map(|(_, a)| a)
+                .chain(
+                    self.annotations
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, a)| after.get(&a.id).is_none_or(|new| *new != (*i, *a)))
+                        .map(|(_, a)| a),
+                )
+                .collect()
+        };
+        let focus = changed.first().map(|first| {
             let points: Vec<_> = changed
                 .iter()
                 .filter(|a| a.page == first.page)
@@ -1033,6 +1037,24 @@ impl Session {
                 .collect();
             (first.page, Some(bounds(&points)))
         });
+        if previous != Some(self.revision)
+            || self.past.is_empty()
+            || !self.future.is_empty()
+            || self.saved == self.revision
+        {
+            self.past.push(Snapshot {
+                source: self.source.clone(),
+                annotations: std::mem::take(&mut self.annotations),
+                revision: self.revision,
+                name: self.name.take(),
+                focus: self.focus,
+            });
+        }
+        self.future.clear();
+        self.name = None;
+        self.next += 1;
+        self.revision = self.next;
+        self.focus = focus;
         self.annotations = annotations;
         self.trim_history_to_budget(384 * 1024 * 1024);
         Ok(())
@@ -1070,9 +1092,9 @@ impl Session {
         }
         self.past.push(Snapshot {
             source: self.source.clone(),
-            annotations: self.annotations.clone(),
+            annotations: std::mem::take(&mut self.annotations),
             revision: self.revision,
-            name: self.name.clone(),
+            name: self.name.take(),
             focus: self.focus,
         });
         self.future.clear();
@@ -1101,8 +1123,11 @@ impl Session {
     pub fn trim_history_to_budget(&mut self, budget: usize) {
         // Shared payloads can make old states effectively free. If the current
         // document alone is too large, removing those states would not help.
-        let budget = budget.max(self.current_retained_bytes());
         self.retained_bytes = self.history_bytes();
+        if self.retained_bytes <= budget && self.past.len() + self.future.len() <= 100 {
+            return;
+        }
+        let budget = budget.max(self.current_retained_bytes());
         while self.past.len() + self.future.len() > 100 || self.retained_bytes > budget {
             if !self.past.is_empty() {
                 self.past.remove(0);
@@ -1134,6 +1159,9 @@ impl Session {
             if pdfs.insert(source.as_ptr()) {
                 total = total.saturating_add(source.len());
             }
+            // The records themselves are owned by each snapshot, even
+            // when all objects point to the same shared PDF or image.
+            total = total.saturating_add(std::mem::size_of_val(annotations));
             for annotation in annotations {
                 let mut shared = |data: &Arc<Vec<u8>>| {
                     if blobs.insert(Arc::as_ptr(data)) {
@@ -1171,7 +1199,7 @@ impl Session {
                 source: std::mem::replace(&mut self.source, previous.source),
                 annotations: std::mem::replace(&mut self.annotations, previous.annotations),
                 revision: self.revision,
-                name: self.name.clone(),
+                name: self.name.take(),
                 focus: self.focus,
             });
             self.revision = previous.revision;
@@ -1185,7 +1213,7 @@ impl Session {
                 source: std::mem::replace(&mut self.source, next.source),
                 annotations: std::mem::replace(&mut self.annotations, next.annotations),
                 revision: self.revision,
-                name: self.name.clone(),
+                name: self.name.take(),
                 focus: self.focus,
             });
             self.revision = next.revision;
@@ -3373,6 +3401,29 @@ pub(crate) fn write_parsed(
 mod memory_tests {
     use super::*;
 
+    const RECORD: usize = std::mem::size_of::<Annotation>();
+
+    #[test]
+    fn moving_objects_transfers_the_previous_buffer_and_coalesces_undo() {
+        let mut session = Session::new(vec![0u8; 100].into(), vec![image(10)], true);
+        let first = session.annotations.as_ptr();
+        let mut moved = session.annotations.clone();
+        moved[0].rect[0] += 3.;
+        session.commit(moved.clone()).unwrap();
+        assert_eq!(session.past[0].annotations.as_ptr(), first);
+        let revision = session.revision();
+        moved[0].rect[0] += 2.;
+        session.commit_live(moved.clone(), Some(revision)).unwrap();
+        assert_eq!(session.past.len(), 1);
+        assert_eq!(session.undo_focus().unwrap().1.unwrap()[0], 13.);
+        let label = session.undo_label();
+        session.undo();
+        assert_eq!(session.annotations.as_ptr(), first);
+        assert_eq!(session.redo_label(), label);
+        session.redo();
+        assert_eq!(session.annotations, moved);
+    }
+
     fn image(color: u8) -> Annotation {
         let picture = image::RgbaImage::from_pixel(8, 8, image::Rgba([color, 90, 180, 255]));
         let mut output = std::io::Cursor::new(Vec::with_capacity(4096));
@@ -3394,14 +3445,14 @@ mod memory_tests {
         let source: Arc<[u8]> = vec![0u8; 100].into();
         let mut mark = image(10);
         let mut session = Session::new(source, vec![mark.clone()], true);
-        let bytes = session.retained_bytes();
-        assert_eq!(bytes, 100 + 4096);
+        assert_eq!(session.retained_bytes(), 100 + 4096 + RECORD);
         for i in 1..12 {
             mark.rotation = i as f32;
             session
                 .commit(vec![mark.clone(), mark.duplicate()])
                 .unwrap();
         }
+        let bytes = 100 + 4096 + 23 * RECORD;
         for _ in 0..6 {
             session.undo();
             assert_eq!(session.retained_bytes(), bytes);
@@ -3430,14 +3481,14 @@ mod memory_tests {
             };
             weak.push(Arc::downgrade(png));
             session.commit(vec![mark]).unwrap();
-            session.trim_history_to_budget(100 + 3 * 4096);
-            assert!(session.retained_bytes() <= 100 + 3 * 4096);
+            session.trim_history_to_budget(100 + 3 * (4096 + RECORD));
+            assert!(session.retained_bytes() <= 100 + 3 * (4096 + RECORD));
         }
         assert!(weak[..37].iter().all(|w| w.upgrade().is_none()));
         session.undo();
         assert!(session.can_redo());
         assert_eq!(session.history_bytes(), session.retained_bytes());
-        session.trim_history_to_budget(100 + 2 * 4096);
+        session.trim_history_to_budget(100 + 2 * (4096 + RECORD));
         assert_eq!(session.past.len(), 0, "old undo states go first");
         assert!(session.can_redo(), "nearest redo survives while it fits");
         session.redo();
@@ -3521,22 +3572,22 @@ mod memory_tests {
         let mut session = Session::new(vec![0u8; 100].into(), vec![mark.clone()], true);
         mark.rect[0] += 1.;
         session.commit(vec![mark.clone()]).unwrap();
-        assert_eq!(session.retained_bytes(), 100 + size + 8);
+        assert_eq!(session.retained_bytes(), 100 + size + 8 + 2 * RECORD);
         mark.voice = Some(crate::voice::Clip::from_samples(&[2; 16000]).unwrap());
         session.commit(vec![mark]).unwrap();
         session.undo();
-        assert_eq!(session.retained_bytes(), 100 + 2 * size + 12);
+        assert_eq!(session.retained_bytes(), 100 + 2 * size + 12 + 3 * RECORD);
         session.redo();
-        session.trim_history_to_budget(100 + size + 4);
+        session.trim_history_to_budget(100 + size + 4 + RECORD);
         assert!(old.upgrade().is_none());
-        assert_eq!(session.retained_bytes(), 100 + size + 4);
+        assert_eq!(session.retained_bytes(), 100 + size + 4 + RECORD);
         assert!(session.annotations[0].voice.is_some());
     }
 
     #[test]
     fn long_ink_strokes_cannot_accumulate_unbounded_history() {
         let points: Vec<Point2> = (0..2000).map(|i| [i as f32 / 2000., 0.5]).collect();
-        let size = std::mem::size_of_val(points.as_slice());
+        let size = RECORD + std::mem::size_of_val(points.as_slice());
         let mut mark = Annotation::new(
             0,
             [10., 10., 100., 100.],
@@ -3566,12 +3617,11 @@ mod memory_tests {
         session.commit(vec![next.clone()]).unwrap();
         session.trim_history_to_budget(1);
         assert_eq!(session.annotations, vec![next]);
-        assert_eq!(
-            session.past.len(),
-            1,
-            "shared history costs no extra image storage"
+        assert!(
+            session.past.is_empty(),
+            "the old record itself costs memory"
         );
         assert!(session.future.is_empty());
-        assert_eq!(session.retained_bytes(), 100 + 4096);
+        assert_eq!(session.retained_bytes(), 100 + 4096 + RECORD);
     }
 }

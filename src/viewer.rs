@@ -792,6 +792,7 @@ pub enum Event {
 pub struct Worker {
     pub events: mpsc::Receiver<Event>,
     commands: mpsc::SyncSender<RasterKey>,
+    disk_hash: Arc<std::sync::OnceLock<crate::file_save::Fingerprint>>,
     alive: Arc<AtomicBool>,
 }
 impl Drop for Worker {
@@ -840,6 +841,8 @@ impl Worker {
         let (commands, rx) = mpsc::sync_channel(8);
         let alive = Arc::new(AtomicBool::new(true));
         let running = alive.clone();
+        let disk_hash = Arc::new(std::sync::OnceLock::new());
+        let baseline = disk_hash.clone();
         std::thread::spawn(move || {
             let send = |event| {
                 let _ = tx.send(event);
@@ -848,7 +851,14 @@ impl Worker {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let bytes = match bytes {
                     Some(bytes) => bytes,
-                    None => read_input(path.as_deref().context("Missing PDF input")?)?,
+                    None => {
+                        let (input, hash) =
+                            read_input(path.as_deref().context("Missing PDF input")?)?;
+                        // Publish before either Loaded or PasswordNeeded. Never
+                        // hash a repaired or decrypted copy as the disk version.
+                        let _ = baseline.set(hash);
+                        input
+                    }
                 };
                 run_worker(bytes, &rx, &running, &send, restricted)
             }));
@@ -863,15 +873,22 @@ impl Worker {
         Self {
             events,
             commands,
+            disk_hash,
             alive,
         }
+    }
+    /// Hash of the bytes read from disk. Memory-backed workers do not own
+    /// the save baseline, which must survive subsequent render refreshes.
+    pub fn disk_fingerprint(&self) -> Option<crate::file_save::Fingerprint> {
+        self.disk_hash.get().copied()
     }
     pub fn request(&self, key: RasterKey) -> bool {
         self.commands.try_send(key).is_ok()
     }
 }
 
-fn read_input(path: &Path) -> Result<Arc<[u8]>> {
+fn read_input(path: &Path) -> Result<(Arc<[u8]>, crate::file_save::Fingerprint)> {
+    use sha2::{Digest, Sha256};
     use std::io::Read;
     // Opening a named pipe can block indefinitely. Reject it before open,
     // then check the actual handle as the path may have changed.
@@ -893,12 +910,16 @@ fn read_input(path: &Path) -> Result<Arc<[u8]>> {
     // full-size Vec into Arc<[u8]> briefly held a second copy of large scans.
     let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, metadata.len() as usize).collect();
     let destination = Arc::get_mut(&mut bytes).expect("new document buffer");
-    file.read_exact(destination)
-        .context("Could not read the entire PDF")?;
+    let mut hash = Sha256::new();
+    for chunk in destination.chunks_mut(1024 * 1024) {
+        file.read_exact(chunk)
+            .context("Could not read the entire PDF")?;
+        hash.update(chunk);
+    }
     if file.read(&mut [0])? != 0 {
         bail!("The PDF grew while opening. Try opening it again.");
     }
-    Ok(bytes)
+    Ok((bytes, hash.finalize().into()))
 }
 fn run_worker(
     mut bytes: Arc<[u8]>,
@@ -1087,13 +1108,17 @@ fn run_worker(
                     bg_color: hayro::vello_cpu::color::palette::css::WHITE,
                 },
             );
-            send(Event::Raster {
-                key,
-                image: epaint::ColorImage::from_rgba_premultiplied(
-                    [raster.width() as usize, raster.height() as usize],
-                    raster.data_as_u8_slice(),
-                ),
-            });
+            if !alive.load(Ordering::Relaxed) {
+                break;
+            }
+            let image = epaint::ColorImage::from_rgba_premultiplied(
+                [raster.width() as usize, raster.height() as usize],
+                raster.data_as_u8_slice(),
+            );
+            // The bounded event channel may block while the window is busy.
+            // Don't hold a second full-resolution bitmap during that wait.
+            drop(raster);
+            send(Event::Raster { key, image });
         } else if !index_finished {
             if batch.is_empty() {
                 batch_start = std::time::Instant::now();

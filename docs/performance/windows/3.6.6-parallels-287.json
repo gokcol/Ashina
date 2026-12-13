@@ -1,0 +1,59 @@
+{
+  "host": "Parallels Windows 11 ARM64, on macOS arm64. Windows power saver was visible at the first run.",
+  "build": "3.6.6 build 287, synthetic 120-page reports, 8 tabs. Cross-compiled gnullvm.",
+  "scope": "P95 microseconds per scripted run. GPU completion callback includes CPU work, queue delay and polling. No physical display or OS input latency.",
+  "counts": {
+    "scroll_ui_us": 64,
+    "scroll_gpu_done_us": 64,
+    "scroll_interval_us": 63,
+    "tabs_ui_us": 72,
+    "tabs_gpu_done_us": 72,
+    "tabs_interval_us": 71,
+    "typing_ui_us": 64,
+    "typing_gpu_done_us": 64,
+    "typing_interval_us": 63,
+    "drag_ui_us": 64,
+    "drag_gpu_done_us": 64,
+    "drag_interval_us": 63
+  },
+  "samples": [
+    {
+      "architecture": "aarch64",
+      "run": "initial",
+      "adapter": null,
+      "values": {
+        "drag_gpu_done_us": 83773,
+        "drag_interval_us": 33444,
+        "drag_ui_us": 618,
+        "scroll_gpu_done_us": 148195,
+        "scroll_interval_us": 50146,
+        "scroll_ui_us": 394,
+        "tabs_gpu_done_us": 444324,
+        "tabs_interval_us": 158288,
+        "tabs_ui_us": 702,
+        "typing_gpu_done_us": 91546,
+        "typing_interval_us": 33477,
+        "typing_ui_us": 3855
+      }
+    },
+    {
+      "architecture": "x86_64",
+      "run": "initial",
+      "adapter": null,
+      "values": {
+        "drag_gpu_done_us": 91774,
+        "drag_interval_us": 33501,
+        "drag_ui_us": 1328,
+        "scroll_gpu_done_us": 158126,
+        "scroll_interval_us": 58348,
+        "scroll_ui_us": 1144,
+        "tabs_gpu_done_us": 189921,
+        "tabs_interval_us": 66721,
+        "tabs_ui_us": 2499,
+        "typing_gpu_done_us": 92189,
+        "typing_interval_us": 33500,
+        "typing_ui_us": 2715
+      }
+    }
+  ]
+}

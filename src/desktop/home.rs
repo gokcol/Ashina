@@ -71,6 +71,7 @@ struct Thumbnail {
 pub(super) struct Home {
     pub visible: bool,
     history: Option<History>,
+    menu_items: std::cell::OnceCell<Arc<[recent_menu::Recent]>>,
     pub error: Option<String>,
     query: String,
     all_recents: bool,
@@ -112,6 +113,7 @@ impl Home {
         let mut home = Self {
             visible: true,
             history: None,
+            menu_items: Default::default(),
             error: None,
             query: String::new(),
             all_recents: false,
@@ -142,6 +144,7 @@ impl Home {
         match History::load(self.root.clone()) {
             Ok(h) => {
                 self.history = Some(h);
+                self.menu_items.take();
                 self.error = None;
             }
             Err(e) => {
@@ -170,6 +173,13 @@ impl Home {
         self.previews
             .remove(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
     }
+    // Both the native and compact menus read this on every frame. Page
+    // position updates leave paths and their ordering unchanged.
+    pub(super) fn menu_items(&self) -> Arc<[recent_menu::Recent]> {
+        self.menu_items
+            .get_or_init(|| recent_menu::items(self.recent_paths()).into())
+            .clone()
+    }
     pub(super) fn recent_paths(&self) -> Vec<PathBuf> {
         self.history
             .as_ref()
@@ -189,6 +199,7 @@ impl Home {
     }
     fn change(&mut self, action: impl FnOnce(&mut History) -> anyhow::Result<()>) {
         if let Some(history) = &mut self.history {
+            self.menu_items.take();
             self.error = action(history).err().map(|e| format!("{e:#}"));
         }
     }
@@ -1208,6 +1219,24 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_menu_is_shared_until_history_changes() {
+        let mut home = Home::new(&egui::Context::default());
+        let empty = home.menu_items();
+        let path = home.root.join("Sample.pdf");
+        std::fs::write(&path, b"sample").unwrap();
+        home.remember(&path);
+        let open = home.menu_items();
+        assert!(empty.is_empty());
+        assert_eq!(open[0].path, path.canonicalize().unwrap());
+        home.save_reading(&[(path, Default::default())]).unwrap();
+        assert!(Arc::ptr_eq(&open, &home.menu_items()));
+        home.change(History::clear_recents);
+        assert!(home.menu_items().is_empty());
+        home.reload();
+        assert!(home.menu_items().is_empty());
+    }
 
     #[test]
     fn recent_paths_are_newest_first_even_when_loaded_history_is_unordered() {

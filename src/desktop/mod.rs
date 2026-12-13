@@ -1,3 +1,13 @@
+// Limit the frame backlog without changing the presentation mode or disabling vsync.
+// Use the same configuration in the windowed latency probe.
+#[cfg(windows)]
+pub(crate) fn windows_graphics() -> eframe::egui_wgpu::WgpuConfiguration {
+    eframe::egui_wgpu::WgpuConfiguration {
+        desired_maximum_frame_latency: Some(1),
+        ..Default::default()
+    }
+}
+
 mod annotation_geometry;
 mod annotation_image;
 mod annotation_render;
@@ -296,6 +306,7 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
 }
 
 pub struct Viewer {
+    software_renderer: bool,
     productivity: productivity::State,
     workbench: workbench::State,
     home: home::Home,
@@ -390,6 +401,11 @@ impl Viewer {
         let (save_tx, save_events) = mpsc::channel();
         let (signature_tx, signature_rx) = mpsc::channel();
         let mut app = Self {
+            software_renderer: cfg!(windows)
+                && cc.wgpu_render_state.as_ref().is_some_and(|gpu| {
+                    !gpu.target_format.is_srgb()
+                        && gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+                }),
             #[cfg(target_os = "macos")]
             mac_touch: mac_touch::TouchBridge::install(&cc.egui_ctx, cc),
             productivity: productivity::State::default(),
@@ -695,6 +711,17 @@ impl Viewer {
         let current_path = tab.path.clone();
         let baseline = tab.disk_fingerprint;
         let direct = self.save_intent.destination(tab);
+        // A missing open-time baseline must never turn an ordinary Save
+        // into implicit approval to overwrite whatever is on disk now.
+        if direct.is_some() && name.is_none() && baseline.is_none() {
+            self.status = Some((
+                "Cannot verify the original PDF. Use Save As to save a copy.".into(),
+                true,
+            ));
+            self.close_after_save = None;
+            self.cancel_tab_closes();
+            return;
+        }
         let destination = if let Some(path) = direct.filter(|_| name.is_none()) {
             path
         } else {
@@ -1155,8 +1182,7 @@ impl Viewer {
                             ));
                         }
                         if tab.has_destination && tab.disk_fingerprint.is_none() {
-                            tab.disk_fingerprint =
-                                Some(mypdf_milestone0::file_save::fingerprint(&bytes));
+                            tab.disk_fingerprint = tab.worker.disk_fingerprint();
                         }
                         if std::mem::take(&mut tab.remember_open) && !tab.unsaved_on_load {
                             self.home.remember(&tab.path);
@@ -1261,8 +1287,7 @@ impl Viewer {
                     }
                     Event::PasswordNeeded(encrypted) => {
                         if tab.has_destination && tab.disk_fingerprint.is_none() {
-                            tab.disk_fingerprint =
-                                Some(mypdf_milestone0::file_save::fingerprint(&encrypted));
+                            tab.disk_fingerprint = tab.worker.disk_fingerprint();
                         }
                         tab.locked = Some(protect::Locked::new(encrypted));
                     }
@@ -1532,7 +1557,7 @@ impl Viewer {
         }
         let mut action = None;
         let mut file_action = None;
-        let recent = recent_menu::items(self.home.recent_paths());
+        let recent = self.home.menu_items();
         if self.about_open {
             let mut close = false;
             let modal = egui::Modal::new(egui::Id::new("about_mypdf"))
@@ -2285,10 +2310,16 @@ impl Viewer {
         let mut signature_field = None;
         let mut form_button = None;
         let mut error_action = None;
+        // A software adapter can clear to the canvas color directly.
+        let background = if self.software_renderer {
+            Color32::TRANSPARENT
+        } else {
+            theme::canvas()
+        };
         egui::CentralPanel::default()
             // Keep scrollbars and canvas hit testing clear of side-panel resize handles.
             // The handles extend 5 pt into the canvas; scroll contents also have a clip margin.
-            .frame(egui::Frame::new().fill(theme::canvas()).inner_margin(egui::Margin::symmetric(8, 0)))
+            .frame(egui::Frame::new().fill(background).inner_margin(egui::Margin::symmetric(8, 0)))
             .show(ctx, |ui| {
                 let Some(tab) = self.tabs.get_mut(self.active) else {
                     ui.vertical_centered(|ui| {
@@ -2478,8 +2509,6 @@ impl Viewer {
                         let size = tab.pages[page];
                         let scale = layout.scale;
                         let page_rect = rect.translate(canvas.min.to_vec2());
-                        ui::shadow(ui.painter(), page_rect, 1, 2);
-                        ui.painter().rect_filled(page_rect, 0.0, Color32::WHITE);
                         let key =
                             viewer::raster_key(page, size, scale * ctx.pixels_per_point(), false);
                         let fallback = if tab.rasters.contains_key(&key) { Some(key) } else { tab
@@ -2491,26 +2520,15 @@ impl Viewer {
                         let settling=tab.last_pinch.is_some_and(|t|t.elapsed()<std::time::Duration::from_millis(120));
                         if !settling || (fallback.is_none() && !tab.pending.iter().any(|k|k.page==page && !k.thumbnail)) { tab.request(key); }
                         if settling { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
-                        if let Some(raster) = tab.rasters.get_mut(&key) {
-                            raster.used = self.tick;
-                            ui.painter().image(
-                                raster.texture.id(),
-                                page_rect,
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        } else if let Some(fallback) = fallback {
-                            if let Some(raster) = tab.rasters.get_mut(&fallback) {
+                        // Use the nearest scale, or the previous page while an edit renders.
+                        let raster = fallback.and_then(|key| tab.rasters.get_mut(&key))
+                            .map(|raster| {
                                 raster.used = self.tick;
-                                ui.painter().image(
-                                    raster.texture.id(),
-                                    page_rect,
-                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            }
-                        } else if let Some(raster) = tab.stale.get(&page) {
-                            // The page before the edit, until the edited page is drawn.
+                                &*raster
+                            })
+                            .or_else(|| tab.stale.get(&page));
+                        ui::page_backdrop(ui.painter(), page_rect, self.software_renderer && raster.is_some());
+                        if let Some(raster) = raster {
                             ui.painter().image(
                                 raster.texture.id(),
                                 page_rect,
@@ -2743,6 +2761,9 @@ impl Viewer {
                 break;
             }
             if let Some(session) = &mut self.tabs[i].session {
+                if !session.can_undo() && !session.can_redo() {
+                    continue;
+                }
                 let before = session.retained_bytes();
                 if before <= session.current_retained_bytes() {
                     continue;
@@ -2755,6 +2776,16 @@ impl Viewer {
 }
 
 impl eframe::App for Viewer {
+    #[cfg(windows)]
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if self.software_renderer {
+            theme::canvas().to_normalized_gamma_f32()
+        } else {
+            // Preserve the eframe 0.33 default on hardware adapters.
+            Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
         window_drag::configure(frame);
@@ -2764,10 +2795,10 @@ impl eframe::App for Viewer {
         self.tick += 1;
         #[cfg(target_os = "macos")]
         if let Some(menu) = self._native_menu.as_mut() {
-            menu.recent_files(&recent_menu::items(self.home.recent_paths()));
+            menu.recent_files(&self.home.menu_items());
             menu.scripts(self.productivity.script_menu());
         }
-        if let Some(menu) = &self._native_menu {
+        if let Some(menu) = &mut self._native_menu {
             let tab = self.tabs.get(self.active);
             let session = tab.and_then(|t| t.session.as_ref());
             let pending_text = tab.is_some_and(|tab| self.content.has_pending_text_change(tab.id));

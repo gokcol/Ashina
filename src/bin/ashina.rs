@@ -24,6 +24,8 @@ fn main() -> eframe::Result {
         .with_title_shown(false)
         .with_titlebar_shown(false);
     let options = eframe::NativeOptions {
+        #[cfg(windows)]
+        wgpu_options: desktop::windows_graphics(),
         viewport: viewport
             .with_title("Ashina")
             .with_inner_size([1200.0, 820.0])

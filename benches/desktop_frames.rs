@@ -1,0 +1,382 @@
+//! Opt-in, windowed desktop latency probe. No code in the shipping application.
+//! Run with cargo bench --bench desktop_frames -- --scripted (or --manual).
+//! Only durations and counts leave the process. Never log input payloads.
+use eframe::{egui, egui_wgpu};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+// Compile the same private desktop code as the test suite, without its native
+// file associations, Jump Lists, recent documents or automatic updater.
+#[allow(dead_code, unused_imports)]
+mod desktop {
+
+    pub(super) fn fixture(cc: &eframe::CreationContext<'_>, full_backdrop: bool) -> Viewer {
+        let mut app = Viewer::new(cc, vec![]);
+        if full_backdrop {
+            app.software_renderer = false;
+        }
+        println!("software_backdrop={}", app.software_renderer);
+        for i in 0..8 {
+            let source = content::edit_benchmark::load_pdf::report(120, 512);
+            let source = mypdf_milestone0::text_layer::add(
+                &source,
+                1,
+                "Added text",
+                [50., 120., 240., 30.],
+                16.,
+                [0.; 3],
+                &Default::default(),
+                &[],
+            )
+            .unwrap();
+            let path =
+                mypdf_milestone0::assets::data_directory().join(format!("Benchmark-{i}.pdf"));
+            mypdf_milestone0::file_save::write_new(&path, &source).unwrap();
+            app.open(path, &cc.egui_ctx);
+        }
+        app.active = 0;
+        app
+    }
+
+    // One action per native input frame. Check the effects, not just the event count.
+    pub(super) fn step(app: &mut Viewer, n: usize, raw: &mut egui::RawInput) -> bool {
+        use egui::{Event, Key, Modifiers};
+        let tab = &app.tabs[app.active];
+        if n == 0
+            && (!app.tabs.iter().all(|t| t.index_done)
+                || tab.rasters.is_empty()
+                || tab.document_view.is_none())
+        {
+            return false;
+        }
+        let key = |key, modifiers, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        if n < 64 {
+            let center = tab.document_view.unwrap().0.center();
+            raw.events.extend([
+                Event::PointerMoved(center),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -6.),
+                    modifiers: Default::default(),
+                },
+            ]);
+            return true;
+        }
+        let n = n - 64;
+        if n == 0 {
+            assert!(tab.document_view.unwrap().1.y > 0.);
+        }
+        let text_point = || {
+            let (view, offset, _) = tab.document_view.unwrap();
+            let point = view.min - offset
+                + tab.document_layout.as_ref().unwrap().rects[0].min.to_vec2()
+                + vec2(105., 132.) * tab.scale;
+            assert!(view.contains(point));
+            point
+        };
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        match n {
+            0..=71 => {
+                assert_eq!(app.active, n % 8);
+                raw.modifiers = Modifiers::CTRL;
+                raw.events.extend([
+                    key(Key::Tab, raw.modifiers, true),
+                    key(Key::Tab, raw.modifiers, false),
+                ]);
+            }
+            72 => {
+                assert_eq!(app.active, 0);
+                app.editor.mode = editing::Mode::Edit;
+                app.tabs[0].set_zoom(Zoom::Scale(1.));
+                app.tabs[0].jump(0);
+            }
+            73..=81 => (),
+            82..=83 => {
+                if app.content.inspection.is_none() {
+                    return false;
+                }
+                let point = text_point();
+                raw.events
+                    .extend([Event::PointerMoved(point), pointer(point, n == 82)]);
+            }
+            84..=147 => {
+                let value = app.content.existing_text().expect("no inline editor");
+                assert_eq!(value.len(), "Added text".len() + n % 2);
+                if n.is_multiple_of(2) {
+                    raw.events.push(Event::Text("x".into()));
+                } else {
+                    raw.events.extend([
+                        key(Key::Backspace, Modifiers::NONE, true),
+                        key(Key::Backspace, Modifiers::NONE, false),
+                    ]);
+                }
+            }
+            148 => {
+                assert_eq!(app.content.existing_text(), Some("Added text"));
+                raw.events.push(pointer(text_point(), true));
+            }
+            149..=212 => raw.events.push(Event::PointerMoved(
+                text_point() + vec2((n - 139) as f32, 25.),
+            )),
+            213 => raw
+                .events
+                .push(pointer(text_point() + vec2(73., 25.), false)),
+            214 => assert!(
+                app.content.has_pending_text_change(tab.id),
+                "drag did not change placement"
+            ),
+            _ => (),
+        }
+        true
+    }
+    include!("../src/desktop/mod.rs");
+}
+
+#[derive(Clone)]
+struct Sample {
+    kind: &'static str,
+    start: Instant,
+    ui_us: u64,
+    gap_us: Option<u64>,
+    results: Results,
+}
+type Results = Arc<Mutex<Vec<(&'static str, u64, u64, Option<u64>)>>>;
+impl egui_wgpu::CallbackTrait for Sample {
+    fn prepare(
+        &self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        _: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        _: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let sample = self.clone();
+        encoder.on_submitted_work_done(move || {
+            let gpu_us = sample.start.elapsed().as_micros() as u64;
+            sample
+                .results
+                .lock()
+                .unwrap()
+                .push((sample.kind, sample.ui_us, gpu_us, sample.gap_us));
+        });
+        vec![]
+    }
+    fn paint(
+        &self,
+        _: egui::PaintCallbackInfo,
+        _: &mut wgpu::RenderPass<'static>,
+        _: &egui_wgpu::CallbackResources,
+    ) {
+    }
+}
+
+fn action(raw: &egui::RawInput, dragging: bool) -> Option<&'static str> {
+    use egui::{Event, Key};
+    let dragging = dragging
+        && !raw
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PointerButton { .. }));
+    raw.events.iter().find_map(|event| match event {
+        Event::Text(_)
+        | Event::Key {
+            key: Key::Backspace,
+            pressed: true,
+            ..
+        } => Some("typing"),
+        Event::Key {
+            key: Key::Tab,
+            modifiers,
+            pressed: true,
+            ..
+        } if modifiers.ctrl => Some("tabs"),
+        Event::MouseWheel { .. } | Event::Zoom(_) => Some("scroll"),
+        Event::PointerMoved(_) if dragging => Some("drag"),
+        _ => None,
+    })
+}
+
+struct Probe {
+    app: desktop::Viewer,
+    manual: bool,
+    frame: usize,
+    start: Instant,
+    current: Option<Sample>,
+    previous: Option<(&'static str, Instant)>,
+    results: Results,
+    expected: usize,
+}
+impl eframe::App for Probe {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        self.app.clear_color(visuals)
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let now = Instant::now();
+        if !self.manual {
+            raw.events.clear();
+            raw.modifiers = Default::default();
+            if desktop::step(&mut self.app, self.frame, raw) {
+                self.frame += 1;
+            }
+        }
+        self.app.raw_input_hook(ctx, raw);
+        self.current = action(raw, ctx.input(|i| i.pointer.primary_down())).map(|kind| {
+            let gap_us = self
+                .previous
+                .filter(|(k, _)| *k == kind && !self.manual)
+                .map(|(_, t)| now.duration_since(t).as_micros() as u64);
+            self.previous = Some((kind, now));
+            self.expected += 1;
+            Sample {
+                kind,
+                start: now,
+                ui_us: 0,
+                gap_us,
+                results: self.results.clone(),
+            }
+        });
+    }
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if (!self.manual && self.frame > 279 && self.results.lock().unwrap().len() == self.expected)
+            || self.start.elapsed() >= Duration::from_secs(45)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        self.app.update(ctx, frame);
+        if let Some(mut sample) = self.current.clone() {
+            sample.ui_us = sample.start.elapsed().as_micros() as u64;
+            ctx.debug_painter()
+                .add(egui_wgpu::Callback::new_paint_callback(
+                    ctx.content_rect(),
+                    sample,
+                ));
+        }
+        if self.manual {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        } else {
+            ctx.request_repaint();
+        }
+    }
+}
+fn main() -> anyhow::Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    let manual = args.iter().any(|x| x == "--manual");
+    if !manual && !args.iter().any(|x| x == "--scripted") {
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    anyhow::bail!("use cargo bench");
+    if !args.iter().any(|x| x == "--isolated") {
+        let dir = tempfile::tempdir()?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(&args[1..])
+            .arg("--isolated")
+            .env("MYPDF_DATA_DIR", dir.path())
+            .status()?;
+        anyhow::ensure!(status.success(), "benchmark failed: {status}");
+        return Ok(());
+    }
+    let results = Results::default();
+    let sink = results.clone();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1200., 820.]),
+        #[cfg(windows)]
+        wgpu_options: if args.iter().any(|arg| arg == "--default-queue") {
+            Default::default()
+        } else {
+            desktop::windows_graphics()
+        },
+        ..Default::default()
+    };
+    let full_backdrop = args.iter().any(|arg| arg == "--full-backdrop");
+    println!(
+        "arch={} requested_queue={:?}",
+        std::env::consts::ARCH,
+        options.wgpu_options.desired_maximum_frame_latency
+    );
+    let (stop, rx) = std::sync::mpsc::channel::<()>();
+    eframe::run_native(
+        "Ashina frame test",
+        options,
+        Box::new(move |cc| {
+            let state = cc.wgpu_render_state.as_ref().unwrap();
+            let info = state.adapter.get_info();
+            println!(
+                "backend={:?} device_type={:?}",
+                info.backend, info.device_type
+            );
+            let device = state.device.clone();
+            // Without polling, a completion may not be dispatched until the next input.
+            std::thread::spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    rx.recv_timeout(Duration::from_millis(1))
+                {
+                    let _ = device.poll(wgpu::PollType::Poll);
+                }
+            });
+            Ok(Box::new(Probe {
+                app: desktop::fixture(cc, full_backdrop),
+                manual,
+                frame: 0,
+                start: Instant::now(),
+                current: None,
+                previous: None,
+                results: sink,
+                expected: 0,
+            }))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    drop(stop);
+    let mut metrics = BTreeMap::<_, Vec<u64>>::new();
+    for &(kind, ui, gpu, gap) in results.lock().unwrap().iter() {
+        for (key, value) in [("ui", Some(ui)), ("gpu_done", Some(gpu)), ("interval", gap)] {
+            if let Some(value) = value {
+                metrics
+                    .entry(format!("{kind}_{key}_us"))
+                    .or_default()
+                    .push(value);
+            }
+        }
+    }
+    if !manual {
+        for (name, n) in [("scroll", 64), ("tabs", 72), ("typing", 64), ("drag", 64)] {
+            anyhow::ensure!(
+                metrics.get(&format!("{name}_gpu_done_us")).map(Vec::len) == Some(n),
+                "incomplete series: {name}, received {:?}",
+                metrics.get(&format!("{name}_gpu_done_us")).map(Vec::len)
+            );
+        }
+    }
+    anyhow::ensure!(!metrics.is_empty(), "no input recorded");
+    for (key, mut values) in metrics {
+        values.sort_unstable();
+        let n = values.len();
+        println!(
+            "{key} n={n} p50={} p95={} p99={} max={} over_60hz_budget={}",
+            values[(n - 1) / 2],
+            values[(95 * n).div_ceil(100) - 1],
+            values[(99 * n).div_ceil(100) - 1],
+            values[n - 1],
+            values.iter().filter(|&&v| v > 16_666).count()
+        );
+    }
+    Ok(())
+}

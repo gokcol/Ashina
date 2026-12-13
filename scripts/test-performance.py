@@ -32,7 +32,54 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(baseline["schema"], 1)
                 if path in originals:
                     self.assertEqual(len(baseline["samples"]), 7)
-                self.assertEqual(baseline["summary"], perf.compare(baseline["samples"]))
+                frames = baseline.get("workload") == "desktop_frames_p95"
+                if frames:
+                    self.assertEqual(baseline["host"]["counts"], perf.FRAME_COUNTS)
+                self.assertEqual(baseline["summary"], perf.compare(baseline["samples"], frames=frames))
+
+    def test_window_series_rejects_missing_duplicate_and_invalid_frames(self):
+        output = "".join(f"{k} n={n} p50=10 p95=22 p99=30 max=40 over_60hz_budget=0\n"
+                         for k, n in perf.FRAME_COUNTS.items())
+        self.assertEqual(perf.frame_p95(output), dict.fromkeys(perf.FRAME_COUNTS, 22))
+        for invalid in (output + output, output.replace("n=63 ", "n=64 "),
+                        output.replace("p95=22", "p95=5"), output.split("\n", 1)[1]):
+            with self.assertRaises(ValueError):
+                perf.frame_p95(invalid)
+
+    def test_window_runs_alternate_the_same_workload(self):
+        output = "".join(f"{k} n={n} p50=10 p95=22 p99=30 max=40\n"
+                         for k, n in perf.FRAME_COUNTS.items())
+        with patch.object(perf.subprocess, "check_output", return_value=output) as run:
+            samples = perf.window_pairs(dict(base="old", candidate="new"), 2)
+            self.assertEqual([c.args[0] for c in run.call_args_list], [
+                [binary, "--scripted"] for binary in ("old", "new", "new", "old")])
+            self.assertEqual(samples[0]["base"], samples[1]["candidate"])
+
+    def test_windows_graphics_uses_one_probe_and_checks_its_configuration(self):
+        samples = "".join(f"{k} n={n} p50=10 p95=22 p99=30 max=40\n"
+                          for k, n in perf.FRAME_COUNTS.items())
+        programs = dict(base="same.exe", candidate="same.exe")
+
+        def output(cmd, **kwargs):
+            queue = "None" if "--default-queue" in cmd else "Some(1)"
+            clipped = str("--full-backdrop" not in cmd).lower()
+            return (f"arch=aarch64 requested_queue={queue}\nbackend=Dx12 device_type=Cpu\n"
+                    f"software_backdrop={clipped}\n{samples}")
+
+        for mode in ("queue", "combined"):
+            with patch.object(perf.subprocess, "check_output", side_effect=output) as run:
+                host = {}
+                perf.window_pairs(programs, 2, graphics=mode, host=host)
+                self.assertEqual(host, dict(arch="aarch64", backend="Dx12", device_type="Cpu"))
+                base = ["same.exe", "--scripted", "--default-queue", "--full-backdrop"]
+                new = ["same.exe", "--scripted"] + (["--full-backdrop"] if mode == "queue" else [])
+                self.assertEqual([c.args[0] for c in run.call_args_list], [base, new, new, base])
+        before, after = output(base), output(new)
+        for invalid in (samples, before, after.replace("Cpu", "DiscreteGpu"),
+                        after.replace("aarch64", "x86_64"), after.replace("true", "false")):
+            with patch.object(perf.subprocess, "check_output", side_effect=[before, invalid]):
+                with self.assertRaises(ValueError):
+                    perf.window_pairs(programs, 1, graphics="combined")
 
     def test_parse_full_sample_only(self):
         output = ("indexed_ms=209\nviewport_10k_us=117\n"

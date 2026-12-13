@@ -2,7 +2,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 #[path = "../../tests/support/load_pdf.rs"]
-mod load_pdf;
+pub(in crate::desktop) mod load_pdf;
 
 fn timings(label: &str, mut sample: impl FnMut(usize)) {
     let mut times = Vec::new();
@@ -237,7 +237,11 @@ fn repeated_tab_lifetime() {
     let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
     let bytes = load_pdf::report(6, 512);
     let mut sources = Vec::new();
-    for cycle in 0..25 {
+    let cycles = std::env::var("ASHINA_TAB_CYCLES")
+        .map(|s| s.parse::<usize>().expect("expected a cycle count"))
+        .unwrap_or(25);
+    assert!((1..=1000).contains(&cycles));
+    for cycle in 0..cycles {
         for i in 0..8 {
             app.open_memory(
                 format!("stress-{cycle}-{i}.pdf").into(),
@@ -252,6 +256,27 @@ fn repeated_tab_lifetime() {
             std::thread::yield_now();
         }
         assert_eq!(app.tabs.len(), 8);
+        for tab in &mut app.tabs {
+            tab.request(viewer::raster_key(0, tab.pages[0], 1., false));
+            tab.request(viewer::raster_key(0, tab.pages[0], 0.2, true));
+        }
+        while app.tabs.iter().any(|t| t.rasters.len() < 2) {
+            app.events(&ctx);
+            assert!(
+                app.tabs.iter().all(|t| t.render_errors.is_empty()),
+                "{:?}",
+                app.status
+            );
+            assert!(Instant::now() < deadline, "raster timeout at cycle {cycle}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = ctx.run(Default::default(), |_| {});
+        let textures: Vec<_> = app
+            .tabs
+            .iter()
+            .flat_map(|tab| tab.rasters.values().map(|r| r.texture.id()))
+            .collect();
+        assert_eq!(textures.len(), 16);
         for tab in &mut app.tabs {
             let s = tab.session.as_mut().unwrap();
             sources.push(Arc::downgrade(&s.source));
@@ -275,6 +300,14 @@ fn repeated_tab_lifetime() {
             app.close(app.active);
         }
         app.trim_cache();
+        let delta = ctx.run(Default::default(), |_| {}).textures_delta;
+        for id in textures {
+            assert!(
+                ctx.tex_manager().read().meta(id).is_none(),
+                "retained texture {id:?}"
+            );
+            assert!(delta.free.contains(&id), "missing texture release {id:?}");
+        }
         assert!(app.content.key.is_none() && app.content.inspection.is_none());
         assert_eq!(app.editor.image_cache_bytes(), 0);
         while sources.iter().any(|s| s.strong_count() != 0) {
@@ -287,5 +320,9 @@ fn repeated_tab_lifetime() {
         }
         sources.clear();
     }
-    println!("documents_closed=200 sources_retained=0");
+    println!(
+        "documents_closed={} textures_released={} sources_retained=0",
+        cycles * 8,
+        cycles * 16
+    );
 }

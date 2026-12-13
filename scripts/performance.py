@@ -138,11 +138,39 @@ def run_pairs(folders, count):
     return pairs
 
 
-def compare(pairs):
+FRAME_COUNTS = {
+    f"{action}_{stage}_us": count - int(stage == "interval")
+    for action, count in (("scroll", 64), ("tabs", 72), ("typing", 64), ("drag", 64))
+    for stage in ("ui", "gpu_done", "interval")
+}
+
+
+def frame_p95(output):
+    """Accept only complete scripted window runs, never a partial or manual trace."""
+    result = {}
+    for line in output.splitlines():
+        if not re.match(r"^\w+_us n=", line):
+            continue
+        name, *raw = line.split()
+        if name in result or name not in FRAME_COUNTS:
+            raise ValueError(f"Unexpected frame series {name}")
+        row = {k: int(v) for k, v in (item.split("=") for item in raw)}
+        if (row.get("n") != FRAME_COUNTS[name] or
+                not {"p50", "p95", "p99", "max"} <= row.keys() or
+                not 0 < row["p50"] <= row["p95"] <= row["p99"] <= row["max"] or
+                not 0 <= row.get("over_60hz_budget", 0) <= row["n"]):
+            raise ValueError(f"Inconsistent samples for {name}")
+        result[name] = row["p95"]
+    if result.keys() != FRAME_COUNTS.keys():
+        raise ValueError("Incomplete window benchmark")
+    return result
+
+
+def compare(pairs, *, frames=False):
     if len(pairs) < 5 or any(set(pair) != {"base", "candidate"} for pair in pairs):
         raise ValueError("Need at least five complete pairs")
     fields = pairs[0]["base"].keys()
-    expected = {key for group in CASES.values() for key in group}
+    expected = FRAME_COUNTS.keys() if frames else {key for group in CASES.values() for key in group}
     if not expected <= fields or any(d.keys() != fields for pair in pairs for d in pair.values()):
         raise ValueError("Unmatched metrics")
     summary = {}
@@ -162,10 +190,11 @@ def compare(pairs):
     return summary
 
 
-def report(output, host, revisions, pairs):
-    summary = compare(pairs)
+def report(output, host, revisions, pairs, *, frames=False):
+    summary = compare(pairs, frames=frames)
     with output.open("x", encoding="utf-8") as f:
-        json.dump(dict(schema=1, host=host, revisions=revisions, samples=pairs,
+        json.dump(dict(schema=1, workload="desktop_frames_p95" if frames else "cpu",
+                       host=host, revisions=revisions, samples=pairs,
                        summary=summary), f, indent=2)
         f.write("\n")
     for metric, row in summary.items():
@@ -178,18 +207,75 @@ def report(output, host, revisions, pairs):
     return int(any(row["status"] == "regression" for row in summary.values()))
 
 
+def window_pairs(programs, count, *, graphics=None, host=None):
+    pairs = []
+    adapter = None
+    for i in range(count):
+        pair = {}
+        for key in (("candidate", "base") if i % 2 else ("base", "candidate")):
+            command = [str(programs[key]), "--scripted"]
+            if graphics:
+                if key == "base":
+                    command += ["--default-queue", "--full-backdrop"]
+                elif graphics == "queue":
+                    command += ["--full-backdrop"]
+            output = subprocess.check_output(command, text=True, encoding="utf-8", timeout=90)
+            if graphics:
+                # An older binary can ignore flags and produce a false comparison.
+                config = re.findall(r"^arch=(\w+) requested_queue=(\S+)$", output, re.M)
+                device = re.findall(r"^backend=(\w+) device_type=(\w+)$", output, re.M)
+                requested = "None" if key == "base" else "Some(1)"
+                if len(config) != 1 or config[0][1] != requested or len(device) != 1:
+                    raise ValueError("Missing or incorrect graphics configuration")
+                current = dict(arch=config[0][0], backend=device[0][0], device_type=device[0][1])
+                if adapter and adapter != current:
+                    raise ValueError("Graphics adapter or executable architecture changed")
+                adapter = current
+                clipped = key == "candidate" and graphics == "combined" and adapter["device_type"] == "Cpu"
+                if re.findall(r"^software_backdrop=(\w+)$", output, re.M) != [str(clipped).lower()]:
+                    raise ValueError("Unexpected software rendering path")
+            pair[key] = frame_p95(output)
+        pairs.append(pair)
+    if host is not None and adapter:
+        host.update(adapter)
+    return pairs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", type=Path, help="Previous release checkout")
+    parser.add_argument("base", nargs="?", type=Path, help="Previous checkout or window benchmark executable")
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path, help="New JSON results file")
     parser.add_argument("--pairs", type=int, default=7)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--windowed", action="store_true",
+                      help="Compare two prebuilt desktop_frames executables on a visible desktop")
+    mode.add_argument("--windows-graphics", choices=["queue", "combined"],
+                      help="Compare Windows graphics settings with one desktop_frames executable")
     args = parser.parse_args()
     if args.pairs < 5 or args.output.exists():
         parser.error("Use at least 5 pairs and a new output path")
+    if args.windows_graphics:
+        if os.name != "nt" or args.base or not args.candidate.is_file():
+            parser.error("Supply a single Windows desktop_frames executable and an output path")
+        probe = args.candidate.resolve()
+        # The Python process and the tested executable can have different architectures.
+        host = dict(os=platform.system(), counts=FRAME_COUNTS, probe=probe.name)
+        samples = window_pairs(dict(base=probe, candidate=probe), args.pairs,
+                               graphics=args.windows_graphics, host=host)
+        return report(args.output, host, dict(base="default", candidate=args.windows_graphics),
+                      samples, frames=True)
+    if not args.base:
+        parser.error("Supply both the previous and candidate paths")
     roots = dict(base=args.base.resolve(), candidate=args.candidate.resolve())
     if roots["base"] == roots["candidate"]:
-        parser.error("Use different checkouts")
+        parser.error("Use different checkouts or executables")
+    if args.windowed:
+        if not all(path.is_file() for path in roots.values()):
+            parser.error("Supply two desktop_frames executables for --windowed")
+        host = dict(os=platform.system(), arch=platform.machine(), counts=FRAME_COUNTS)
+        return report(args.output, host, {k: v.name for k, v in roots.items()},
+                      window_pairs(roots, args.pairs), frames=True)
     for path in ("src/desktop/edit_benchmark.rs", "tests/support/load_pdf.rs", "tests/automation_load.rs"):
         if (roots["base"]/path).read_bytes() != (roots["candidate"]/path).read_bytes():
             parser.error(f"Different workloads in {path}. Apply the same test harness to both trees.")
