@@ -6,6 +6,10 @@ The Rust dependency versions and registry checksums are pinned in `Cargo.lock`; 
 
 Desktop Automations uses the [Rhai scripting engine](https://github.com/rhaiscript/rhai), version 1.27.0, licensed under MIT OR Apache-2.0.
 
+## PDF form validation
+
+The field interpreter uses [regex](https://github.com/rust-lang/regex) 1.13.2 and regex-automata 0.4.19 (MIT OR Apache-2.0) for bounded pattern matching. The lockfile also includes [aho-corasick](https://github.com/BurntSushi/aho-corasick) 1.1.5 (Unlicense OR MIT).
+
 ## Vendored underskrift
 
 - Package: underskrift 0.1.4

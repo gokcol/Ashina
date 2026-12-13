@@ -205,17 +205,15 @@ pub(super) struct Inspection {
     /// Every field of the document, as the form designer sees it.
     pub(super) designed: Result<Vec<mypdf_milestone0::form_design::Designed>, String>,
 }
-/// Tab, base revision, new bytes, optional status note and optional recorder step.
-type Change = Result<
-    (
-        u64,
-        u64,
-        Vec<u8>,
-        Option<String>,
-        Option<mypdf_milestone0::automation::Step>,
-    ),
-    String,
->;
+struct AppliedChange {
+    id: u64,
+    revision: u64,
+    bytes: Vec<u8>,
+    note: Option<String>,
+    recorded: Option<mypdf_milestone0::automation::Step>,
+    field_input: Option<(lopdf::ObjectId, String)>,
+}
+type Change = Result<AppliedChange, String>;
 type Output = Result<(String, Option<PathBuf>), String>;
 #[derive(Clone)]
 pub(super) enum Edit {
@@ -1112,7 +1110,14 @@ impl Viewer {
                 continue;
             }
             match result {
-                Ok((id, revision, bytes, note, recorded)) => {
+                Ok(AppliedChange {
+                    id,
+                    revision,
+                    bytes,
+                    note,
+                    recorded,
+                    field_input,
+                }) => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
                         && let Some(s) = &mut tab.session
                     {
@@ -1137,6 +1142,9 @@ impl Viewer {
                         };
                         match commit {
                             Ok(()) => {
+                                if let Some((field, input)) = field_input {
+                                    self.forms.value_applied(id, field, &input);
+                                }
                                 self.productivity.record_commit(id, s.revision(), recorded);
                                 if let Some(target) = &mut self.content.image_reselect
                                     && target.tab == id
@@ -1448,6 +1456,7 @@ impl Viewer {
                         progress.cancellation.check()?;
                     }
                     let mut note = None;
+                    let mut field_input = None;
                     let recorded = if recording {
                         productivity::recorder::content_step(&edit, &bytes)
                     } else {
@@ -1503,7 +1512,11 @@ impl Viewer {
                         Edit::Image { page, index, edit } => {
                             content::edit_image(&bytes, page, index, &edit)?
                         }
-                        Edit::Field { id, value } => forms::fill(&bytes, id, &value)?,
+                        Edit::Field { id, value } => {
+                            let filled = forms::fill(&bytes, id, &value)?;
+                            field_input = Some((id, value));
+                            filled
+                        }
                         Edit::AddField {
                             page,
                             rect,
@@ -1726,7 +1739,14 @@ impl Viewer {
                             bytes
                         }
                     };
-                    Ok((id, revision, result, note, recorded))
+                    Ok(AppliedChange {
+                        id,
+                        revision,
+                        bytes: result,
+                        note,
+                        recorded,
+                        field_input,
+                    })
                 }))
                 .map_err(|_| "The PDF could not be edited. Your document is unchanged.".into())
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -6312,13 +6332,14 @@ mod tests {
         app.ocr_progress = Some(progress.clone());
         app.content
             .tx
-            .send(Ok((
-                app.tabs[0].id,
+            .send(Ok(AppliedChange {
+                id: app.tabs[0].id,
                 revision,
-                convert::blank(400., 400.).unwrap(),
-                None,
-                None,
-            )))
+                bytes: convert::blank(400., 400.).unwrap(),
+                note: None,
+                recorded: None,
+                field_input: None,
+            }))
             .unwrap();
         progress.cancellation.cancel();
         app.content_events(&ctx);

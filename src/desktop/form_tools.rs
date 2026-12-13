@@ -264,6 +264,19 @@ pub(super) struct FormState {
     confirm: Option<(u64, Confirm)>,
 }
 impl FormState {
+    // Validation may normalize the input. Discard exactly the submitted draft
+    // on success, keeping any edits made while the worker was running.
+    pub(super) fn value_applied(&mut self, tab: u64, field: lopdf::ObjectId, submitted: &str) {
+        let matches = |draft: &ValueDraft| {
+            draft.tab == tab && draft.field == field && draft.edited == submitted
+        };
+        if self.value.as_ref().is_some_and(matches) {
+            self.value = None;
+        }
+        if self.saved_values.get(&(tab, field)).is_some_and(matches) {
+            self.saved_values.remove(&(tab, field));
+        }
+    }
     fn stash_value(&mut self) {
         if let Some(draft) = self.value.take()
             && draft.original != draft.edited
@@ -1625,8 +1638,15 @@ impl Viewer {
         }
         ui::section(ui, "Value", |ui| {
             if let Some(reason) = &value.reason {
+                if value.calculated() && !value.value.is_empty() {
+                    ui.label(RichText::new(&value.value).strong());
+                }
                 ui::callout(ui, ui::Tone::Info, reason);
                 return;
+            }
+            if value.has_field_rules() && !matches!(value.kind, FieldKind::Date { .. }) {
+                ui.label(RichText::new("PDF field rules run when you apply a value.").small().color(theme::muted()))
+                    .on_hover_text("Restricted JavaScript can check or format a value and calculate totals from this form.");
             }
             let current = value.value.clone();
             let tab = self.tabs[self.active].id;
@@ -2662,6 +2682,107 @@ mod tests {
             mypdf_milestone0::signature_edit::signature_fields(&saved)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn field_rule_rejection_keeps_draft_and_undo_restores_input_and_total_together() {
+        use lopdf::{Object, dictionary};
+        let mut bytes = convert::blank(595., 842.).unwrap();
+        let mut ids = vec![];
+        for (name, top) in [("Code", 100.), ("Echo", 160.)] {
+            let (form, id) = form_design::add(
+                &bytes,
+                0,
+                [80., top, 280., top + 24.],
+                FieldType::Text,
+                &Properties::new(FieldType::Text, name),
+            )
+            .unwrap();
+            bytes = form;
+            ids.push(id);
+        }
+        let mut doc = lopdf::Document::load_mem(&bytes).unwrap();
+        let action = |js: &str| dictionary! {"S"=>"JavaScript","JS"=>Object::string_literal(js)};
+        doc.get_dictionary_mut(ids[0]).unwrap().set("AA",dictionary!{
+            "V"=>action("if (event.value.length < 2) event.rc=false; else event.value=event.value.toUpperCase();")
+        });
+        doc.get_dictionary_mut(ids[1]).unwrap().set(
+            "AA",
+            dictionary! {
+                "C"=>action("event.value=this.getField('Code').valueAsString + '!';")
+            },
+        );
+        let bytes = mypdf_milestone0::content::serialize(&mut doc).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.open_memory(PathBuf::from("Field rules.pdf"), bytes.clone(), &ctx);
+        app.editor.mode = editing::Mode::Forms;
+        app.inspector = true;
+        let wait = |app: &mut Viewer, ready: fn(&Viewer) -> bool| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready(app) {
+                assert!(std::time::Instant::now() < until, "{:?}", app.status);
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 900.))),
+                        ..Default::default()
+                    },
+                    |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait(&mut app, |a| a.fresh_inspection().is_some());
+        let tab = app.tabs[0].id;
+        let widget = app
+            .fresh_inspection()
+            .unwrap()
+            .designed
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|f| f.id == ids[0])
+            .unwrap()
+            .widgets[0]
+            .id;
+        app.forms.selected = Some((ids[0], widget));
+        wait(&mut app, |a| a.forms.value.is_some());
+        let submit = |app: &mut Viewer, input: &str| {
+            app.forms.value.as_mut().unwrap().edited = input.into();
+            app.content_change(
+                &ctx,
+                Edit::Field {
+                    id: ids[0],
+                    value: input.into(),
+                },
+            );
+            wait(app, |a| !a.content.busy);
+        };
+        submit(&mut app, "x");
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(message, error)| *error && message.contains("rejected")),
+            "{:?}",
+            app.status
+        );
+        assert_eq!(app.forms.value.as_ref().unwrap().edited, "x");
+        assert!(app.pending_form_edits(tab));
+        let session = app.tabs[0].session.as_ref().unwrap();
+        assert!(!session.can_undo());
+        assert_eq!(session.source.as_ref(), bytes.as_slice());
+        submit(&mut app, "tr");
+        wait(&mut app, |a| a.fresh_inspection().is_some());
+        assert!(!app.pending_form_edits(tab));
+        let result =
+            mypdf_milestone0::forms::fields(&app.tabs[0].session.as_ref().unwrap().source).unwrap();
+        assert_eq!(result[0].value, "TR");
+        assert_eq!(result[1].value, "TR!");
+        app.editor_undo(false);
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().source.as_ref(),
+            bytes.as_slice()
         );
     }
 

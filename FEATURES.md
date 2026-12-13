@@ -18,7 +18,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Book offers a separate cover and reading in either direction. Grid fits 1, 2, 4, 6, 8, 12 or 16 pages, or chooses automatically.
 - Optional page curls in Book, Single page and Horizontal are off by default. Enable **Settings → Appearance → Reading → Animate page turns**.
 - Per-file reading positions and layout preferences survive clearing Recents.
-- Follow internal links and approved web/email links; PDF scripts are not executed.
+- Follow internal links and approved web or email links. JavaScript in links and document-open actions stays disabled.
 - Select and copy text, including supported formatting; copy images and page regions.
 - Inspect document properties, page dimensions, protection and signatures.
 - Print through the native Mac print system or Windows print preview.
@@ -112,6 +112,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Create text, checkbox, radio, dropdown, list, button, image, date and signature fields.
 - Move, resize and style fields; configure names, tooltips, requirements, choices and defaults.
 - Fill forms, clear values and flatten supported form fields.
+- Apply [sandboxed JavaScript field rules](docs/form-javascript.md) for calculations, validation and number, currency, percentage and date formatting. Undo an input and its calculated results together.
 - Detect likely fields in paper-style forms.
 - Reusable layouts for tables, labeled fields, checklists, choice groups and signature blocks.
 - Arrange tab order by rows or columns and show field-order numbers.
