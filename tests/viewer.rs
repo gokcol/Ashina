@@ -117,6 +117,10 @@ fn worker_loads_indexes_and_renders_without_a_window() {
                 ..
             } => {
                 assert_eq!(&*bytes, original);
+                assert_eq!(
+                    worker.disk_fingerprint(),
+                    Some(mypdf_milestone0::file_save::fingerprint(&original))
+                );
                 assert!(!signed);
                 assert_eq!(pages.len(), 2);
                 assert!(worker.request(viewer::raster_key(1, pages[1], 0.25, false)));
@@ -295,4 +299,28 @@ fn scan_index_delivers_each_page_in_order_and_services_thumbnail_requests() {
             _ => panic!("unexpected worker error"),
         }
     }
+}
+
+#[test]
+fn password_prompt_preserves_the_original_disk_version() {
+    use mypdf_milestone0::{convert, file_save, security};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("protected.pdf");
+    let blank = convert::blank(400., 600.).unwrap();
+    let protected = security::protect(&blank, "test-only-pass").unwrap();
+    std::fs::write(&path, &protected).unwrap();
+    let worker = Worker::open(path.clone(), || {});
+    let Event::PasswordNeeded(input) = worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+    else {
+        panic!("expected the password prompt")
+    };
+    assert_eq!(&*input, protected);
+    assert_eq!(
+        worker.disk_fingerprint(),
+        Some(file_save::fingerprint(&protected))
+    );
+    let external = convert::blank(600., 400.).unwrap();
+    std::fs::write(&path, &external).unwrap();
+    assert!(file_save::write(&path, &protected, worker.disk_fingerprint()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), external);
 }

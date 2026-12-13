@@ -11,7 +11,7 @@ use std::{
 
 // Ten broad bands encode the page index. Sampling the rendered pixels catches
 // stale pages, accidental reuse of a different scan and inverted bit polarity.
-fn scans(count: usize, width: usize) -> Vec<u8> {
+fn scans(count: usize, width: usize, color: bool) -> Vec<u8> {
     assert!(count <= 1024 && width.is_multiple_of(80));
     let mut doc = Document::with_version("1.7");
     let pages = doc.new_object_id();
@@ -24,27 +24,70 @@ fn scans(count: usize, width: usize) -> Vec<u8> {
     let stride = width / 8;
     let mut data = vec![255u8; stride * height];
     for n in 0..count {
-        for row in data
-            .chunks_exact_mut(stride)
-            .skip(height / 4)
-            .take(height / 2)
-        {
-            for (bit, band) in row.chunks_exact_mut(stride / 10).enumerate() {
-                band.fill(if n & (1 << bit) == 0 { 255 } else { 0 });
+        let stream = if color {
+            // A full-page DCT scan with a smooth gradient, paper texture and
+            // a unique red/blue page code. Never depend on customer files.
+            let mut rgb = vec![0; width * height * 3];
+            for (y, row) in rgb.chunks_exact_mut(3 * width).enumerate() {
+                for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+                    let grain = ((x * 17 + y * 7 + n) % 13) as u8;
+                    let sample = if (height / 4..height * 3 / 4).contains(&y) {
+                        if n & (1 << (10 * x / width)) != 0 {
+                            [220, 40 + grain, 30]
+                        } else {
+                            [30, 40 + grain, 220]
+                        }
+                    } else {
+                        [
+                            (210 * x / width) as u8 + grain,
+                            (210 * y / height) as u8,
+                            196,
+                        ]
+                    };
+                    pixel.copy_from_slice(&sample);
+                }
             }
-        }
-        // A black header line makes even the all-zero first page nonblank.
-        data[stride * height / 8..stride * height / 6].fill(0);
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(&data).unwrap();
-        let image = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject", "Subtype" => "Image", "ColorSpace" => "DeviceGray",
-                "BitsPerComponent" => 1, "Width" => width as i64, "Height" => height as i64,
-                "Filter" => "FlateDecode"
-            },
-            encoder.finish().unwrap(),
-        ));
+            let mut jpeg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+                .encode(
+                    &rgb,
+                    width as u32,
+                    height as u32,
+                    image::ExtendedColorType::Rgb8,
+                )
+                .unwrap();
+            Stream::new(
+                dictionary! {
+                    "Type"=>"XObject", "Subtype"=>"Image", "ColorSpace"=>"DeviceRGB",
+                    "Width"=>width as i64,"Height"=>height as i64,"BitsPerComponent"=>8,
+                    "Filter"=>"DCTDecode"
+                },
+                jpeg,
+            )
+        } else {
+            for row in data
+                .chunks_exact_mut(stride)
+                .skip(height / 4)
+                .take(height / 2)
+            {
+                for (bit, band) in row.chunks_exact_mut(stride / 10).enumerate() {
+                    band.fill(if n & (1 << bit) == 0 { 255 } else { 0 });
+                }
+            }
+            // A black header line makes even the all-zero first page nonblank.
+            data[stride * height / 8..stride * height / 6].fill(0);
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&data).unwrap();
+            Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1, "Width" => width as i64, "Height" => height as i64,
+                    "Filter" => "FlateDecode"
+                },
+                encoder.finish().unwrap(),
+            )
+        };
+        let image = doc.add_object(stream);
         kids.push(Object::Reference(doc.add_object(dictionary! {
             "Type" => "Page", "Parent" => pages, "Contents" => content,
             "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
@@ -62,10 +105,12 @@ fn scans(count: usize, width: usize) -> Vec<u8> {
     bytes
 }
 
-fn exercise(count: usize, width: usize, visits: usize) {
+fn exercise(count: usize, width: usize, visits: usize, color: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("unique-scans.pdf");
-    std::fs::write(&path, scans(count, width)).unwrap();
+    let input = scans(count, width, color);
+    let expected = mypdf_milestone0::file_save::fingerprint(&input);
+    std::fs::write(&path, input).unwrap();
     let start = Instant::now();
     let worker = Worker::open(path, || {});
     let deadline = start + Duration::from_secs(120);
@@ -98,6 +143,7 @@ fn exercise(count: usize, width: usize, visits: usize) {
                 editing_warning,
                 ..
             } => {
+                assert_eq!(worker.disk_fingerprint(), Some(expected));
                 assert_eq!(pages.len(), count);
                 assert!(editing_warning.is_none(), "{editing_warning:?}");
                 println!(
@@ -111,10 +157,25 @@ fn exercise(count: usize, width: usize, visits: usize) {
             Event::Raster { key, image } => {
                 assert_eq!(key, request(rendered));
                 let [w, h] = image.size;
-                assert!(image[(w / 2, h * 14 / 100)].r() < 30);
+                if !color {
+                    assert!(image[(w / 2, h * 14 / 100)].r() < 30);
+                }
                 for bit in 0..10 {
-                    let gray = image[((2 * bit + 1) * w / 20, h / 2)].r();
-                    assert_eq!(gray < 128, key.page & (1 << bit) != 0, "{key:?}, bit {bit}");
+                    let pixel = image[((2 * bit + 1) * w / 20, h / 2)];
+                    let set = key.page & (1 << bit) != 0;
+                    if color {
+                        let (bright, dark) = if set {
+                            (pixel.r(), pixel.b())
+                        } else {
+                            (pixel.b(), pixel.r())
+                        };
+                        assert!(
+                            bright > 170 && dark < 80 && pixel.g() < 90,
+                            "{key:?}, bit {bit}: {pixel:?}"
+                        );
+                    } else {
+                        assert_eq!(pixel.r() < 128, set, "{key:?}, bit {bit}");
+                    }
                 }
                 if rendered == 0 {
                     println!("first_raster_ms={}", start.elapsed().as_millis());
@@ -157,11 +218,22 @@ fn exercise(count: usize, width: usize, visits: usize) {
 
 #[test]
 fn independent_scans_keep_their_pixels_and_release_the_source() {
-    exercise(17, 480, 12);
+    exercise(17, 480, 12, false);
 }
 
 #[test]
 #[ignore = "full 1,000-page 2400 x 3200 scan workload, use --release --nocapture"]
 fn thousand_distinct_scans() {
-    exercise(1000, 2400, 40);
+    exercise(1000, 2400, 40, false);
+}
+
+#[test]
+fn jpeg_scans_keep_color_and_page_identity_across_zoom_changes() {
+    exercise(5, 480, 10, true);
+}
+
+#[test]
+#[ignore = "large full-color scan workload, use --release --nocapture"]
+fn large_rgb_jpeg_scans() {
+    exercise(16, 2400, 32, true);
 }

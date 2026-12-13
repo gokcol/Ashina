@@ -6,13 +6,18 @@ on:
     paths:
       - changelog.json
       - scripts/performance.py
+      - benches/desktop_frames.rs
       - scripts/test-performance.py
       - src/viewer.rs
       - src/text_block.rs
       - src/text_layer.rs
       - src/annotations.rs
+      - src/desktop/home.rs
+      - src/desktop/menu.rs
       - src/desktop/content.rs
       - src/desktop/mod.rs
+      - src/desktop/ui.rs
+      - src/bin/ashina.rs
       - src/desktop/edit_benchmark.rs
       - tests/support/load_pdf.rs
       - tests/automation_load.rs
@@ -75,10 +80,12 @@ jobs:
           import shutil
           for path in ("src/desktop/edit_benchmark.rs", "tests/support/load_pdf.rs", "tests/automation_load.rs"):
               shutil.copy2(path, "previous/" + path)
+      - name: Compile the windowed probe without opening a display
+        run: cargo check --locked --bench desktop_frames
       - name: Run comparison on this runner
         run: python scripts/performance.py previous . results.json
-      - name: Check indexing and rendering of 1,000 distinct scans
-        run: cargo test --locked --release --test scan_workload thousand_distinct_scans -- --ignored --nocapture
+      - name: Check 1,000 monochrome scans and full-resolution JPEG scans
+        run: cargo test --locked --release --test scan_workload -- --include-ignored --test-threads=1 --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:

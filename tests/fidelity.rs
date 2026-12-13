@@ -114,7 +114,8 @@ fn original() -> Result<Vec<u8>> {
     content::serialize(&mut doc)
 }
 
-fn unchanged_objects(before: &Document, bytes: &[u8], added: usize) -> Result<()> {
+fn unchanged_objects(before: &Document, bytes: &[u8], expected: Option<&str>) -> Result<()> {
+    let added = usize::from(expected.is_some());
     let after = Document::load_mem(bytes)?;
     assert_eq!(before.get_pages(), after.get_pages());
     for key in [b"Root", b"Info"] {
@@ -140,8 +141,8 @@ fn unchanged_objects(before: &Document, bytes: &[u8], added: usize) -> Result<()
     }
     let layers = annotations::load(&after);
     assert_eq!(layers.len(), added);
-    if added == 1 {
-        assert_eq!(layers[0].kind.text(), Some("Reviewed"));
+    if expected.is_some() {
+        assert_eq!(layers[0].kind.text(), expected);
         assert_eq!(layers[0].page, 0);
     }
     Ok(())
@@ -238,7 +239,7 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
     let mut session =
         annotations::Session::new(bytes.clone().into(), annotations::load(&before), true);
     let untouched = annotations::export(&session.source, &session.annotations)?;
-    unchanged_objects(&before, &untouched, 0)?;
+    unchanged_objects(&before, &untouched, None)?;
     let edit = text_layer::add(
         &session.source,
         1,
@@ -253,7 +254,7 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
     session.undo();
     assert_eq!(session.source.as_ref(), bytes);
     session.redo();
-    let revision = text_block::Replacement {
+    let mut revision = text_block::Replacement {
         selection: text_block::Selection {
             runs: vec![],
             annotations: vec![(session.annotations[0].id.clone(), "Draft".into())],
@@ -290,9 +291,37 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
         &annotations::export(&recovered, &marks)?,
         Some(hash),
     )?;
+    // Reopen from disk each time. Alternate real edits so the final rendering
+    // must match the first reviewed copy even after multiple rewrites.
+    let mut object_counts = [None; 2];
+    for cycle in 0..10 {
+        let current = fs::read(&repeated)?;
+        let layers = annotations::load(&Document::load_mem(&current)?);
+        assert_eq!(layers.len(), 1);
+        let (from, to) = if cycle % 2 == 0 {
+            ("Reviewed", "Draft")
+        } else {
+            ("Draft", "Reviewed")
+        };
+        assert_eq!(layers[0].kind.text(), Some(from));
+        revision.selection.annotations = vec![(layers[0].id.clone(), from.into())];
+        revision.text = to.into();
+        let edited = text_block::replace(&current, 1, &revision)?;
+        let next = annotations::export(&edited, &annotations::load(&Document::load_mem(&edited)?))?;
+        file_save::write(&repeated, &next, Some(file_save::fingerprint(&current)))?;
+        let actual = fs::read(&repeated)?;
+        unchanged_objects(&before, &actual, Some(to))?;
+        check_semantics(&actual)?;
+        let count = Document::load_mem(&actual)?.objects.len();
+        assert_eq!(
+            *object_counts[cycle % 2].get_or_insert(count),
+            count,
+            "object growth at cycle {cycle}"
+        );
+    }
     assert_eq!(fs::read(&source)?, bytes);
     for pdf in [&reopened, &fs::read(&repeated)?] {
-        unchanged_objects(&before, pdf, 1)?;
+        unchanged_objects(&before, pdf, Some("Reviewed"))?;
         check_semantics(pdf)?;
         assert_eq!(
             properties::read(&bytes)?.metadata,

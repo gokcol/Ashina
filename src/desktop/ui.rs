@@ -243,6 +243,32 @@ pub(super) fn shadow(
         .as_shape(rect, radius),
     );
 }
+// The viewer renders pages against opaque white. On software DX12, painting
+// the hidden shadow and paper underneath a full-size texture costs two more
+// passes over millions of pixels. Keep a physical pixel around the image for
+// edge antialiasing, and paint the full paper while the texture is missing.
+pub(super) fn page_backdrop(painter: &egui::Painter, page: Rect, covered: bool) {
+    let paint = |p: &egui::Painter| {
+        shadow(p, page, 1, 2);
+        p.rect_filled(page, 0., Color32::WHITE);
+    };
+    let clip = painter.clip_rect();
+    let inside = page.shrink(1. / painter.pixels_per_point()).intersect(clip);
+    if !covered || painter.opacity() < 1. || !inside.is_positive() {
+        paint(painter);
+        return;
+    }
+    let (top, rest) = clip.split_top_bottom_at_y(inside.top());
+    let (middle, bottom) = rest.split_top_bottom_at_y(inside.bottom());
+    let (left, rest) = middle.split_left_right_at_x(inside.left());
+    let (_, right) = rest.split_left_right_at_x(inside.right());
+    for strip in [top, bottom, left, right] {
+        if strip.is_positive() {
+            paint(&painter.with_clip_rect(strip));
+        }
+    }
+}
+
 /// An app-icon style tile: a gradient rounded square with a white glyph.
 pub(super) fn badge(painter: &egui::Painter, rect: Rect, icon: Icon, fill: Fill, tint: Color32) {
     let radius = (rect.width() * 0.28) as u8;
@@ -3720,6 +3746,56 @@ pub(super) fn menu_hover_chosen(response: &egui::Response) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn page_backdrop_only_skips_opaque_page_interiors() {
+        let clip = Rect::from_min_max(pos2(10., 10.), pos2(110., 110.));
+        let page = Rect::from_min_max(pos2(30., 20.), pos2(90., 100.));
+        let draw = |page: Rect, covered, opacity| {
+            let ctx = egui::Context::default();
+            let frame = ctx.run(Default::default(), |ctx| {
+                let mut painter = ctx.debug_painter().with_clip_rect(clip);
+                painter.multiply_opacity(opacity);
+                page_backdrop(&painter, page, covered);
+            });
+            frame
+                .shapes
+                .into_iter()
+                .map(|s| s.clip_rect)
+                .collect::<Vec<_>>()
+        };
+        // A missing raster, a faded page and a tiny thumbnail need the full sheet.
+        for clips in [
+            draw(page, false, 1.),
+            draw(page, true, 0.5),
+            draw(
+                Rect::from_center_size(page.center(), vec2(1., 1.)),
+                true,
+                1.,
+            ),
+        ] {
+            assert_eq!(clips, [clip, clip]);
+        }
+        assert!(draw(clip.expand(5.), true, 1.).is_empty());
+        for page in [page, page.translate(vec2(-50., 30.))] {
+            let clips = draw(page, true, 1.);
+            let interior = page.shrink(1.).intersect(clip);
+            let mut area = 0.;
+            for (i, pair) in clips.chunks(2).enumerate() {
+                let strip = pair[0];
+                assert_eq!(strip, pair[1]); // shadow and white paper
+                assert!(clip.contains_rect(strip));
+                assert!(!strip.intersect(interior).is_positive());
+                assert!(
+                    clips[..i * 2]
+                        .iter()
+                        .all(|r| !r.intersect(strip).is_positive())
+                );
+                area += strip.area();
+            }
+            assert_eq!(area + interior.area(), clip.area());
+        }
+    }
+
     #[test]
     fn comfortable_controls_expand_targets_wrap_segments_and_keep_text_sizes() {
         struct RestoreDensity(theme::Density);

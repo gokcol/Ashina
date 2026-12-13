@@ -16,6 +16,7 @@ pub struct NativeMenu {
     dialog_edit: muda::Submenu,
     undo: muda::MenuItem,
     redo: muda::MenuItem,
+    history: (Option<String>, Option<String>),
     recent: muda::Submenu,
     automations: muda::Submenu,
     shortcuts: Option<(Vec<super::productivity::Shortcut>, bool)>,
@@ -41,19 +42,18 @@ impl DialogDepth {
 }
 #[cfg(target_os = "macos")]
 impl NativeMenu {
-    pub fn history_labels(&self, undo: Option<String>, redo: Option<String>, text: bool) {
-        self.undo.set_text(if text {
-            "Undo".into()
-        } else {
-            undo.map(|s| format!("Undo {s}"))
-                .unwrap_or_else(|| "Undo".into())
-        });
-        self.redo.set_text(if text {
-            "Redo".into()
-        } else {
-            redo.map(|s| format!("Redo {s}"))
-                .unwrap_or_else(|| "Redo".into())
-        });
+    pub fn history_labels(&mut self, undo: Option<String>, redo: Option<String>, text: bool) {
+        let labels = if text { (None, None) } else { (undo, redo) };
+        if labels == self.history {
+            return;
+        }
+        self.history = labels;
+        let title = |verb: &str, label: &Option<String>| match label {
+            Some(label) => format!("{verb} {label}"),
+            None => verb.to_owned(),
+        };
+        self.undo.set_text(title("Undo", &self.history.0));
+        self.redo.set_text(title("Redo", &self.history.1));
     }
 
     pub(super) fn recent_files(&mut self, items: &[super::recent_menu::Recent]) {
@@ -485,6 +485,7 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
             undo,
             redo,
             recent,
+            history: Default::default(),
             recent_items: None,
             automations,
             shortcuts: None,

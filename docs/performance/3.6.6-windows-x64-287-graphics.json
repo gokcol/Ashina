@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "workload": "desktop_frames_p95",
+  "host": {
+    "os": "Windows 11 ARM64, Parallels",
+    "arch": "x86_64",
+    "renderer": "Dx12",
+    "device_type": "Cpu",
+    "emulated": true,
+    "counts": {
+      "scroll_ui_us": 64,
+      "scroll_gpu_done_us": 64,
+      "scroll_interval_us": 63,
+      "tabs_ui_us": 72,
+      "tabs_gpu_done_us": 72,
+      "tabs_interval_us": 71,
+      "typing_ui_us": 64,
+      "typing_gpu_done_us": 64,
+      "typing_interval_us": 63,
+      "drag_ui_us": 64,
+      "drag_gpu_done_us": 64,
+      "drag_interval_us": 63
+    },
+    "probe_sha256": "381673db10413aacdc8b20bec8dca9ccf2f0b3ce6d05fa2a4403d07adc41f564",
+    "workload": "Eight synthetic 120-page reports, 1200 by 820 point window, scripted egui input. P95 times in microseconds. Alternating order AB BA AB BA AB."
+  },
+  "revisions": {
+    "base": "3.6.6 build 287, wgpu default (2), full backdrop",
+    "candidate": "3.6.6 build 287, one queued frame, clipped backdrop and canvas clear"
+  },
+  "samples": [
+    {
+      "base": {
+        "drag_gpu_done_us": 174722,
+        "drag_interval_us": 59545,
+        "drag_ui_us": 2442,
+        "scroll_gpu_done_us": 312160,
+        "scroll_interval_us": 108654,
+        "scroll_ui_us": 1945,
+        "tabs_gpu_done_us": 305504,
+        "tabs_interval_us": 111936,
+        "tabs_ui_us": 4764,
+        "typing_gpu_done_us": 182866,
+        "typing_interval_us": 66854,
+        "typing_ui_us": 4158
+      },
+      "candidate": {
+        "drag_gpu_done_us": 66468,
+        "drag_interval_us": 33927,
+        "drag_ui_us": 1868,
+        "scroll_gpu_done_us": 82954,
+        "scroll_interval_us": 42352,
+        "scroll_ui_us": 1862,
+        "tabs_gpu_done_us": 161496,
+        "tabs_interval_us": 83827,
+        "tabs_ui_us": 4587,
+        "typing_gpu_done_us": 81832,
+        "typing_interval_us": 43066,
+        "typing_ui_us": 7040
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 73746,
+        "drag_interval_us": 36579,
+        "drag_ui_us": 2250,
+        "scroll_gpu_done_us": 83576,
+        "scroll_interval_us": 42154,
+        "scroll_ui_us": 1424,
+        "tabs_gpu_done_us": 160557,
+        "tabs_interval_us": 82275,
+        "tabs_ui_us": 2007,
+        "typing_gpu_done_us": 74127,
+        "typing_interval_us": 35462,
+        "typing_ui_us": 3129
+      },
+      "base": {
+        "drag_gpu_done_us": 166469,
+        "drag_interval_us": 59165,
+        "drag_ui_us": 2408,
+        "scroll_gpu_done_us": 299522,
+        "scroll_interval_us": 108219,
+        "scroll_ui_us": 1595,
+        "tabs_gpu_done_us": 304097,
+        "tabs_interval_us": 109106,
+        "tabs_ui_us": 2537,
+        "typing_gpu_done_us": 183740,
+        "typing_interval_us": 66877,
+        "typing_ui_us": 3388
+      }
+    },
+    {
+      "base": {
+        "drag_gpu_done_us": 174399,
+        "drag_interval_us": 58864,
+        "drag_ui_us": 2344,
+        "scroll_gpu_done_us": 299272,
+        "scroll_interval_us": 107048,
+        "scroll_ui_us": 1706,
+        "tabs_gpu_done_us": 304188,
+        "tabs_interval_us": 110118,
+        "tabs_ui_us": 3588,
+        "typing_gpu_done_us": 174587,
+        "typing_interval_us": 65985,
+        "typing_ui_us": 3156
+      },
+      "candidate": {
+        "drag_gpu_done_us": 66281,
+        "drag_interval_us": 33946,
+        "drag_ui_us": 2481,
+        "scroll_gpu_done_us": 82521,
+        "scroll_interval_us": 42053,
+        "scroll_ui_us": 1713,
+        "tabs_gpu_done_us": 156874,
+        "tabs_interval_us": 82859,
+        "tabs_ui_us": 2393,
+        "typing_gpu_done_us": 74746,
+        "typing_interval_us": 42054,
+        "typing_ui_us": 3142
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 69440,
+        "drag_interval_us": 34308,
+        "drag_ui_us": 2466,
+        "scroll_gpu_done_us": 82736,
+        "scroll_interval_us": 42187,
+        "scroll_ui_us": 1506,
+        "tabs_gpu_done_us": 153591,
+        "tabs_interval_us": 83208,
+        "tabs_ui_us": 2602,
+        "typing_gpu_done_us": 77581,
+        "typing_interval_us": 42179,
+        "typing_ui_us": 3746
+      },
+      "base": {
+        "drag_gpu_done_us": 192082,
+        "drag_interval_us": 70349,
+        "drag_ui_us": 4082,
+        "scroll_gpu_done_us": 291857,
+        "scroll_interval_us": 100840,
+        "scroll_ui_us": 2397,
+        "tabs_gpu_done_us": 314068,
+        "tabs_interval_us": 110161,
+        "tabs_ui_us": 2883,
+        "typing_gpu_done_us": 184366,
+        "typing_interval_us": 59477,
+        "typing_ui_us": 4307
+      }
+    },
+    {
+      "base": {
+        "drag_gpu_done_us": 166533,
+        "drag_interval_us": 58676,
+        "drag_ui_us": 2481,
+        "scroll_gpu_done_us": 291566,
+        "scroll_interval_us": 108053,
+        "scroll_ui_us": 2631,
+        "tabs_gpu_done_us": 295768,
+        "tabs_interval_us": 109631,
+        "tabs_ui_us": 2283,
+        "typing_gpu_done_us": 174460,
+        "typing_interval_us": 59140,
+        "typing_ui_us": 3624
+      },
+      "candidate": {
+        "drag_gpu_done_us": 66468,
+        "drag_interval_us": 33735,
+        "drag_ui_us": 2263,
+        "scroll_gpu_done_us": 82922,
+        "scroll_interval_us": 42199,
+        "scroll_ui_us": 1609,
+        "tabs_gpu_done_us": 171302,
+        "tabs_interval_us": 89511,
+        "tabs_ui_us": 3081,
+        "typing_gpu_done_us": 82686,
+        "typing_interval_us": 42421,
+        "typing_ui_us": 6294
+      }
+    }
+  ],
+  "summary": {
+    "drag_gpu_done_us": {
+      "base": 174399,
+      "candidate": 66468,
+      "change_pct": -61.89,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "drag_interval_us": {
+      "base": 59165,
+      "candidate": 33946,
+      "change_pct": -42.62,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "drag_ui_us": {
+      "base": 2442,
+      "candidate": 2263,
+      "change_pct": -7.33,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_gpu_done_us": {
+      "base": 299272,
+      "candidate": 82922,
+      "change_pct": -72.29,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_interval_us": {
+      "base": 108053,
+      "candidate": 42187,
+      "change_pct": -60.96,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_ui_us": {
+      "base": 1945,
+      "candidate": 1609,
+      "change_pct": -17.28,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_gpu_done_us": {
+      "base": 304188,
+      "candidate": 160557,
+      "change_pct": -47.22,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_interval_us": {
+      "base": 110118,
+      "candidate": 83208,
+      "change_pct": -24.44,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_ui_us": {
+      "base": 2883,
+      "candidate": 2602,
+      "change_pct": -9.75,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "typing_gpu_done_us": {
+      "base": 182866,
+      "candidate": 77581,
+      "change_pct": -57.57,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "typing_interval_us": {
+      "base": 65985,
+      "candidate": 42179,
+      "change_pct": -36.08,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "typing_ui_us": {
+      "base": 3624,
+      "candidate": 3746,
+      "change_pct": 3.37,
+      "slower_pairs": 2,
+      "status": "ok"
+    }
+  }
+}

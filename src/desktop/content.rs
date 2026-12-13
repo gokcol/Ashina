@@ -32,6 +32,8 @@ struct TextFit {
     spans: Vec<mypdf_milestone0::rich_text::Span>,
     width: f32,
     height: f32,
+    // Only block editing also measures the unscaled egui layout.
+    layout: Option<(f32, Alignment, f32)>,
 }
 #[derive(Clone, PartialEq, Debug)]
 struct BlockDraft {
@@ -87,7 +89,7 @@ impl InlineText {
                 self.key.2,
                 self.rect,
                 mypdf_milestone0::annotations::Kind::Text {
-                    text: self.text.clone(),
+                    text: String::new(),
                 },
                 Default::default(),
             )
@@ -144,28 +146,46 @@ impl InlineText {
             return;
         }
         let width = self.rect[2] - self.rect[0];
-        if block.fit.as_ref().is_none_or(|fit| {
-            fit.text != self.text || fit.spans != block.spans || (fit.width - width).abs() > 0.001
-        }) {
-            let height =
+        // Moving a block changes its origin but neither its wrapping nor its height.
+        // Include display density, since egui rounds text to physical pixels.
+        let layout = (self.size, block.alignment, ctx.pixels_per_point());
+        let cached = block.fit.as_ref().filter(|fit| {
+            fit.layout == Some(layout)
+                && fit.text == self.text
+                && fit.spans == block.spans
+                && (fit.width - width).abs() <= 0.001
+        });
+        let mut preview = None;
+        let required = if let Some(fit) = cached {
+            fit.height
+        } else {
+            let Some(a) = self.layer_preview() else {
+                return;
+            };
+            let galley = annotation_render::layer_layout(ctx, &a, &self.text, 1.);
+            let InlineTarget::Block(block) = &mut self.target else {
+                return;
+            };
+            let pdf_height =
                 mypdf_milestone0::rich_text::required_height(&self.text, width, &block.spans)
                     .unwrap_or(0.);
+            let height = text_layout_height(&galley, 1., self.size).max(pdf_height);
             block.fit = Some(TextFit {
                 text: self.text.clone(),
                 spans: block.spans.clone(),
                 width,
                 height,
+                layout: Some(layout),
             });
-        }
-        let pdf_height = block.fit.as_ref().map_or(0., |fit| fit.height);
-        let Some(mut a) = self.layer_preview() else {
-            return;
+            preview = Some(a);
+            height
         };
-        let galley = annotation_render::layer_layout(ctx, &a, &self.text, 1.);
-        let required = text_layout_height(&galley, 1., self.size).max(pdf_height);
         if (required - (self.rect[3] - self.rect[1])).abs() < 0.01 {
             return;
         }
+        let Some(mut a) = preview.or_else(|| self.layer_preview()) else {
+            return;
+        };
         // Growing around the rotation center would shift the first line.
         // Translate the enlarged local box to retain its painted origin.
         let origin = a.rotated([a.rect[0], a.rect[1]]);
@@ -3785,6 +3805,7 @@ fn cached_text_height(
             spans: spans.to_vec(),
             width,
             height: mypdf_milestone0::rich_text::required_height(text, width, spans).unwrap_or(0.),
+            layout: None,
         });
     }
     cache.as_ref().map_or(0., |fit| fit.height)
@@ -4507,12 +4528,11 @@ fn existing_overlay(
     draft.fit_transformed_text(ui.ctx());
     let mut resizing = false;
     let mut width_hover = false;
-    if !state.busy
-        && let Some(a) = draft.layer_preview()
-    {
+    let placement = (!state.busy).then(|| draft.layer_preview()).flatten();
+    if let Some(a) = &placement {
         let (rect, owns) = text_width_interaction(
             ui,
-            &a,
+            a,
             page_rect,
             scale,
             egui::Id::new((tab.id, page, "resize_existing_block")),
@@ -4539,9 +4559,9 @@ fn existing_overlay(
                 body_move_id,
                 screen(draft.bounds()),
                 !resizing
-                    && draft
-                        .layer_preview()
-                        .is_none_or(|a| text_body_hit(ui, &a, page_rect, scale)),
+                    && placement
+                        .as_ref()
+                        .is_none_or(|a| text_body_hit(ui, a, page_rect, scale)),
             )
         })
         .flatten();
@@ -4895,6 +4915,7 @@ fn existing_overlay(
                     spans: b.spans.clone(),
                     width: draft.rect[2] - draft.rect[0],
                     height,
+                    layout: None,
                 });
             } else {
                 draft.fit_transformed_text(ui.ctx());
@@ -5522,7 +5543,7 @@ fn embedded_image_overlay(
 
 #[cfg(test)]
 #[path = "edit_benchmark.rs"]
-mod edit_benchmark;
+pub(super) mod edit_benchmark;
 
 #[cfg(test)]
 mod tests {
@@ -7329,6 +7350,26 @@ mod tests {
                 draft.text = "hi".into();
                 draft.fit_transformed_text(&ctx);
                 assert!(draft.rect[3] - draft.rect[1] < height);
+                // A pure translation reuses the measured height. Editing or
+                // resizing after the move must produce a fresh measurement.
+                let mut moved = draft.clone();
+                for (v, delta) in moved.rect.iter_mut().zip([20., 10., 20., 10.]) {
+                    *v += delta;
+                }
+                let translated = moved.rect;
+                moved.fit_transformed_text(&ctx);
+                assert_eq!(moved.rect, translated);
+                moved.text.push_str("\nnew line");
+                moved.fit_transformed_text(&ctx);
+                assert!(moved.rect[3] - moved.rect[1] > translated[3] - translated[1]);
+                moved.rect[2] += 30.;
+                moved.fit_transformed_text(&ctx);
+                let InlineTarget::Block(block) = &moved.target else {
+                    unreachable!()
+                };
+                let fit = block.fit.as_ref().unwrap();
+                assert_eq!(fit.text, moved.text);
+                assert!((fit.width - (moved.rect[2] - moved.rect[0])).abs() < 0.001);
                 let a = draft.layer_preview().unwrap();
                 let shrunk_origin = a.rotated([a.rect[0], a.rect[1]]);
                 assert!((shrunk_origin[0] - origin[0]).hypot(shrunk_origin[1] - origin[1]) < 0.001);

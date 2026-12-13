@@ -1,5 +1,6 @@
-Ashina 3.6.5
+Ashina 3.6.6
 
-• Apply text edits with less repeated PDF processing, including when rotating an existing text layer.
-• Use less temporary memory when opening large PDFs and skip redundant page renders during rapid zoom changes.
-• Include recordings, ink and text in undo memory limits. Recovery checks the contents of a listed copy before removing it.
+• Reduce Windows drawing latency while typing, dragging and scrolling. Skip hidden background layers when Windows renders pages on the CPU.
+• Reuse text layout during dragging and avoid rebuilding the recent documents menu on every frame.
+• Check the original PDF in the background during opening and verify the length of a saved copy before replacing an existing file.
+• Reduce temporary memory use when rendering scans and account for more of the memory used by undo history.

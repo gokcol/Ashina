@@ -267,6 +267,27 @@ mod tests {
         assert!(app.saving_tab.is_none());
     }
     #[test]
+    fn missing_open_hash_never_silently_adopts_an_external_replacement() {
+        let (dir, mut app, ctx) = document();
+        let path = dir.path().join("missing-baseline.pdf");
+        std::fs::write(&path, b"external version").unwrap();
+        let tab = &mut app.tabs[0];
+        tab.has_destination = true;
+        tab.path = path.clone();
+        tab.disk_fingerprint = None;
+        tab.session.as_mut().unwrap().mark_unsaved();
+        app.action("save", &ctx);
+        assert!(app.saving_tab.is_none());
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(msg, error)| *error && msg.contains("Save As"))
+        );
+        assert_eq!(std::fs::read(path).unwrap(), b"external version");
+        assert!(app.tabs[0].session.as_ref().unwrap().dirty());
+    }
+
+    #[test]
     fn save_command_updates_existing_file_repeatedly_without_a_dialog_and_detects_conflicts() {
         let (root, mut app, ctx) = document();
         let id = app.tabs[0].id;
@@ -363,14 +384,31 @@ mod tests {
             true,
         ));
         app.tabs[0].signed_original = Some(signed.clone().into());
-        app.tabs[0].session.as_mut().unwrap().mark_unsaved();
-        app.action("save", &ctx);
-        wait_save(&mut app, &ctx);
-        assert!(!app.status.as_ref().unwrap().1, "{:?}", app.status);
-        let saved = std::fs::read(&path).unwrap();
-        assert!(saved.starts_with(&signed));
-        let report = signing::verify(&saved, None).unwrap();
-        assert!(report[0].crypto_valid && report[0].digest_matches);
+        for count in 1..=3 {
+            use mypdf_milestone0::annotations::{self, Annotation, Kind};
+            let session = app.tabs[0].session.as_mut().unwrap();
+            let mut marks = session.annotations.clone();
+            let top = 30. * count as f32;
+            marks.push(Annotation::new(
+                0,
+                [10., top, 80., top + 20.],
+                Kind::Rectangle,
+                Default::default(),
+            ));
+            session.commit(marks.clone()).unwrap();
+            app.action("save", &ctx);
+            wait_save(&mut app, &ctx);
+            assert!(!app.status.as_ref().unwrap().1, "{:?}", app.status);
+            let saved = std::fs::read(&path).unwrap();
+            assert!(saved.starts_with(&signed));
+            let report = signing::verify(&saved, None).unwrap();
+            assert_eq!(report.len(), 1);
+            assert!(report[0].crypto_valid && report[0].digest_matches);
+            assert_eq!(
+                annotations::load(&lopdf::Document::load_mem(&saved).unwrap()),
+                marks
+            );
+        }
         // The decrypted editing source must never replace the protected file.
         let encrypted = security::protect(&original, "test-only-pass").unwrap();
         std::fs::write(&path, &encrypted).unwrap();
