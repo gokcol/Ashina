@@ -249,7 +249,9 @@ fn scan_index_delivers_each_page_in_order_and_services_thumbnail_requests() {
             }
             Event::IndexedBatch { first, pages } => {
                 assert_eq!(indexed, first);
-                assert!(first > 0 && (2..=24).contains(&pages.len()));
+                // The worker must pass the initial two pages through the
+                // bounded queue before it can read ahead in larger batches.
+                assert!(first >= 2 && (2..=24).contains(&pages.len()));
                 for text in pages {
                     verify(indexed, text);
                     indexed += 1;

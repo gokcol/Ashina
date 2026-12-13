@@ -3,7 +3,15 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [changelog.json, scripts/performance.py, scripts/test-performance.py, src/desktop/edit_benchmark.rs, tests/support/load_pdf.rs, tests/automation_load.rs, .github/workflows/performance.yml]
+    paths:
+      - changelog.json
+      - scripts/performance.py
+      - scripts/test-performance.py
+      - src/viewer.rs
+      - src/desktop/edit_benchmark.rs
+      - tests/support/load_pdf.rs
+      - tests/automation_load.rs
+      - .github/workflows/performance.yml
 permissions:
   contents: read
 jobs:

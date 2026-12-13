@@ -2,7 +2,7 @@
 mod reading;
 use anyhow::{Context as _, Result, bail};
 use hayro::hayro_interpret::{self as interpret, Device, font::Glyph};
-use hayro::hayro_syntax::{Pdf, PdfData};
+use hayro::hayro_syntax::{LoadPdfError, Pdf};
 use hayro::kurbo::{BezPath, Rect, Shape};
 use interpret::{
     BlendMode, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps, SoftMask, TransformExt,
@@ -767,7 +767,7 @@ pub enum Event {
         page: usize,
         text: PageText,
     },
-    /// Consecutive pages in scan order. The first page still arrives alone.
+    /// Consecutive pages in scan order, after the initial individual pages.
     IndexedBatch {
         first: usize,
         pages: Vec<PageText>,
@@ -896,7 +896,10 @@ fn run_worker(
     send: &impl Fn(Event),
     restricted: Option<RestrictedView>,
 ) -> Result<()> {
-    if crate::security::needs_password(&bytes) {
+    // Reuse the password probe as the renderer. Copying and parsing the whole
+    // source twice competes with the other tabs opening at the same time.
+    let original = Pdf::new(Arc::new(bytes.clone()));
+    if matches!(original, Err(LoadPdfError::Decryption(_))) {
         send(Event::PasswordNeeded(bytes));
         return Ok(());
     }
@@ -949,7 +952,14 @@ fn run_worker(
             ),
         }
     };
-    let pdf = open_render_pdf(rendering, || Arc::new(bytes.clone()).into())?;
+    let pdf = open_render_pdf(rendering, || {
+        if recovered {
+            // Repair replaced the source, including its cross-reference table.
+            Pdf::new(Arc::new(bytes.clone()))
+        } else {
+            original
+        }
+    })?;
     if pdf.pages().is_empty() || pdf.pages().len() > 10_000 {
         bail!("The PDF must contain between 1 and 10,000 pages.");
     }
@@ -997,7 +1007,9 @@ fn run_worker(
         let done = indexed == pages.len() || index_bytes >= MAX_INDEX_BYTES;
         if !batch.is_empty()
             && (done
-                || indexed == 1
+                // Loaded and page one fill the queue. Sending page two alone
+                // waits for the UI to take Loaded before a full batch can run.
+                || indexed <= 2
                 || batch.len() >= 24
                 || batch_bytes >= 256 * 1024
                 || batch_start.elapsed() >= std::time::Duration::from_millis(6))
@@ -1120,7 +1132,7 @@ impl PageRenderer {
             .ok()
             .and_then(|mut doc| image_render_copy(&mut doc));
         Ok(Self {
-            pdf: open_render_pdf(rendering, || bytes.to_vec().into())?,
+            pdf: open_render_pdf(rendering, || Pdf::new(bytes.to_vec()))?,
         })
     }
     pub(crate) fn page_sizes(&self) -> impl Iterator<Item = PageSize> + '_ {
@@ -1169,13 +1181,16 @@ fn image_render_copy(doc: &mut lopdf::Document) -> Option<Vec<u8>> {
 
 // Only an actual appearance override needs a second buffer. Keep the original lazy
 // so a borrowed PageRenderer input is copied only if Hayro needs to own it.
-fn open_render_pdf(rendering: Option<Vec<u8>>, original: impl FnOnce() -> PdfData) -> Result<Pdf> {
+fn open_render_pdf(
+    rendering: Option<Vec<u8>>,
+    original: impl FnOnce() -> Result<Pdf, LoadPdfError>,
+) -> Result<Pdf> {
     if let Some(bytes) = rendering
         && let Ok(pdf) = Pdf::new(bytes)
     {
         return Ok(pdf);
     }
-    Pdf::new(original()).map_err(|error| anyhow::anyhow!("Could not read this PDF ({error:?})"))
+    original().map_err(|error| anyhow::anyhow!("Could not read this PDF ({error:?})"))
 }
 
 /// Exact original bytes, atomically published to a fresh path. Existing files are never replaced.
@@ -1193,7 +1208,7 @@ mod render_copy_tests {
         let mut doc = lopdf::Document::load_mem(&bytes).unwrap();
         let rendering = image_render_copy(&mut doc);
         assert!(rendering.is_none());
-        let pdf = open_render_pdf(rendering, || Arc::new(bytes.clone()).into()).unwrap();
+        let pdf = open_render_pdf(rendering, || Pdf::new(Arc::new(bytes.clone()))).unwrap();
         assert_eq!(pdf.data().as_ref().as_ptr(), bytes.as_ptr());
     }
 
@@ -1202,7 +1217,7 @@ mod render_copy_tests {
         let source = crate::convert::blank(200., 100.).unwrap();
         let original = source.clone();
         let parsed = open_render_pdf(Some(b"invalid viewing copy".to_vec()), || {
-            source.clone().into()
+            Pdf::new(source.clone())
         })
         .unwrap();
         assert_eq!(parsed.pages().len(), 1);
@@ -1210,7 +1225,7 @@ mod render_copy_tests {
         assert_eq!(source, original);
         assert!(
             open_render_pdf(Some(b"invalid viewing copy".to_vec()), || {
-                b"invalid original".to_vec().into()
+                Pdf::new(b"invalid original".to_vec())
             })
             .is_err()
         );
