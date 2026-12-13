@@ -1,4 +1,6 @@
 //! Standard AcroForm values with explicit, portable widget appearances.
+mod javascript;
+pub(crate) mod rules;
 use crate::{content, form_design};
 use anyhow::{Context, Result, ensure};
 use lopdf::{Document, Object, ObjectId};
@@ -44,8 +46,17 @@ pub struct Field {
     pub widgets: Vec<Widget>,
     pub reason: Option<String>,
     pub required: bool,
+    actions: Option<std::sync::Arc<rules::Actions>>,
+    calculated: bool,
+    script_readable: bool,
 }
 impl Field {
+    pub fn calculated(&self) -> bool {
+        self.calculated && self.actions.is_some()
+    }
+    pub fn has_field_rules(&self) -> bool {
+        self.actions.is_some()
+    }
     /// The signing writer can fill an empty field merged with its single widget.
     pub fn signable_widget(&self) -> Option<&Widget> {
         match self.widgets.as_slice() {
@@ -88,7 +99,10 @@ fn normal_states(doc: &Document, id: ObjectId) -> Result<Vec<String>> {
         .collect()
 }
 pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
-    let doc = Document::load_mem(bytes)?;
+    fields_in(&Document::load_mem(bytes)?, bytes)
+}
+pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
+    let mut limits = rules::Limits::default();
     let Some(form) = doc.catalog()?.get(b"AcroForm").ok() else {
         return Ok(vec![]);
     };
@@ -167,7 +181,8 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
         };
         let mut widgets = vec![];
         let mut reason = None;
-        for wid in widget_ids {
+        let mut visible = false;
+        for &wid in &widget_ids {
             let wd = doc.get_dictionary(wid)?;
             if let Some(&page) = pages.get(&wid) {
                 let r = rect(wd)?;
@@ -192,13 +207,9 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                 {
                     reason = Some("Rotated widget appearances are read-only".into());
                 }
-                // Date formatting and Acrobat's picture chooser are understood without running them.
-                let understood = (!wd.has(b"AA") || form_design::date_format(&doc, id).is_some())
-                    && (!wd.has(b"A") || form_design::is_image_field(&doc, id));
-                if !understood {
-                    reason = Some(
-                        "Fields with actions are read-only; scripts are never executed".into(),
-                    );
+                visible |= wd.get(b"F").and_then(Object::as_i64).unwrap_or(0) & (1 | 2 | 32) == 0;
+                if wd.has(b"A") && !form_design::is_image_field(doc, id) {
+                    reason = Some("Unsupported widget action".into());
                 }
                 widgets.push(Widget {
                     id: wid,
@@ -207,19 +218,13 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                 });
             }
         }
-        let flags = inherited(&doc, id, b"Ff")
+        let flags = inherited(doc, id, b"Ff")
             .and_then(|o| o.as_i64().ok())
             .unwrap_or(0);
-        if flags & 1 != 0 {
-            reason = Some("Read-only field".into());
-        }
-        if inherited(&doc, id, b"AA").is_some() && form_design::date_format(&doc, id).is_none() {
-            reason = Some("Fields with validation or calculation scripts are read-only".into());
-        }
         if widgets.is_empty() {
             reason = Some("This field has no visible page widget".into());
         }
-        let kind = match inherited(&doc, id, b"FT")
+        let kind = match inherited(doc, id, b"FT")
             .and_then(|o| o.as_name().ok().map(<[u8]>::to_vec))
             .as_deref()
         {
@@ -229,11 +234,11 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                         "Password, file-select, comb and rich-text fields are read-only".into(),
                     );
                 }
-                match form_design::date_format(&doc, id) {
+                match form_design::date_format(doc, id) {
                     Some(format) => FieldKind::Date { format },
                     None => FieldKind::Text {
                         multiline: flags & (1 << 12) != 0,
-                        max: inherited(&doc, id, b"MaxLen")
+                        max: inherited(doc, id, b"MaxLen")
                             .and_then(|o| o.as_i64().ok())
                             .map(|v| v.max(0) as usize),
                     },
@@ -243,7 +248,7 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                 if flags & (1 << 21) != 0 {
                     reason = Some("Multiple-selection choice fields are read-only".into());
                 }
-                let options = inherited(&doc, id, b"Opt")
+                let options = inherited(doc, id, b"Opt")
                     .and_then(|o| o.as_array().ok().cloned())
                     .unwrap_or_default()
                     .iter()
@@ -264,11 +269,11 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                     editable: flags & (1 << 18) != 0,
                 }
             }
-            Some(b"Btn") if flags & (1 << 16) != 0 && form_design::is_image_field(&doc, id) => {
+            Some(b"Btn") if flags & (1 << 16) != 0 && form_design::is_image_field(doc, id) => {
                 FieldKind::Image
             }
             Some(b"Sig") => FieldKind::Signature {
-                signed: inherited(&doc, id, b"V").is_some(),
+                signed: inherited(doc, id, b"V").is_some(),
             },
             Some(b"Btn") => {
                 if flags & (1 << 16) != 0 {
@@ -276,7 +281,7 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                 }
                 let mut states = vec![];
                 for w in &widgets {
-                    match normal_states(&doc, w.id) {
+                    match normal_states(doc, w.id) {
                         Ok(v) => {
                             if !v.iter().any(|s| s == "Off") {
                                 reason = Some("Button has no Off appearance".into());
@@ -301,7 +306,43 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
                 FieldKind::Unsupported
             }
         };
-        let value = inherited(&doc, id, b"V")
+        let mut calculated = false;
+        let script_readable = visible
+            && reason.is_none()
+            && matches!(
+                kind,
+                FieldKind::Text { .. }
+                    | FieldKind::Date { .. }
+                    | FieldKind::Choice { .. }
+                    | FieldKind::Button { .. }
+            );
+        let actions = match limits.read(doc, id, &widget_ids, &mut calculated) {
+            Ok(None) => None,
+            Ok(Some(actions))
+                if script_readable
+                    && matches!(
+                        kind,
+                        FieldKind::Text { .. } | FieldKind::Date { .. } | FieldKind::Choice { .. }
+                    )
+                    && (!calculated
+                        || matches!(kind, FieldKind::Text { .. } | FieldKind::Date { .. })) =>
+            {
+                Some(actions)
+            }
+            _ => {
+                reason =
+                    Some("This field uses a rule or action that Ashina cannot safely run.".into());
+                None
+            }
+        };
+        if reason.is_none() {
+            if calculated {
+                reason = Some("Calculated automatically from other fields".into());
+            } else if flags & 1 != 0 {
+                reason = Some("Read-only field".into());
+            }
+        }
+        let value = inherited(doc, id, b"V")
             .as_ref()
             .map(string)
             .unwrap_or_default();
@@ -317,6 +358,9 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
             widgets,
             reason,
             required: flags & 2 != 0,
+            actions,
+            calculated,
+            script_readable,
         });
     }
     out.sort_by_key(|f| {
@@ -328,7 +372,7 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
     Ok(out)
 }
 
-pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
+fn check_value(value: &str) -> Result<()> {
     ensure!(
         value.len() <= 32_768
             && !value
@@ -336,16 +380,30 @@ pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
                 .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t'),
         "Field value is too long or contains control characters"
     );
+    Ok(())
+}
+pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
+    check_value(value)?;
     let mut doc = content::editable(bytes)?;
-    let field = fields(bytes)?
-        .into_iter()
-        .find(|f| f.id == id)
+    let mut fields = fields_in(&doc, bytes)?;
+    let i = fields
+        .iter()
+        .position(|f| f.id == id)
         .context("Field no longer exists")?;
-    ensure!(
-        field.reason.is_none(),
-        "{}",
-        field.reason.unwrap_or_default()
-    );
+    let field = &fields[i];
+    if let Some(reason) = &field.reason {
+        anyhow::bail!("{reason}");
+    }
+    let mut budget = javascript::Budget::default();
+    let value = rules::validate(field, value, &fields, &mut budget)?;
+    fields[i].value = store_value(&mut doc, field, &value)?;
+    rules::finish(&mut doc, &fields, Some(i), &mut budget)?;
+    content::serialize(&mut doc)
+}
+
+fn store_value(doc: &mut Document, field: &Field, value: &str) -> Result<String> {
+    check_value(value)?;
+    let id = field.id;
     let stored = match &field.kind {
         FieldKind::Text { multiline, max } => {
             ensure!(
@@ -379,7 +437,7 @@ pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
                 value == "Off" || states.iter().any(|v| v == value),
                 "Unknown button state"
             );
-            let flags = inherited(&doc, id, b"Ff")
+            let flags = inherited(doc, id, b"Ff")
                 .and_then(|o| o.as_i64().ok())
                 .unwrap_or(0);
             ensure!(
@@ -393,7 +451,7 @@ pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
                 if w.id != id {
                     doc.get_dictionary_mut(w.id)?.remove(b"V");
                 }
-                let has = normal_states(&doc, w.id)?.iter().any(|s| s == value);
+                let has = normal_states(doc, w.id)?.iter().any(|s| s == value);
                 let on = has && (!*radio || !chosen || flags & (1 << 25) != 0);
                 chosen |= on;
                 doc.get_dictionary_mut(w.id)?.set(
@@ -401,7 +459,7 @@ pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
                     Object::Name(if on { value.as_bytes() } else { b"Off" }.to_vec()),
                 );
             }
-            return content::serialize(&mut doc);
+            return Ok(value.to_owned());
         }
         FieldKind::Image => anyhow::bail!("Choose a picture for an image field"),
         FieldKind::Signature { .. } => anyhow::bail!("Sign a signature field with Sign"),
@@ -426,6 +484,16 @@ pub fn fill(bytes: &[u8], id: ObjectId, value: &str) -> Result<Vec<u8>> {
             d.remove(b"I");
         }
     }
-    form_design::refresh(&mut doc, id, true)?;
-    content::serialize(&mut doc)
+    Ok(stored)
+}
+
+fn refresh_value(doc: &mut Document, field: &Field, display: Option<&str>) -> Result<()> {
+    if matches!(field.kind, FieldKind::Button { .. }) {
+        return Ok(());
+    }
+    form_design::refresh_display(doc, field.id, true, display)
+}
+
+pub(crate) fn reset_rules(doc: &mut Document, fields: &[Field]) -> Result<usize> {
+    rules::finish(doc, fields, None, &mut javascript::Budget::default())
 }

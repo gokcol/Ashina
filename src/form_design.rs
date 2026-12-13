@@ -876,26 +876,17 @@ fn options_of(doc: &Document, field: ObjectId) -> Vec<(String, String)> {
         .collect()
 }
 fn javascript(doc: &Document, action: &Object) -> Option<String> {
-    let action = resolve(doc, action).as_dict().ok()?;
-    let js = resolve(doc, action.get(b"JS").ok()?);
-    match js {
-        Object::Stream(s) => Some(
-            String::from_utf8_lossy(
-                &s.decompressed_content()
-                    .unwrap_or_else(|_| s.content.clone()),
-            )
-            .into_owned(),
-        ),
-        other => Some(text_of(other)),
-    }
+    crate::forms::rules::source(doc, action).ok()
 }
 /// The Acrobat date format of a date field, if it is one.
 pub fn date_format(doc: &Document, field: ObjectId) -> Option<String> {
     let d = doc.get_dictionary(field).ok()?;
     let aa = dict_of(doc, d, b"AA")?;
     let js = javascript(doc, aa.get(b"F").ok()?)?;
-    let start = js.find("AFDate_FormatEx(")? + "AFDate_FormatEx(".len();
-    let rest = &js[start..];
+    let rest = js
+        .trim_start()
+        .strip_prefix("AFDate_FormatEx(")?
+        .trim_start();
     let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
     let end = rest[1..].find(quote)?;
     let format = &rest[1..1 + end];
@@ -1005,6 +996,17 @@ fn icon_of(doc: &Document, widget: ObjectId) -> Option<(ObjectId, f32, f32)> {
 /// Redraw every widget of a field from its current value and look.
 /// `strict` refuses text that cannot fit instead of shrinking it to nothing.
 pub(crate) fn refresh(doc: &mut Document, field: ObjectId, strict: bool) -> Result<()> {
+    refresh_display(doc, field, strict, None)
+}
+
+// Formatting changes only the widget appearance. The stored /V remains
+// available to other calculations, form exports and future edits.
+pub(crate) fn refresh_display(
+    doc: &mut Document,
+    field: ObjectId,
+    strict: bool,
+    display: Option<&str>,
+) -> Result<()> {
     let kind = kind_of(doc, field).context("Unsupported form field")?;
     let value = value_of(doc, field);
     for widget in widgets_of(doc, field) {
@@ -1012,14 +1014,32 @@ pub(crate) fn refresh(doc: &mut Document, field: ObjectId, strict: bool) -> Resu
         let normal: Object = match kind {
             FieldType::Text | FieldType::Date => {
                 let multiline = flags(doc, field) & MULTILINE != 0;
-                text_appearance(doc, widget, &look, &value, multiline, false, strict)?.into()
+                text_appearance(
+                    doc,
+                    widget,
+                    &look,
+                    display.unwrap_or(&value),
+                    multiline,
+                    false,
+                    strict,
+                )?
+                .into()
             }
             FieldType::Dropdown => {
                 let label = options_of(doc, field)
                     .into_iter()
                     .find(|(v, _)| *v == value)
                     .map_or(value.clone(), |(_, l)| l);
-                text_appearance(doc, widget, &look, &label, false, true, strict)?.into()
+                text_appearance(
+                    doc,
+                    widget,
+                    &look,
+                    display.unwrap_or(&label),
+                    false,
+                    true,
+                    strict,
+                )?
+                .into()
             }
             FieldType::ListBox => {
                 let options = options_of(doc, field);
@@ -1540,6 +1560,13 @@ fn write_properties(
             "Use an export value of letters, digits and simple punctuation, other than Off"
         );
     }
+    // Preserve independent validation and calculation events when editing
+    // the date format, including an indirect additional-actions dictionary.
+    let date_actions = if kind == FieldType::Date {
+        dict_of(doc, doc.get_dictionary(field)?, b"AA").cloned()
+    } else {
+        None
+    };
     let d = doc.get_dictionary_mut(field)?;
     d.set("T", pdf_text(p.name.trim()));
     if p.tooltip.trim().is_empty() {
@@ -1604,13 +1631,13 @@ fn write_properties(
             !format.is_empty() && format.len() <= 40 && !format.contains(['"', '\\']),
             "Choose a date format"
         );
-        d.set(
-            "AA",
-            dictionary! {
-                "F" => js_action(&format!("AFDate_FormatEx(\"{format}\");")),
-                "K" => js_action(&format!("AFDate_KeystrokeEx(\"{format}\");")),
-            },
+        let mut aa = date_actions.unwrap_or_default();
+        aa.set("F", js_action(&format!("AFDate_FormatEx(\"{format}\");")));
+        aa.set(
+            "K",
+            js_action(&format!("AFDate_KeystrokeEx(\"{format}\");")),
         );
+        d.set("AA", aa);
     }
     // Check boxes and radio buttons: the export value names the on appearance.
     if matches!(kind, FieldType::Checkbox | FieldType::Radio) {
@@ -1908,7 +1935,7 @@ pub fn update(
     );
     acroform(&mut doc)?;
     write_properties(&mut doc, field, widget, kind, properties)?;
-    refresh(&mut doc, field, false)?;
+    crate::forms::rules::redisplay(&mut doc, bytes, field)?;
     content::serialize(&mut doc)
 }
 
@@ -1932,7 +1959,7 @@ pub fn place(bytes: &[u8], widget: ObjectId, rect: [f32; 4]) -> Result<Vec<u8>> 
         "Rect",
         r.iter().map(|v| Object::Real(*v)).collect::<Vec<_>>(),
     );
-    refresh(&mut doc, field, false)?;
+    crate::forms::rules::redisplay(&mut doc, bytes, field)?;
     content::serialize(&mut doc)
 }
 
@@ -2050,19 +2077,20 @@ fn detach(doc: &mut Document, field: ObjectId) -> Result<()> {
 /// fields that changed.
 pub fn clear(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
     let mut doc = content::editable(bytes)?;
+    let mut fields = crate::forms::fields_in(&doc, bytes)?;
     let mut changed = 0;
-    for (_, field) in names(&doc) {
+    for f in &mut fields {
+        let field = f.id;
         let Some(kind) = kind_of(&doc, field) else {
             continue;
         };
-        if !kind.fillable() || flags(&doc, field) & READ_ONLY != 0 {
+        if !kind.fillable() || flags(&doc, field) & READ_ONLY != 0 || f.calculated() {
             continue;
         }
-        let before = value_of(&doc, field);
         let default = inherited(&doc, field, b"DV");
         let d = doc.get_dictionary_mut(field)?;
-        match (&default, kind) {
-            (Some(dv), _) => d.set("V", dv.clone()),
+        match (default, kind) {
+            (Some(dv), _) => d.set("V", dv),
             (None, FieldType::Checkbox | FieldType::Radio) => {
                 d.set("V", Object::Name(b"Off".to_vec()))
             }
@@ -2072,11 +2100,14 @@ pub fn clear(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
         }
         d.remove(b"I");
         d.remove(b"RV");
-        refresh(&mut doc, field, false)?;
-        if value_of(&doc, field) != before {
-            changed += 1;
+        if !f.has_field_rules() {
+            refresh(&mut doc, field, false)?;
         }
+        let default = value_of(&doc, field);
+        changed += usize::from(f.value != default);
+        f.value = default;
     }
+    changed += crate::forms::reset_rules(&mut doc, &fields)?;
     Ok((content::serialize(&mut doc)?, changed))
 }
 

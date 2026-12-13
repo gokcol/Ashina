@@ -550,6 +550,11 @@ pub fn import(bytes: &[u8], data: &[u8], format: DataFormat) -> Result<(Vec<u8>,
             report.unknown.push(name);
             continue;
         };
+        // An exported total may be out of date or precede its inputs in the
+        // data file. Only the PDF calculation can set the result.
+        if field.calculated() {
+            continue;
+        }
         let Some(kind) = kind_of(&doc, field.id).filter(|k| k.fillable()) else {
             report.unknown.push(name);
             continue;
