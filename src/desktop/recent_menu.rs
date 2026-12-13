@@ -13,6 +13,8 @@ pub(super) struct Recent {
 pub(super) enum Action {
     Command(&'static str),
     Recent(PathBuf),
+    #[cfg(any(not(target_os = "macos"), test))]
+    Script(u64),
 }
 
 /// Home provides newest-first paths. Keep a short list and distinguish same-name PDFs.
@@ -120,6 +122,8 @@ impl Viewer {
     pub(super) fn recent_menu_action(&mut self, action: Action, ctx: &egui::Context) {
         match action {
             Action::Command(command) => self.action(command, ctx),
+            #[cfg(any(not(target_os = "macos"), test))]
+            Action::Script(id) => self.action(&format!("run_script:{id}"), ctx),
             Action::Recent(path) => self.shell_action(shell_menu::Action::Document(path), ctx),
         }
     }
@@ -179,7 +183,7 @@ mod tests {
                     action = if toolbar {
                         toolbar_file_button(ui, true, recent)
                     } else {
-                        portable_menu::bar(ui, false, false, recent)
+                        portable_menu::bar(ui, false, false, recent, Default::default())
                     };
                 });
             },

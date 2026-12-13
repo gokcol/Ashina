@@ -13,10 +13,86 @@ static STARTERS: std::sync::LazyLock<Vec<Entry>> = std::sync::LazyLock::new(star
 pub(super) struct Entry {
     pub id: u64,
     pub enabled: bool,
+    #[serde(default)]
+    pub favorite: bool,
     pub flow: Flow,
 }
 
+pub(super) fn step_name(s: &Step) -> &'static str {
+    if let Step::Script { code } = s {
+        match code
+            .strip_prefix("doc.")
+            .and_then(|c| c.split_once('('))
+            .map(|(name, _)| name)
+        {
+            Some("insert_blank") => "Insert blank page",
+            Some("reset_crop") => "Restore crop",
+            Some("crop_pages") => "Crop pages",
+            Some("resize_pages") => "Resize pages",
+            Some("delete_pages") => "Delete pages",
+            Some("reorder_pages") => "Reorder pages",
+            Some("rotate") => "Rotate pages",
+            Some("add_header") => "Add header",
+            Some("add_footer") => "Add footer",
+            Some("remove_headers_footers") => "Remove headers and footers",
+            Some("remove_watermarks") => "Remove watermarks",
+            Some("clear_form") => "Clear form",
+            Some("flatten_form") => "Flatten form",
+            Some("flatten_document") => "Flatten document",
+            Some("ocr_pages") => "Recognize text",
+            Some("set_title" | "set_author" | "set_keywords" | "set_subject") => {
+                "Update properties"
+            }
+            _ if code.contains("doc.add_page_numbers(") => "Number multi-page documents",
+            _ => "Custom action",
+        }
+    } else {
+        s.label()
+    }
+}
+
 impl Entry {
+    pub(super) fn symbol(&self) -> &'static str {
+        if self.flow.steps == STARTERS[0].flow.steps {
+            return "review_copy_script";
+        }
+        match &self.flow.steps[0] {
+            Step::PageNumbers => "hf_page_numbers",
+            Step::Compress { .. } => "shrink",
+            Step::Watermark { .. } => "watermark",
+            Step::Rotate {
+                clockwise: true, ..
+            } => "rotate_script",
+            Step::Rotate { .. } => "rotate_left_script",
+            Step::Ocr => "ocr",
+            Step::RemoveMetadata => "sharing_copy",
+            Step::SetAuthor { .. } => "my_details",
+            Step::SetTitle { .. } => "page_text",
+            Step::Ask { .. } => "ask_script",
+            Step::Script { code } => {
+                for (needle, icon) in [
+                    ("add_page_numbers(", "hf_page_numbers"),
+                    ("watermark(", "watermark"),
+                    ("ocr(", "ocr"),
+                    ("compress(", "shrink"),
+                    ("compare_", "compare"),
+                    ("rotate(", "rotate_script"),
+                    ("_field(", "ask_script"),
+                    ("add_note(", "review_comments"),
+                    ("_image(", "add_image"),
+                    ("redact_", "redact"),
+                    ("has_text(", "find"),
+                    ("page_count(", "find"),
+                    ("_pages(", "sidebar"),
+                ] {
+                    if code.contains(needle) {
+                        return icon;
+                    }
+                }
+                "automations"
+            }
+        }
+    }
     pub fn built_in(&self) -> bool {
         self.id < FIRST_CUSTOM
     }
@@ -39,7 +115,7 @@ impl Entry {
             .steps
             .iter()
             .take(4)
-            .map(Step::label)
+            .map(step_name)
             .collect::<Vec<_>>();
         if self.flow.steps.len() > 4 {
             actions.push("…");
@@ -52,6 +128,7 @@ fn starter(id: u64, name: &str, steps: Vec<Step>) -> Entry {
     Entry {
         id,
         enabled: true,
+        favorite: false,
         flow: Flow {
             version: 1,
             name: name.into(),
@@ -69,6 +146,7 @@ fn starters() -> Vec<Entry> {
         Entry {
             id: 1,
             enabled: true,
+            favorite: false,
             flow: Flow::default(),
         },
         starter(
@@ -172,13 +250,33 @@ impl Data {
 pub(super) struct Catalog {
     path: PathBuf,
     data: Data,
+    pub(super) shortcuts: Vec<Shortcut>,
 }
 
+fn shortcuts(data: &Data) -> Vec<Shortcut> {
+    let mut rows: Vec<_> = data
+        .entries
+        .iter()
+        .filter(|e| e.enabled)
+        .map(|e| Shortcut {
+            id: e.id,
+            name: e.flow.name.clone(),
+            symbol: e.symbol(),
+            favorite: e.favorite,
+        })
+        .collect();
+    rows.sort_by_key(|r| !r.favorite);
+    rows
+}
 impl Catalog {
     pub fn load(path: PathBuf) -> Result<Self> {
         let data: Data = preferences::load(&path, FILE)?;
         data.validate()?;
-        Ok(Self { path, data })
+        Ok(Self {
+            path,
+            shortcuts: shortcuts(&data),
+            data,
+        })
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -202,6 +300,7 @@ impl Catalog {
             "The library changed in another window. Reopen it before saving."
         );
         preferences::save(&self.path, FILE, &updated)?;
+        self.shortcuts = shortcuts(&updated);
         self.data = updated;
         Ok(value)
     }
@@ -243,11 +342,26 @@ impl Catalog {
             data.next_id = id
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("Script library full"))?;
-            data.entries.insert(0, Entry { id, enabled, flow });
+            data.entries.insert(
+                0,
+                Entry {
+                    id,
+                    enabled,
+                    favorite: false,
+                    flow,
+                },
+            );
             Ok(id)
         })
     }
 
+    pub fn favorite(&mut self, id: u64) -> Result<()> {
+        self.change(|data| {
+            let e = data.item(id)?;
+            e.favorite = !e.favorite;
+            Ok(())
+        })
+    }
     pub fn toggle(&mut self, id: u64) -> Result<()> {
         self.change(|data| {
             let item = data.item(id)?;

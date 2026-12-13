@@ -1608,6 +1608,7 @@ impl Viewer {
                                     .is_some_and(|t| t.bytes.is_some()),
                             self.saving_tab.is_some(),
                             &recent,
+                            self.productivity.script_menu(),
                         )
                     });
                 });
@@ -2721,6 +2722,7 @@ impl eframe::App for Viewer {
         #[cfg(target_os = "macos")]
         if let Some(menu) = self._native_menu.as_mut() {
             menu.recent_files(&recent_menu::items(self.home.recent_paths()));
+            menu.scripts(self.productivity.script_menu());
         }
         if let Some(menu) = &self._native_menu {
             let tab = self.tabs.get(self.active);
@@ -2794,6 +2796,7 @@ impl eframe::App for Viewer {
         self.table_handoff(ctx);
         self.sync_signature_panel();
         self.sync_status_context();
+        self.recorder_bar(ctx);
         if let Some((status, true)) = &self.status {
             let status = status.clone();
             let mut dismiss = false;
@@ -4213,7 +4216,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     action = toolbar_file_button(ui, can_save, &[]).map(|choice| match choice {
                         recent_menu::Action::Command(command) => command,
-                        recent_menu::Action::Recent(_) => {
+                        recent_menu::Action::Script(_) | recent_menu::Action::Recent(_) => {
                             panic!("No recent entries in this fixture")
                         }
                     });

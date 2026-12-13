@@ -3,7 +3,16 @@ use super::*;
 use mypdf_milestone0::pages::{self, Operation};
 use std::collections::BTreeSet;
 
-type Change = Result<(u64, u64, Vec<u8>, PageEffect), String>;
+type Change = Result<
+    (
+        u64,
+        u64,
+        Vec<u8>,
+        PageEffect,
+        Option<mypdf_milestone0::automation::Step>,
+    ),
+    String,
+>;
 
 pub(super) enum PageEffect {
     Reset,
@@ -503,7 +512,7 @@ impl Viewer {
         for result in self.organizer.rx.try_iter() {
             self.organizer.busy = false;
             match result {
-                Ok((id, revision, bytes, effect)) => {
+                Ok((id, revision, bytes, effect, recorded)) => {
                     let active = self.tabs.get(self.active).is_some_and(|t| t.id == id);
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
                         && let Some(s) = &mut tab.session
@@ -515,6 +524,7 @@ impl Viewer {
                         let before = Arc::downgrade(&s.source);
                         match s.commit_document(bytes) {
                             Ok(()) => {
+                                self.productivity.record_commit(id, s.revision(), recorded);
                                 s.name_last_change(self.organizer.change_name);
                                 match effect {
                                     PageEffect::Reset => {
@@ -649,6 +659,7 @@ impl Viewer {
             s.source.clone(),
             s.annotations.clone(),
         );
+        let recording = self.productivity.recording_tab(id);
         let tx = self.organizer.tx.clone();
         let wake = ctx.clone();
         self.organizer.change_name = match &operation {
@@ -672,6 +683,11 @@ impl Viewer {
                         mypdf_milestone0::annotations::export(&source, &annotations)?
                     };
                     let bytes = pages::apply(&current, &operation)?;
+                    let recorded = if recording {
+                        productivity::recorder::page_step(&operation)
+                    } else {
+                        None
+                    };
                     let effect = match operation {
                         Operation::Reorder(order) => PageEffect::Reorder(order),
                         Operation::Rotate { pages, .. } => {
@@ -679,7 +695,7 @@ impl Viewer {
                         }
                         _ => PageEffect::Reset,
                     };
-                    Ok((id, revision, bytes, effect))
+                    Ok((id, revision, bytes, effect, recorded))
                 }))
                 .map_err(|_| {
                     "This PDF could not be processed. Your document is unchanged.".to_string()

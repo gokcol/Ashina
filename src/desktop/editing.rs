@@ -3029,6 +3029,7 @@ impl Viewer {
             } else {
                 s.undo();
             }
+            self.productivity.record_history(tab.id, s.revision(), redo);
             let note = note_id.and_then(|id| {
                 s.annotations
                     .iter()

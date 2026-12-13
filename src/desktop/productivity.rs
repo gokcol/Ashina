@@ -3,6 +3,27 @@ use super::*;
 use mypdf_milestone0::workflows::{self, BatchOptions, Template};
 use serde::{Deserialize, Serialize};
 mod studio;
+#[derive(Default, Clone, Copy)]
+pub(super) struct ScriptMenu<'a> {
+    pub items: &'a [Shortcut],
+    pub recording: bool,
+}
+impl State {
+    pub(super) fn script_menu(&self) -> ScriptMenu<'_> {
+        ScriptMenu {
+            items: self.shortcuts(),
+            recording: self.recording(),
+        }
+    }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Shortcut {
+    pub id: u64,
+    pub name: String,
+    pub symbol: &'static str,
+    pub favorite: bool,
+}
+pub(super) use studio::recorder;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,7 +35,6 @@ struct Preferences {
 enum Panel {
     Settings,
     Templates,
-    Batch,
     Automations,
 }
 struct Rendered {
@@ -38,21 +58,23 @@ enum Event {
     TemplateOpened(Template, Vec<u8>),
     Preview(Result<Rendered, String>),
     Resource(bool, String, Vec<u8>),
+    Interact(
+        mypdf_milestone0::automation::Request,
+        mpsc::Sender<mypdf_milestone0::automation::Reply>,
+    ),
     Row(String),
     Done,
     SavedCopy(PathBuf),
 }
 pub(super) struct State {
     studio: studio::Studio,
+    record: Option<recorder::Recording>,
     prefs: Preferences,
     panel: Option<Panel>,
     templates: Vec<Template>,
     name: String,
     delete: Option<String>,
-    files: Vec<PathBuf>,
-    destination: Option<PathBuf>,
     preview: Option<Preview>,
-    preview_index: usize,
     source: Option<Arc<Vec<u8>>>,
     source_style: Option<workflows::TextDefaults>,
     busy: bool,
@@ -84,16 +106,14 @@ impl Default for State {
             .map(|e| format!("Could not load workflow settings: {e:#}"))
             .unwrap_or_default();
         Self {
-            studio: Default::default(),
+            studio: studio::Studio::loaded(),
+            record: None,
             prefs: prefs.unwrap_or_default(),
             templates: templates.unwrap_or_default(),
             panel: None,
             name: String::new(),
             delete: None,
-            files: vec![],
-            destination: None,
             preview: None,
-            preview_index: 0,
             source: None,
             source_style: None,
             busy: false,
@@ -151,58 +171,6 @@ impl State {
             let _ = tx.send(event);
             ctx.request_repaint();
         });
-    }
-    fn preview(&mut self, ctx: &egui::Context) {
-        let path = self.files.get(self.preview_index).cloned();
-        let options = self.prefs.recipe.clone();
-        self.preview = None;
-        self.busy = true;
-        self.message = "Preparing preview…".into();
-        self.cancel = Arc::default();
-        let cancel = self.cancel.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<_> {
-                    let bytes = mypdf_milestone0::convert::read_bounded(
-                        &path.ok_or_else(|| anyhow::anyhow!("Choose a PDF"))?,
-                        viewer::MAX_FILE_BYTES,
-                    )?;
-                    let out = workflows::process(&bytes, &options, &cancel)?;
-                    let summary = format!(
-                        "{} KB → {} KB · Preview of the first page",
-                        bytes.len() / 1024,
-                        out.len() / 1024
-                    );
-                    cancel.check()?;
-                    let (size, rgba) = viewer::render_page(&out, 0, 0.8)?;
-                    cancel.check()?;
-                    Ok(Rendered {
-                        bytes: out,
-                        image: egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
-                        summary,
-                        images: vec![],
-                        protected: false,
-                    })
-                }))
-                .map_err(|_| "This PDF could not be processed; originals are unchanged".to_string())
-                .and_then(|r| r.map_err(|e| format!("{e:#}")));
-            let _ = tx.send(Event::Preview(result));
-            ctx.request_repaint();
-        });
-    }
-    fn run_batch(&mut self, ctx: &egui::Context) {
-        let Some(destination) = self.destination.clone() else {
-            return;
-        };
-        let options = self.prefs.recipe.clone();
-        self.run_files(
-            ctx,
-            self.files.clone(),
-            destination,
-            move |bytes, cancel| Ok((workflows::process(&bytes, &options, &cancel)?, vec![])),
-        );
     }
     fn run_files(
         &mut self,
@@ -352,143 +320,33 @@ impl State {
             ui.weak("No templates yet. Open a document to save your first one.");
         }
     }
-
-    fn batch_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label("Process saved PDFs locally. Originals remain unchanged; each result goes to a different folder. Signed or encrypted PDFs are skipped with an explanation.");
-        ui.horizontal(|ui| {
-            if ui.button("Choose PDFs…").clicked()
-                && let Some(files) = rfd::FileDialog::new()
-                    .add_filter("PDF", &["pdf"])
-                    .pick_files()
-            {
-                if files.len() > 50 {
-                    self.message = "Choose at most 50 PDFs per batch".into();
-                } else {
-                    self.files = files;
-                    self.preview = None;
-                    self.preview_index = 0;
-                    self.results.clear();
-                }
-            }
-            if ui.button("Output folder…").clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_folder()
-            {
-                self.destination = Some(path);
-            }
-        });
-        ui.weak(
-            self.destination
-                .as_ref()
-                .map_or("Choose a separate output folder".into(), |p| {
-                    p.display().to_string()
-                }),
-        );
-        let before = self.prefs.recipe.clone();
-        ui.add_enabled(
-            mypdf_milestone0::ocr::available(),
-            egui::Checkbox::new(&mut self.prefs.recipe.ocr, "Recognize text (on-device OCR)"),
-        )
-        .on_hover_text("OCR is available on Mac and Windows. No cloud service is used.");
-        ui.checkbox(
-            &mut self.prefs.recipe.numbers,
-            "Page numbers — bottom center, page / total",
-        );
-        egui::ComboBox::from_label("Compression")
-            .selected_text(self.prefs.recipe.compression.map_or("Off", |i| {
-                mypdf_milestone0::compress::Level::ALL
-                    .get(i)
-                    .map_or("Off", |l| l.label())
-            }))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.prefs.recipe.compression, None, "Off");
-                for (i, level) in mypdf_milestone0::compress::Level::ALL.iter().enumerate() {
-                    ui.selectable_value(&mut self.prefs.recipe.compression, Some(i), level.label());
-                }
-            });
-        ui.horizontal(|ui| {
-            ui.label("Watermark");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.prefs.recipe.watermark)
-                    .hint_text("Leave empty for none")
-                    .char_limit(128),
-            );
-        });
-        if !self.prefs.recipe.watermark.is_empty() {
-            ui::numeric_slider(
-                ui,
-                egui::Slider::new(&mut self.prefs.recipe.opacity, 0.05..=1.)
-                    .text("Watermark opacity"),
-            );
-        }
-        if before != self.prefs.recipe {
-            self.preview = None;
-            self.save();
-        }
-        if !self.files.is_empty() {
-            egui::ComboBox::from_label("Preview file")
-                .selected_text(
-                    self.files
-                        .get(self.preview_index)
-                        .map_or(String::new(), |p| {
-                            p.file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned()
-                        }),
-                )
-                .show_ui(ui, |ui| {
-                    for (i, path) in self.files.iter().enumerate() {
-                        if ui
-                            .selectable_value(
-                                &mut self.preview_index,
-                                i,
-                                path.file_name().unwrap_or_default().to_string_lossy(),
-                            )
-                            .changed()
-                        {
-                            self.preview = None;
-                        }
-                    }
-                });
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.files.is_empty() && self.prefs.recipe.active(),
-                    egui::Button::new("Preview result"),
-                )
-                .clicked()
-            {
-                self.preview(ctx);
-            }
-            if ui
-                .add_enabled(
-                    self.preview.is_some() && self.destination.is_some(),
-                    egui::Button::new(format!("Create {} copies", self.files.len())),
-                )
-                .clicked()
-            {
-                self.run_batch(ctx);
-            }
-        });
-        ui.weak("Preview a representative file before running. Existing outputs are kept; new copies receive numbered filenames.");
-    }
 }
 
 impl Viewer {
     pub(super) fn productivity_action(&mut self, action: &str, ctx: &egui::Context) -> bool {
+        let script_id = action
+            .strip_prefix("run_script:")
+            .and_then(|s| s.split(':').next()?.parse::<u64>().ok());
         let panel = match action {
+            _ if script_id.is_some() => Panel::Automations,
+            "script_editor" => Panel::Automations,
+            #[cfg(test)]
+            "preview_editor" => Panel::Automations,
             "workflow_settings" => Panel::Settings,
             "templates" => Panel::Templates,
-            "batch" => Panel::Batch,
-            "scripts" | "automations" => Panel::Automations,
+            "batch" => Panel::Automations,
+            "scripts" | "automations" | "record_workflow" => Panel::Automations,
             "sharing_copy" => {
                 self.request_sharing();
                 return true;
             }
             _ => return false,
         };
-        if self.productivity.busy || self.content.busy || self.organizer.busy || self.signature_busy
+        if self.productivity.panel.is_some()
+            || self.productivity.busy
+            || self.content.busy
+            || self.organizer.busy
+            || self.signature_busy
         {
             self.status = Some((
                 "Wait for the current workflow or cancel it first".into(),
@@ -509,14 +367,17 @@ impl Viewer {
             ));
             return true;
         }
+        if action == "record_workflow" {
+            self.toggle_recording(ctx);
+            return true;
+        }
         self.productivity.panel = Some(panel);
         self.productivity.preview = None;
         self.productivity.source = None;
         self.productivity.source_style = Some(self.content.text_defaults());
         self.productivity.message.clear();
         if panel == Panel::Automations {
-            self.productivity.studio.start(action == "scripts");
-            self.productivity.results.clear();
+            self.productivity.start_automation(action, script_id);
         }
         if matches!(panel, Panel::Templates | Panel::Automations)
             && let Some(tab) = self.tabs.get(self.active).filter(|_| !self.home.visible)
@@ -573,6 +434,7 @@ impl Viewer {
                         Ok(bytes) => {
                             self.productivity.source = Some(Arc::new(bytes));
                             self.productivity.message.clear();
+                            self.productivity.snapshot_ready(ctx);
                         }
                         Err(e) => self.productivity.message = e,
                     }
@@ -623,6 +485,7 @@ impl Viewer {
                         Err(e) => self.productivity.message = e,
                     }
                 }
+                Event::Interact(req, reply) => self.productivity.interaction_request(req, reply),
                 Event::Row(row) => self.productivity.results.push(row),
                 Event::SavedCopy(path) => {
                     self.productivity.busy = false;
@@ -668,7 +531,6 @@ impl Viewer {
         let title = match panel {
             Panel::Settings => "Workflow settings",
             Panel::Templates => "Document templates",
-            Panel::Batch => "Batch processing",
             Panel::Automations => unreachable!(),
         };
         let state = &mut self.productivity;
@@ -702,37 +564,10 @@ impl Viewer {
                     ui.add_enabled_ui(!state.busy, |ui| match panel {
                         Panel::Settings => state.settings_ui(ui),
                         Panel::Templates => state.templates_ui(ui, &mut template_open),
-                        Panel::Batch => state.batch_ui(ui, ctx),
                         Panel::Automations => unreachable!(),
                     });
                     if !state.message.is_empty() {
                         ui.label(&state.message);
-                    }
-                    if let Some(preview) = &state.preview {
-                        ui.separator();
-                        ui.label(&preview.summary);
-                        if ui
-                            .add_enabled(
-                                !state.busy,
-                                egui::Button::new("Open full preview as a new PDF"),
-                            )
-                            .clicked()
-                        {
-                            template_open = Some(Template {
-                                id: String::new(),
-                                name: "Workflow preview.pdf".into(),
-                                text_defaults: None,
-                            });
-                        }
-                        ui.add(
-                            egui::Image::new(&preview.texture)
-                                .max_width(ui.available_width().min(520.))
-                                .max_height(360.)
-                                .shrink_to_fit(),
-                        );
-                    }
-                    for row in &state.results {
-                        ui.label(row);
                     }
                 });
         });
@@ -753,19 +588,13 @@ impl Viewer {
             }
         }
         if let Some(item) = template_open {
-            if item.id.is_empty() {
-                if let Some(preview) = &self.productivity.preview {
-                    opened = Some((item, preview.bytes.as_ref().clone()));
-                }
-            } else {
-                self.productivity
-                    .job(ctx, "Opening template copy…", move |cancel| {
-                        cancel.check()?;
-                        let bytes = workflows::read_template(&root().join("templates"), &item)?;
-                        cancel.check()?;
-                        Ok(Event::TemplateOpened(item, bytes))
-                    });
-            }
+            self.productivity
+                .job(ctx, "Opening template copy…", move |cancel| {
+                    cancel.check()?;
+                    let bytes = workflows::read_template(&root().join("templates"), &item)?;
+                    cancel.check()?;
+                    Ok(Event::TemplateOpened(item, bytes))
+                });
         }
         if let Some((item, bytes)) = opened {
             self.productivity.panel = None;
@@ -787,7 +616,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> (Viewer, egui::Context) {
+    pub(super) fn fixture() -> (Viewer, egui::Context) {
         let ctx = egui::Context::default();
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
         app.new_blank(&ctx);
@@ -852,10 +681,17 @@ mod tests {
         std::fs::write(&good, &bytes).unwrap();
         std::fs::write(&bad, b"broken PDF").unwrap();
         let mut state = State::default();
-        state.files = vec![good.clone(), bad.clone()];
-        state.destination = Some(dest.clone());
         state.prefs.recipe.numbers = true;
-        state.run_batch(&egui::Context::default());
+        let flow = studio::quick::recipe(&state.prefs.recipe);
+        state.run_files(
+            &egui::Context::default(),
+            vec![good.clone(), bad.clone()],
+            dest.clone(),
+            move |bytes, cancel| {
+                let out = flow.run(bytes, cancel)?;
+                Ok((out.bytes, out.images))
+            },
+        );
         let mut rows = vec![];
         loop {
             match state

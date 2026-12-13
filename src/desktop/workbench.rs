@@ -361,6 +361,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "workflow_settings",
         "placement snap table baseline guides",
     ),
+    (
+        "Record workflow",
+        "record_workflow",
+        "record actions script macro automate",
+    ),
     ("Document templates", "templates", "reusable form new copy"),
     (
         "Script Library",
@@ -373,9 +378,14 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "workflow scenario steps batch custom script Rhai ashflow",
     ),
     (
-        "Batch processing",
+        "Script Editor",
+        "script_editor",
+        "new script write edit Rhai function browser debug",
+    ),
+    (
+        "Quick Batch",
         "batch",
-        "ocr compress watermark number files",
+        "batch processing ocr compress watermark number files",
     ),
     (
         "Prepare copy for sharing",
@@ -1403,7 +1413,10 @@ impl Viewer {
             && let Some(t) = self.tabs.get_mut(self.active)
             && let Some(s) = &mut t.session
         {
+            let previous = s.revision();
             s.seek_history(target);
+            self.productivity
+                .record_history(t.id, s.revision(), s.revision() > previous);
             selection::set(t, &mut self.editor, vec![]);
         }
     }
@@ -1411,7 +1424,8 @@ impl Viewer {
         match command {
             "new" | "open" | "insert_files" | "guides" | "recovery" | "workspace"
             | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates"
-            | "automations" | "scripts" => true,
+            | "automations" | "scripts" | "script_editor" => true,
+            "record_workflow" if self.productivity.recording() => true,
             "sign_manage" => !self.digital.busy,
             _ if self.home.visible || self.tabs.get(self.active).is_none() => false,
             "save" | "save_as" => self.can_save_document(),

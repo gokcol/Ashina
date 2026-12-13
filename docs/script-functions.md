@@ -6,6 +6,17 @@ Each example operates on the current working copy. Adjust the example values for
 
 Use the Function Browser to insert examples or type `doc.` for suggestions. Pages and item numbers start at 1.
 
+## Ask for input
+
+| Example | Result |
+| --- | --- |
+| `ask_text("Author")` | Non-empty text |
+| `ask_date("Review date")` | Valid calendar date as YYYY-MM-DD text |
+| `ask_pages("Pages to rotate")` | Page range text validated against the working copy |
+| `ask_number("Starting number")` | Signed whole number |
+
+These functions are available without the `doc.` prefix. See [how prompts work in batches](automations.md#ask-for-values-when-running).
+
 ## Inspect
 
 | Example | Effect |
