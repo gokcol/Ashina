@@ -468,7 +468,7 @@ impl Tab {
         self.render_errors.clear();
         self.text.clear();
         self.hits.clear();
-        self.search_worker.invalidate();
+        self.search_worker = None;
         self.indexed = 0;
         self.index_done = false;
         self.search_dirty = true;
