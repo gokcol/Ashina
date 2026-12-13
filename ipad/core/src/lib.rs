@@ -285,3 +285,25 @@ mod tests {
         assert!(!refused.exists());
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/support/mobile_contract.rs"]
+mod mobile_contract;
+
+#[cfg(test)]
+fn contract_request(request: &str) -> bool {
+    let input = CString::new(request).unwrap();
+    // SAFETY: the input lives through the call, and the owned result is freed once.
+    let json: Value = unsafe {
+        let output = mypdf_ipad_call(input.as_ptr());
+        let bytes = CStr::from_ptr(output).to_bytes().to_vec();
+        mypdf_ipad_free(output);
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    assert!(
+        !json["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("operation could not be completed"))
+    );
+    json["ok"].as_bool().unwrap()
+}

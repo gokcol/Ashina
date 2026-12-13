@@ -1,6 +1,7 @@
 //! Local document shortcuts. Clearing history never touches a PDF.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -10,9 +11,39 @@ const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RECENTS: usize = 50;
 const MAX_FAVORITES: usize = 100;
 
+// New reading positions are independent of the visible recent-file list.
+// Store a digest of the path so clearing Recents also removes the filename.
+const MAX_POSITIONS: usize = 1024;
+type Positions = Vec<(String, ReadingState)>;
+fn path_key(path: &Path) -> String {
+    format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReadingOptions {
+    pub grid: u8, // 0 chooses a grid for the current viewport
+    pub cover: bool,
+    pub rtl: bool,
+    pub remember_layout: bool,
+}
+impl Default for ReadingOptions {
+    fn default() -> Self {
+        Self {
+            grid: 4,
+            cover: true,
+            rtl: false,
+            remember_layout: true,
+        }
+    }
+}
+
 /// Local view preferences; they never alter a PDF's opening instructions.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct ReadingState {
+    pub left: f32,
+    pub options: ReadingOptions,
     pub page: usize,
     pub top: f32,
     pub scale: Option<f32>,
@@ -25,6 +56,8 @@ impl Default for ReadingState {
     fn default() -> Self {
         Self {
             page: 0,
+            left: 0.,
+            options: ReadingOptions::default(),
             top: 0.,
             scale: None,
             fit_page: false,
@@ -57,14 +90,72 @@ impl Entry {
     }
 }
 
+impl ReadingState {
+    pub fn valid(&self) -> bool {
+        self.top.is_finite()
+            && self.top >= 0.
+            && self.left.is_finite()
+            && self
+                .scale
+                .is_none_or(|v| v.is_finite() && (0.1..=6.).contains(&v))
+            && self.layout <= 5
+            && matches!(self.options.grid, 0 | 1 | 2 | 4 | 6 | 8 | 12 | 16)
+    }
+    pub fn for_reopen(&self) -> Self {
+        if self.options.remember_layout {
+            return self.clone();
+        }
+        Self {
+            page: self.page,
+            top: self.top,
+            sidebar: self.sidebar,
+            inspector: self.inspector,
+            options: ReadingOptions {
+                remember_layout: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
 pub struct History {
+    positions: Positions,
     root: PathBuf,
     pub entries: Vec<Entry>,
 }
 impl History {
     pub fn load(root: PathBuf) -> Result<Self> {
         let entries = Self::read(&root)?;
-        Ok(Self { root, entries })
+        let mut history = Self {
+            positions: Self::positions(&root)?,
+            root,
+            entries,
+        };
+        history.refresh_positions();
+        Ok(history)
+    }
+    fn positions(root: &Path) -> Result<Positions> {
+        let path = root.join("reading.json");
+        ensure!(!path.is_symlink(), "Reading history cannot be a symlink");
+        if !path.try_exists()? {
+            return Ok(vec![]);
+        }
+        let positions: Positions =
+            serde_json::from_slice(&crate::convert::read_bounded(&path, MAX_BYTES as u64)?)?;
+        ensure!(
+            positions.len() <= MAX_POSITIONS
+                && positions.iter().all(|(k, v)| k.len() == 64 && v.valid()),
+            "Invalid reading history"
+        );
+        Ok(positions)
+    }
+    fn refresh_positions(&mut self) {
+        for e in &mut self.entries {
+            let key = path_key(&e.path);
+            if let Some((_, v)) = self.positions.iter().find(|(k, _)| *k == key) {
+                e.reading = Some(v.clone());
+            }
+        }
     }
     fn read(root: &Path) -> Result<Vec<Entry>> {
         let path = root.join("home.json");
@@ -91,7 +182,7 @@ impl History {
         );
         Ok(entries)
     }
-    fn change(&mut self, apply: impl FnOnce(&mut Vec<Entry>)) -> Result<()> {
+    fn lock(&self) -> Result<std::fs::File> {
         std::fs::create_dir_all(&self.root)?;
         let lock_path = self.root.join("home.lock");
         ensure!(!lock_path.is_symlink(), "Home lock cannot be a symlink");
@@ -103,8 +194,29 @@ impl History {
             .open(lock_path)?;
         lock.try_lock()
             .context("Home history is being updated by another Ashina window")?;
+        Ok(lock)
+    }
+    fn change(&mut self, apply: impl FnOnce(&mut Vec<Entry>)) -> Result<()> {
+        let _lock = self.lock()?;
         // Re-read under the lock so another window's favorites are never overwritten.
         let mut entries = Self::read(&self.root)?;
+        // Migrate older builds' inline records before deleting or evicting a recent.
+        self.positions = Self::positions(&self.root)?;
+        let mut migrated = false;
+        for e in &mut entries {
+            if let Some(v) = e.reading.take().filter(ReadingState::valid) {
+                let key = path_key(&e.path);
+                if self.positions.len() < MAX_POSITIONS
+                    && !self.positions.iter().any(|(k, _)| k == &key)
+                {
+                    self.positions.push((key, v));
+                    migrated = true;
+                }
+            }
+        }
+        if migrated {
+            self.write_positions(&self.positions)?;
+        }
         apply(&mut entries);
         entries.sort_by(|a, b| b.opened.cmp(&a.opened).then_with(|| a.path.cmp(&b.path)));
         entries.dedup_by(|a, b| a.path == b.path);
@@ -133,6 +245,7 @@ impl History {
         tmp.persist(self.root.join("home.json"))
             .context("Could not save Home history")?;
         self.entries = entries;
+        self.refresh_positions();
         Ok(())
     }
     pub fn record(&mut self, path: &Path) -> Result<()> {
@@ -161,27 +274,51 @@ impl History {
         })
     }
     pub fn reading(&self, path: &Path) -> Option<ReadingState> {
-        self.entries
+        let key = path_key(path);
+        self.positions
             .iter()
-            .find(|e| e.path == path)
-            .and_then(|e| e.reading.clone())
+            .find(|(k, _)| k == &key)
+            .map(|(_, s)| s.clone())
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .find(|e| e.path == path)?
+                    .reading
+                    .clone()
+                    .filter(ReadingState::valid)
+            })
+    }
+    fn write_positions(&self, positions: &Positions) -> Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut tmp, positions)?;
+        ensure!(
+            tmp.as_file().metadata()?.len() <= MAX_BYTES as u64,
+            "Reading history is too large"
+        );
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.root.join("reading.json"))
+            .context("Could not save reading positions")?;
+        Ok(())
     }
     pub fn save_reading(&mut self, states: &[(PathBuf, ReadingState)]) -> Result<()> {
         ensure!(
-            states.iter().all(|(_, s)| s.top.is_finite()
-                && s.top >= 0.
-                && s.scale
-                    .is_none_or(|v| v.is_finite() && (0.1..=6.).contains(&v))
-                && s.layout <= 2),
+            states
+                .iter()
+                .all(|(path, s)| path.is_absolute() && s.valid()),
             "Invalid reading position"
         );
-        self.change(|entries| {
-            for (path, state) in states {
-                if let Some(e) = entries.iter_mut().find(|e| &e.path == path) {
-                    e.reading = Some(state.clone());
-                }
-            }
-        })
+        let _lock = self.lock()?;
+        let mut positions = Self::positions(&self.root)?;
+        for (path, state) in states {
+            let key = path_key(path);
+            positions.retain(|(k, _)| k != &key);
+            positions.insert(0, (key, state.for_reopen()));
+        }
+        positions.truncate(MAX_POSITIONS);
+        self.write_positions(&positions)?;
+        self.positions = positions;
+        self.refresh_positions();
+        Ok(())
     }
     pub fn favorite(&mut self, path: &Path, favorite: bool) -> Result<()> {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

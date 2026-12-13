@@ -432,7 +432,7 @@ impl Tab {
             if let Some((page, _)) = &mut self.jump {
                 *page = mapping[*page];
             }
-            for (page, _) in self.back.iter_mut().chain(&mut self.forward) {
+            for ((page, _), _) in self.back.iter_mut().chain(&mut self.forward) {
                 if let Some(new) = mapping.get(*page) {
                     *page = *new;
                 }
@@ -1173,7 +1173,6 @@ impl Viewer {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let count = tab.pages.len();
         let selected: Vec<_> = self.organizer.selected.iter().copied().collect();
         let destination = if split {
             menu::with_file_dialog(self._native_menu.as_ref(), || {
@@ -1204,35 +1203,8 @@ impl Viewer {
                     mypdf_milestone0::annotations::export(&source, &annotations)?
                 };
                 if split {
-                    // Stage an entire new directory; existing files are never touched. Failed staging is removed.
-                    let staging = tempfile::Builder::new()
-                        .prefix(".mypdf-split-")
-                        .tempdir_in(&destination)?;
-                    let all: Vec<_> = (0..count).collect();
-                    for (i, chunk) in all.chunks(every).enumerate() {
-                        mypdf_milestone0::write_new(
-                            &staging.path().join(format!("{stem}-{:03}.pdf", i + 1)),
-                            &pages::extract(&current, chunk)?,
-                        )?;
-                    }
-                    let folder =
-                        destination.join(format!("{stem}-split-{:08x}", rand::random::<u32>()));
-                    // Reserve a fresh destination atomically, then move only into that owned empty directory.
-                    std::fs::create_dir(&folder)?;
-                    for entry in std::fs::read_dir(staging.path())? {
-                        let entry = entry?;
-                        if let Err(e) =
-                            std::fs::rename(entry.path(), folder.join(entry.file_name()))
-                        {
-                            let _ = std::fs::remove_dir_all(&folder);
-                            return Err(e.into());
-                        }
-                    }
-                    Ok(format!(
-                        "Saved {} PDFs in {}",
-                        count.div_ceil(every),
-                        folder.display()
-                    ))
+                    let (folder, files) = pages::split_into(&current, every, &destination, &stem)?;
+                    Ok(format!("Saved {files} PDFs in {}", folder.display()))
                 } else {
                     mypdf_milestone0::write_new(
                         &destination,
@@ -2256,7 +2228,8 @@ mod tests {
             egui::PointerButton::Primary,
         );
         assert_eq!(app.tabs[0].page, 2);
-        assert_eq!(app.tabs[0].back, vec![(0, 0.)]);
+        assert_eq!(app.tabs[0].back.len(), 1);
+        assert_eq!(app.tabs[0].back[0].0, (0, 0.));
         app.tabs[0].history_step(false);
         assert_eq!(app.tabs[0].page, 0);
         assert_eq!(app.tabs[0].jump, Some((0, Some(0.))));

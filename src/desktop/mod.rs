@@ -62,6 +62,9 @@ mod styles;
 mod svg_visual;
 mod table_tools;
 mod tabs;
+#[cfg(test)]
+#[path = "../../tests/support/cases.rs"]
+mod test_config;
 mod text_selection;
 mod theme;
 #[cfg(test)]
@@ -149,8 +152,13 @@ struct Tab {
     restore_view: bool,
     /// A related PDF copy starts with the source tab’s canvas offset.
     restore_scroll: bool,
-    back: Vec<(usize, f32)>,
-    forward: Vec<(usize, f32)>,
+    reading_options: reading::ReadingOptions,
+    grid_return: Option<Zoom>,
+    turn_animation: Option<reading::book::Turn>,
+    turn_prefetch: Option<reading::LayoutKey>,
+    jump_left: Option<f32>,
+    back: Vec<((usize, f32), f32)>,
+    forward: Vec<((usize, f32), f32)>,
     text: Vec<Option<Arc<PageText>>>,
     search_worker: viewer::SearchWorker,
     search_at: Option<std::time::Instant>,
@@ -172,8 +180,8 @@ struct Tab {
     nav: Option<navigate::Nav>,
     /// A protected file waiting for its password.
     locked: Option<protect::Locked>,
-    /// The password copies are saved with.
-    password: Option<zeroize::Zeroizing<String>>,
+    /// Original security handler or an explicitly chosen replacement.
+    protection: Option<mypdf_milestone0::security::Protection>,
     /// The next document change only edits page content, so old images may stand in.
     keep_stale: bool,
     pending: HashSet<RasterKey>,
@@ -310,7 +318,6 @@ pub struct Viewer {
     #[cfg(target_os = "macos")]
     mac_touch: Option<mac_touch::TouchBridge>,
     /// The file name the next Save suggests.
-    save_name: Option<String>,
     save_intent: save::Intent,
     /// A web or mail link waiting for the user to agree to open it.
     link_confirm: Option<String>,
@@ -396,7 +403,6 @@ impl Viewer {
             recovery: recovery::Recovery::new(&cc.egui_ctx),
             search: false,
             outline: false,
-            save_name: None,
             save_intent: save::Intent::Automatic,
             link_confirm: None,
             protect: None,
@@ -478,7 +484,12 @@ impl Viewer {
         let worker = Worker::open(path.clone(), move || wake.request_repaint());
         let wake = ctx.clone();
         let search_worker = viewer::SearchWorker::new(move || wake.request_repaint());
-        let saved_view = self.home.reading(&path);
+        let saved_view = self
+            .reading_memory
+            .pending
+            .get(&path)
+            .map(|s| s.for_reopen())
+            .or_else(|| self.home.reading(&path));
         let restore_view = saved_view.is_some();
         let view_preferences = saved_view.unwrap_or_default();
         self.tabs.push(Tab {
@@ -511,6 +522,11 @@ impl Viewer {
             workspace_view: None,
             last_pinch: None,
             page_layout: reading::PageLayout::from_code(view_preferences.layout),
+            reading_options: view_preferences.options,
+            grid_return: None,
+            turn_animation: None,
+            turn_prefetch: None,
+            jump_left: None,
             restore_view,
             restore_scroll: false,
             view_preferences,
@@ -537,7 +553,7 @@ impl Viewer {
             stale: HashMap::new(),
             nav: None,
             locked: None,
-            password: None,
+            protection: None,
             keep_stale: false,
             pending: HashSet::new(),
             render_errors: HashMap::new(),
@@ -582,6 +598,14 @@ impl Viewer {
         }
     }
     fn save_dialog(&mut self, ctx: &egui::Context) {
+        self.save_with_policy(ctx, None);
+    }
+
+    fn save_with_policy(
+        &mut self,
+        ctx: &egui::Context,
+        change: Option<(String, Option<mypdf_milestone0::security::Protection>)>,
+    ) {
         if self.table_save(ctx) {
             return;
         }
@@ -641,11 +665,13 @@ impl Viewer {
             .map(|s| s.annotations.clone())
             .unwrap_or_default();
         let signed_original = tab.signed_original.clone();
-        let password = tab.password.clone();
+        let (name, protection) = match change {
+            Some((name, new_policy)) => (Some(name), new_policy),
+            None => (None, tab.protection.clone()),
+        };
         let current_path = tab.path.clone();
         let baseline = tab.disk_fingerprint;
         let direct = self.save_intent.destination(tab);
-        let name = self.save_name.take();
         let destination = if let Some(path) = direct.filter(|_| name.is_none()) {
             path
         } else {
@@ -704,13 +730,14 @@ impl Viewer {
                         None => bytes,
                     };
                     // Saving a protected document keeps its password.
-                    let bytes = match &password {
-                        Some(password) => mypdf_milestone0::security::protect(&bytes, password)?,
+                    let bytes = match &protection {
+                        Some(policy) => policy.save(&bytes)?,
                         None => bytes,
                     };
                     let fingerprint =
                         mypdf_milestone0::file_save::write(&destination, &bytes, expected)?;
                     Ok(save::Completed {
+                        protection,
                         path: destination,
                         id: tab_id,
                         revision,
@@ -1088,7 +1115,16 @@ impl Viewer {
                         annotations,
                         capabilities,
                         editing_warning,
+                        recovered,
                     } => {
+                        if recovered {
+                            tab.has_destination = false;
+                            tab.disk_fingerprint = None;
+                            self.status = Some((
+                                "Recovered a damaged PDF • Save As to keep a repaired copy".into(),
+                                false,
+                            ));
+                        }
                         if tab.has_destination && tab.disk_fingerprint.is_none() {
                             tab.disk_fingerprint =
                                 Some(mypdf_milestone0::file_save::fingerprint(&bytes));
@@ -1104,7 +1140,7 @@ impl Viewer {
                         }
                         tab.text.resize_with(pages.len(), || None);
                         tab.pages = pages;
-                        if tab.session.is_none() {
+                        if tab.session.is_none() && !capabilities.encrypted {
                             tab.session = Some(mypdf_milestone0::annotations::Session::new(
                                 bytes.clone(),
                                 annotations,
@@ -1130,6 +1166,7 @@ impl Viewer {
                                 tab.page,
                                 Some(v.top.max(0.).min(tab.pages[tab.page].height)),
                             ));
+                            tab.jump_left = Some(v.left);
                             tab.set_zoom(zoom);
                         } else if !continuing_view {
                             tab.jump(tab.page.min(tab.pages.len().saturating_sub(1)));
@@ -1913,26 +1950,19 @@ impl Viewer {
                         {
                             action = Some("zoom_in");
                         }
-                        ui.menu_button(tab.page_layout.label(), |ui| {
-                            for mode in [reading::PageLayout::Continuous, reading::PageLayout::Single, reading::PageLayout::Facing] {
-                                if ui.selectable_value(&mut tab.page_layout, mode, mode.label()).changed() {
-                                    tab.workspace_view = None;
-                                    tab.jump = Some((tab.page, None)); ui.close();
-                                }
-                            }
-                        });
+                        if tab.layout_picker(ui) {action=Some("zen");}
                         ui.separator();
                         if ui.add_enabled(!tab.back.is_empty(), ActionButton::new(Icon::Back, "Back to previous view").compact()).clicked() { tab.history_step(false); }
                         if ui.add_enabled(!tab.forward.is_empty(), ActionButton::new(Icon::Forward, "Forward to next view").compact()).clicked() { tab.history_step(true); }
                         ui.separator();
                         if ui
                             .add_enabled(
-                                tab.page > 0,
-                                ActionButton::new(Icon::Left, "Previous page").compact(),
+                                tab.adjacent(tab.rtl_book()).is_some(),
+                                ActionButton::new(Icon::Left, if tab.rtl_book() {"Next page"} else {"Previous page"}).compact(),
                             )
                             .clicked()
                         {
-                            tab.jump(tab.page.saturating_sub(1));
+                            tab.turn(tab.rtl_book());
                         }
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut tab.page_input).margin(ui::FIELD_MARGIN)
@@ -1959,12 +1989,12 @@ impl Viewer {
                         if let Some(label)=tab.nav.as_ref().and_then(|n|n.label(tab.page)) && label!=(tab.page+1).to_string() {ui.label(RichText::new(label).color(theme::accent())).on_hover_text("Page label");}
                         if ui
                             .add_enabled(
-                                tab.page + 1 < tab.pages.len(),
-                                ActionButton::new(Icon::Right, "Next page").compact(),
+                                tab.adjacent(!tab.rtl_book()).is_some(),
+                                ActionButton::new(Icon::Right, if tab.rtl_book() {"Previous page"} else {"Next page"}).compact(),
                             )
                             .clicked()
                         {
-                            tab.jump(tab.page + 1);
+                            tab.turn(!tab.rtl_book());
                         }
                     }
 
@@ -2015,10 +2045,12 @@ impl Viewer {
                         } else if let Some(warning) = &tab.editing_warning {
                             pill(ui, "Read-only", theme::muted()).on_hover_text(warning);
                         }
-                        if tab.password.is_some() {
-                            pill(ui, "Protected", theme::accent()).on_hover_text(
-                                "Opens with a password. Copies you save keep it; File → Remove Password… saves one without.",
-                            );
+                        if let Some(policy) = &tab.protection {
+                            pill(ui, "Protected", theme::accent()).on_hover_text(if policy.restricted() {
+                                "Read-only. Save As keeps the original protected file unchanged."
+                            } else {
+                                "Saving preserves this PDF's protection."
+                            });
                         }
                     }
                     if let Some(e) = &self.recovery.error {
@@ -2289,6 +2321,13 @@ impl Viewer {
                     ctx, tab.id, self.editor.mode,
                     tab.document_view.map_or(ui.available_rect_before_wrap(), |(view, _, _)| view), ui.layer_id(), tab.jump.is_some(),
                 );
+                let read = self.editor.mode == editing::Mode::Read;
+                let view = ui.available_rect_before_wrap();
+                let grouped=matches!(tab.page_layout,reading::PageLayout::Book | reading::PageLayout::Grid);
+                let navigation=read && reading::book::paged_input(tab, &layout, available);
+                let turn=if read {
+                    reading::book::input(ui,tab,view,&touch,navigation,layout.size.y<=available.y+1.)
+                } else {None};
                 let mut anchor_offset = None;
                 let delta = ctx.input(|i| {
                     // A finger over the sidebar or toolbar must not become
@@ -2330,7 +2369,7 @@ impl Viewer {
                     next.y = (next.y + vertical_shift).max(0.);
                     anchor_offset = Some(next);
                 }
-                if touch.delta != egui::Vec2::ZERO && let Some((_, offset, _)) = tab.document_view {
+                if !navigation && touch.delta != egui::Vec2::ZERO && let Some((_, offset, _)) = tab.document_view {
                     anchor_offset = Some((anchor_offset.unwrap_or(offset) - touch.delta).max(egui::Vec2::ZERO));
                     tab.jump = None;
                 }
@@ -2342,7 +2381,7 @@ impl Viewer {
                 }
                 let mut scroll = egui::ScrollArea::both()
                     .scroll_source(egui::scroll_area::ScrollSource {
-                        drag: self.editor.mode == editing::Mode::Read && !touch.tracking,
+                        drag: read && !touch.tracking && !navigation,
                         ..Default::default()
                     })
                     .id_salt((tab.id, "document"))
@@ -2350,17 +2389,20 @@ impl Viewer {
                 if let Some(offset) = anchor_offset {
                     scroll = scroll.scroll_offset(offset);
                 }
-                if let Some((page, y)) = tab.jump.take() {
-                    scroll = scroll.vertical_scroll_offset(
-                        (layout.rects[page].top() + y.unwrap_or(0.0) * layout.scale - reading::GAP).max(0.0),
-                    );
-                    if matches!(tab.zoom, Zoom::Width | Zoom::Page) {
-                        // Wider later pages may need horizontal scrolling,
-                        // but the reference page opens centered and fills
-                        // the viewport, rather than being pushed to its side.
-                        scroll = scroll.horizontal_scroll_offset(((max_width - available.x) / 2.).max(0.));
-                    }
+                let page_step = matches!(tab.jump, Some((_, None)));
+                if let Some((page, y)) = tab.jump.take()
+                    && let Some(r)=layout.rects.get(page).filter(|r|r.is_positive()) {
+                    let top=(r.top()+y.unwrap_or(0.)*layout.scale-reading::GAP).max(0.);
+                    let x=if let Some(left)=tab.jump_left.take(){
+                        r.center().x+left*layout.scale-available.x/2.
+                    }else if grouped || tab.page_layout==reading::PageLayout::Horizontal {
+                        r.center().x-available.x/2.
+                    }else if matches!(tab.zoom,Zoom::Width|Zoom::Page){
+                        (max_width-available.x)/2.
+                    }else{tab.document_view.map_or(0.,|(_,offset,_)|offset.x)};
+                    scroll=scroll.scroll_offset(vec2(x,top).clamp(egui::Vec2::ZERO,(canvas_size-available).max(egui::Vec2::ZERO)));
                 }
+                let mut enlarge=None;
                 let mut visible_page = tab.page;
                 let mut follow = None;
                 tab.navigation(ctx);
@@ -2380,19 +2422,17 @@ impl Viewer {
                     if canvas_response.clicked() && self.editor.mode == editing::Mode::Edit {
                         self.content.click_outside(tab.id);
                     }
-                    let mut most_visible = 0.;
-                    for (page, rect) in layout.rects.iter().enumerate().filter(|(_, r)| r.is_positive()) {
-                        let overlap = (rect.bottom().min(viewport.bottom()) - rect.top().max(viewport.top())).max(0.);
-                        if overlap > most_visible {
-                            most_visible = overlap;
-                            visible_page = page;
-                        }
+                    visible_page = layout.visible_page(viewport,tab.page,tab.page_layout);
+                    if read && tab.page_layout==reading::PageLayout::Grid &&
+                        let Some(pos)=ctx.input(|i|i.pointer.button_double_clicked(egui::PointerButton::Primary).then(||i.pointer.interact_pos()).flatten())
+                        && view.contains(pos) && ctx.layer_id_at(pos)==Some(ui.layer_id()){
+                        enlarge=layout.rects.iter().position(|r|r.contains(pos-canvas.min.to_vec2()));
                     }
-                    if tab.page_layout==reading::PageLayout::Facing && layout.rects.get(tab.page).is_some_and(|r|r.is_positive() && r.bottom()>viewport.top() && r.top()<viewport.bottom()) { visible_page=tab.page; }
+                    let nearby=viewport.expand(if grouped {0.}else{300.});
                     for (page, rect) in layout.rects.iter().enumerate().filter(|(_, r)| r.is_positive()) {
                         let size = tab.pages[page];
                         let scale = layout.scale;
-                        if rect.bottom() < viewport.min.y - 300.0 || rect.top() > viewport.max.y + 300.0 {
+                        if !rect.intersects(nearby) {
                             continue;
                         }
                         let page_rect = rect.translate(canvas.min.to_vec2());
@@ -2469,6 +2509,9 @@ impl Viewer {
                                     );
                                 }
                             }
+                        }
+                        if tab.page_layout==reading::PageLayout::Book {
+                            reading::book::binding(ui.painter(),page_rect,page_rect.center().x>canvas.center().x);
                         }
                         if touch.navigating {
                             // Panning must not trigger page links, selection,
@@ -2555,6 +2598,7 @@ impl Viewer {
                         );
                     }
                 });
+                reading::book::animate(ui,tab,(&layout,layout_key),output.inner_rect,output.state.offset,read,page_step);
                 tab.document_view = Some((output.inner_rect, output.state.offset, max_width));
                 tab.scale = layout.scale;
                 tab.document_layout = Some(layout);
@@ -2571,7 +2615,13 @@ impl Viewer {
                 {
                     visible_page = page;
                 }
-                if visible_page != tab.page {
+                if let Some(page)=enlarge {
+                    tab.enlarge_grid_page(page);
+                    ctx.request_repaint();
+                } else if let Some(forward)=turn {
+                    tab.turn(forward);
+                    ctx.request_repaint();
+                } else if tab.jump.is_none() && visible_page != tab.page {
                     tab.page = visible_page;
                     tab.page_input = (visible_page + 1).to_string();
                 }
@@ -3057,6 +3107,7 @@ fn toolbar_file_button(
 
 #[cfg(test)]
 mod tests {
+    mod reliability;
     use super::*;
     use eframe::App;
     use std::time::{Duration, Instant};

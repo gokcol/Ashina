@@ -201,11 +201,14 @@ impl Viewer {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let Some(session) = &tab.session else {
+        let bytes = if let Some(policy) = tab.protection.as_ref().filter(|p| p.restricted()) {
+            policy.print_copy()
+        } else if let Some(session) = &tab.session {
+            session.snapshot_bytes()
+        } else {
             self.status = Some(("Wait until the document has opened.".into(), false));
             return;
         };
-        let bytes = session.snapshot_bytes();
         let name = tab.name();
         #[cfg(target_os = "windows")]
         {

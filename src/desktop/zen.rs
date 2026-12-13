@@ -73,18 +73,21 @@ impl Viewer {
             return;
         }
         let tab = &mut self.tabs[self.active];
+        let (next, prev) = if tab.rtl_book() {
+            (egui::Key::ArrowLeft, egui::Key::ArrowRight)
+        } else {
+            (egui::Key::ArrowRight, egui::Key::ArrowLeft)
+        };
         let forward = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+            i.consume_key(egui::Modifiers::NONE, next)
                 || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
         });
         let back = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)
+            i.consume_key(egui::Modifiers::NONE, prev)
                 || i.consume_key(egui::Modifiers::SHIFT, egui::Key::Space)
         });
-        if forward {
-            tab.jump(tab.page + 1);
-        } else if back {
-            tab.jump(tab.page.saturating_sub(1));
+        if forward || back {
+            tab.turn(forward);
         }
     }
 

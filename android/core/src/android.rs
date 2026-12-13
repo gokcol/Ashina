@@ -51,8 +51,7 @@ extern "system" fn Java_io_github_gokcol_ashina_RustCore_call(
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value> {
         let request: String = env.get_string(&request)?.into();
-        ensure!(request.len() <= 1_500_000, "The request is too large");
-        perform(serde_json::from_str(&request)?)
+        call_json(&request)
     }));
     let response = match result {
         Ok(Ok(result)) => json!({"result": result}),

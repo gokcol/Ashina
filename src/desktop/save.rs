@@ -13,6 +13,7 @@ impl Intent {
     }
 }
 pub(super) struct Completed {
+    pub protection: Option<mypdf_milestone0::security::Protection>,
     pub path: PathBuf,
     pub id: u64,
     pub revision: u64,
@@ -136,6 +137,7 @@ impl Viewer {
         let path = saved.path.canonicalize().unwrap_or(saved.path);
         self.home.remember(&path);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == saved.id) {
+            tab.protection = saved.protection;
             tab.path = path;
             tab.has_destination = true;
             tab.disk_fingerprint = Some(saved.fingerprint);
@@ -181,6 +183,7 @@ mod tests {
         std::fs::write(&destination, app.tabs[0].bytes.as_ref().unwrap()).unwrap();
         assert_eq!(Intent::Automatic.destination(&app.tabs[0]), None);
         app.finish_save(Completed {
+            protection: None,
             path: destination.clone(),
             id,
             revision,
@@ -197,6 +200,7 @@ mod tests {
         let copy = root.path().join("Copy.pdf");
         std::fs::write(&copy, app.tabs[0].bytes.as_ref().unwrap()).unwrap();
         app.finish_save(Completed {
+            protection: None,
             path: copy.clone(),
             id,
             revision,
@@ -231,6 +235,7 @@ mod tests {
         app.new_blank(&ctx);
         let active_id = app.tabs[app.active].id;
         app.finish_save(Completed {
+            protection: None,
             path: destination.clone(),
             id,
             revision,
@@ -270,6 +275,7 @@ mod tests {
         let fingerprint = mypdf_milestone0::file_save::write(&path, &source, None).unwrap();
         let revision = app.tabs[0].session.as_ref().unwrap().revision();
         app.finish_save(Completed {
+            protection: None,
             path: path.clone(),
             id,
             revision,
@@ -342,6 +348,7 @@ mod tests {
         let id = app.tabs[0].id;
         let revision = app.tabs[0].session.as_ref().unwrap().revision();
         app.finish_save(Completed {
+            protection: None,
             path: path.clone(),
             id,
             revision,
@@ -374,7 +381,12 @@ mod tests {
             vec![],
             true,
         ));
-        app.tabs[0].password = Some(zeroize::Zeroizing::new("test-only-pass".into()));
+        app.tabs[0].protection = Some(
+            security::open(encrypted.into(), "test-only-pass")
+                .unwrap()
+                .protection()
+                .clone(),
+        );
         app.action("save", &ctx);
         wait_save(&mut app, &ctx);
         assert!(!app.status.as_ref().unwrap().1, "{:?}", app.status);

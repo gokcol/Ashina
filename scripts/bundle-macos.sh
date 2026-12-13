@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build a native bundle, or pass --target aarch64-apple-darwin for release.
 # --output selects the destination bundle; --debug keeps development builds.
-# --review (also --no-document-handlers) excludes Finder document handlers.
+# Local builds never advertise PDF support. Use --distribution only when
+# staging an installable app, with an explicit temporary destination.
 set -eu
 cd "$(dirname "$0")/.."
 if [ "$(uname -s)" != Darwin ]; then
@@ -10,29 +11,34 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 profile=release
 target=${CARGO_BUILD_TARGET:-}
-output=dist/Ashina.app
-document_handlers=true
+output=
+distribution=false
+review=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --debug) profile=debug; shift ;;
-        --review|--no-document-handlers) document_handlers=false; shift ;;
+        --review|--no-document-handlers) review=true; shift ;;
+        --distribution) distribution=true; shift ;;
         --target|--output)
-            [ $# -ge 2 ] || { echo "$1 requires a value" >&2; exit 1; }
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 requires a value" >&2; exit 1; }
             case "$1" in --target) target=$2 ;; --output) output=$2 ;; esac
             shift 2
             ;;
-        *) echo "Usage: $0 [--debug] [--review|--no-document-handlers] [--target <macOS triple>] [--output <path.app>]" >&2; exit 1 ;;
+        *) echo "Usage: $0 [--debug] [--review|--no-document-handlers|--distribution] [--target <macOS triple>] [--output <path.app>]" >&2; exit 1 ;;
     esac
 done
 case "$target" in
     ''|aarch64-apple-darwin|x86_64-apple-darwin) ;;
     *) echo "Unsupported macOS target: $target" >&2; exit 1 ;;
 esac
+if [ "$distribution" = true ]; then
+    if [ "$profile" = debug ] || [ "$review" = true ] || [ "$(basename "$output")" != Ashina.app ]; then
+        echo "Distribution requires an optimized build and --output <staging-directory>/Ashina.app" >&2
+        exit 1
+    fi
+fi
+output=${output:-dist/Ashina.app}
 case "$output" in *.app) ;; *) echo "Bundle output must end in .app" >&2; exit 1 ;; esac
-# Review recipes often rename an optimized bundle without passing --debug.
-# Exclude those names too, so opening a test app cannot add another PDF handler.
-output_name=$(basename "$output" | LC_ALL=C tr '[:upper:]' '[:lower:]')
-case "$profile:$output_name" in debug:*|*:*review.app) document_handlers=false ;; esac
 host=$(rustc -vV | sed -n 's/^host: //p')
 [ -n "$host" ] || { echo "Could not determine the Rust host target" >&2; exit 1; }
 target_dir=${CARGO_TARGET_DIR:-target}
@@ -77,17 +83,19 @@ trap 'exit 143' TERM
 app=$work/Ashina.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary_dir/ashina" "$app/Contents/MacOS/Ashina"
-cp packaging/Info.plist "$app/Contents/Info.plist"
-if [ "$document_handlers" = false ]; then
-    # Change only the fresh bundle, before codesign. Signed release bundles and
-    # their rollback copies retain their original metadata and signatures.
+# Write the final plist once. Even the temporary dev app should never claim
+# the production identifier or register as a PDF editor during assembly.
+if [ "$distribution" = true ]; then
+    cp packaging/Info.plist "$app/Contents/Info.plist"
+else
     python3 - "$app/Contents/Info.plist" <<'PY'
 from pathlib import Path
 import plistlib
 import sys
 
 path = Path(sys.argv[1])
-info = plistlib.loads(path.read_bytes())
+info = plistlib.loads(Path("packaging/Info.plist").read_bytes())
+info["CFBundleIdentifier"] += ".preview"
 info.pop("CFBundleDocumentTypes", None)
 path.write_bytes(plistlib.dumps(info, sort_keys=False))
 PY

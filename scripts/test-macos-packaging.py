@@ -85,6 +85,12 @@ elif name=='xcrun':
   print('{"status":"'+('Invalid' if rejected else 'Accepted')+'","id":"fixture"}')
  elif args[:2]==['stapler','staple'] and os.environ.get('FAIL_STAGE')=='staple-dmg' and args[-1].endswith('.dmg'):sys.exit(7)
 elif name=='hdiutil':
+ stage=pathlib.Path(arg('-srcfolder'))
+ assert sorted(p.name for p in stage.iterdir())==['Applications','Ashina.app']
+ assert (stage/'Applications').is_symlink() and os.readlink(stage/'Applications')=='/Applications'
+ app=stage/'Ashina.app'
+ assert (app/'Contents/MacOS/Ashina').read_text()=='new-app-aarch64-apple-darwin'
+ assert (app/'Contents/Info.plist').read_bytes()==(cwd/'packaging/Info.plist').read_bytes()
  if os.environ.get('FAIL_STAGE')=='dmg':sys.exit(7)
  out(args[-1],'new-dmg')
 elif name=='mv':
@@ -95,10 +101,10 @@ elif name=='mv':
 elif name=='spctl':pass
 else:raise AssertionError(name)
 '''
-def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=True,bundle=False,debug=False,archive_check=None,review=None,output=None):
+def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=True,bundle=False,debug=False,archive_check=None,review=None,output=None,distribution=False):
  with tempfile.TemporaryDirectory(prefix='mypdf-packaging-test-') as raw:
   d=pathlib.Path(raw).resolve();(d/'scripts').mkdir();(d/'packaging').mkdir();(d/'bin').mkdir()
-  for name in ['bundle-macos.sh','release-macos.sh','sign-macos-frameworks.sh','macos-update-feed.sh']:shutil.copyfile(ROOT/'scripts'/name,d/'scripts'/name)
+  for name in ['bundle-macos.sh','release-macos.sh','sign-macos-frameworks.sh','macos-update-feed.sh','clean-macos-open-with.py']:shutil.copyfile(ROOT/'scripts'/name,d/'scripts'/name)
   shutil.copyfile(ROOT/'packaging/Info.plist',d/'packaging/Info.plist')
   shutil.copyfile(ROOT/'packaging/legacy-appcast.xml',d/'packaging/legacy-appcast.xml')
   (d/'sparkle/Sparkle.framework').mkdir(parents=True)
@@ -121,16 +127,22 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
    (d/'dist/rollback/user-data/external').symlink_to(d/'do-not-copy',target_is_directory=True)
   env={**os.environ,'PATH':str(d/'bin')+':'+os.environ['PATH'],'STUB_LOG':str(d/'commands.jsonl'),'STUB_HOST':host,'FIXTURE_ROOT':str(d),'MYPDF_SIGN_IDENTITY':'fixture-identity','MYPDF_NOTARY_PROFILE':'fixture-profile','CARGO_TARGET_DIR':'build-cache'}
   bundle_output=pathlib.Path(output or 'dist/Ashina.app')
-  handlers=not bundle or not (debug or review or bundle_output.name.lower().endswith('review.app'))
+  handlers=not bundle or distribution
   env['EXPECT_DOCUMENT_HANDLERS']='yes' if handlers else 'no'
   if failure:env['FAIL_STAGE']=failure
   script='bundle-macos.sh' if bundle else 'release-macos.sh'
   args=['sh',str(d/'scripts'/script)]+(['--debug'] if debug else [])
   if review:args.append(review)
+  if distribution:args.append('--distribution')
   if output:args+=['--output',output]
   p=subprocess.run(args,cwd=d,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   assert (p.returncode!=0)==bool(failure),(label,p.returncode,p.stdout)
   commands=[json.loads(x) for x in (d/'commands.jsonl').read_text().splitlines()]
+  if failure=='distribution-args':
+   assert 'Distribution requires' in p.stdout and [n for n,_ in commands]==['uname'],p.stdout
+   assert (d/'dist/Ashina.app/sentinel').read_text()=='dev-bundle'
+   print('PASS',label)
+   return
   builds=[a for n,a in commands if n=='cargo']
   if not bundle:
    assert commands[0][0]=='sparkle-sign.py' and commands[0][1][-1]=='preflight',commands
@@ -169,12 +181,16 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
    assert ('--release' in builds[0])!=debug
    actual=plistlib.loads((d/bundle_output/'Contents/Info.plist').read_bytes())
    expected=plistlib.loads((d/'packaging/Info.plist').read_bytes())
-   if not handlers:expected.pop('CFBundleDocumentTypes',None)
+   if not handlers:
+    expected.pop('CFBundleDocumentTypes',None)
+    expected['CFBundleIdentifier']+='.preview'
    assert actual==expected,(label,actual,expected)
    # Packaging a review never edits the product plist or an existing release.
    assert (d/'packaging/Info.plist').read_bytes()==(ROOT/'packaging/Info.plist').read_bytes()
   else:
-   assert (d/'dist/release/Ashina.app/Contents/MacOS/Ashina').read_text()=='new-app-aarch64-apple-darwin',label
+   assert not list((d/'dist/release').rglob('*.app')),label
+   assert 'No loose Ashina PDF handlers' in p.stdout,p.stdout
+   assert (d/f'dist/release/Ashina-{VERSION}.dmg').read_text()=='new-dmg',label
    assert (d/'dist/release/appcast-v2.xml').read_text()=='signed-feed',label
    assert (d/'dist/release/appcast.xml').read_bytes()==(ROOT/'packaging/legacy-appcast.xml').read_bytes(),label
    assert any(n=='verify-macos-update.py' for n,_ in commands)
@@ -201,7 +217,10 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
     assert (d/'dist/rollback/sentinel').read_text()=='previous-rollback'
     assert_rollback_data(d/'dist/rollback')
    else:assert_archive(archives[0])
-   assert (d/'dist/release/Ashina.app/Contents/MacOS/Ashina').read_text()=='new-app-aarch64-apple-darwin'
+   assert not list((d/'dist/release').rglob('*.app'))
+   if archive_check!='corrupt':
+    assert not list((d/'dist/rollback').rglob('*.app'))
+    assert (d/f'dist/rollback/Ashina-{VERSION}.dmg').read_text()=='new-dmg'
    assert not list((d/'dist').glob('.release-*'))
   print('PASS',label)
 run_case('ARM64 release: one compile and rollback rotation')
@@ -209,12 +228,16 @@ run_case('Intel release: cross app plus host icon helper',host='x86_64-apple-dar
 for fail in ['preflight','sign-app','sign-dmg','dmg','notary-dmg','staple-dmg','feed','verify','promote']:run_case('preserve current + rollback after '+fail,failure=fail)
 run_case('first release',old=False,rollback=False)
 run_case('retain existing rollback with no current release',old=False)
-run_case('native bundle',bundle=True)
+run_case('optimized local bundle has no PDF handler',bundle=True)
 run_case('native debug bundle',bundle=True,debug=True)
 run_case('optimized review bundle has no document handlers before signing',bundle=True,review='--review')
 run_case('no-document-handlers alias',bundle=True,review='--no-document-handlers')
 run_case('review output name excludes handlers case-insensitively',bundle=True,output='dist/Ashina rEvIeW.app')
-run_case('ordinary optimized custom bundle retains PDF handler',bundle=True,output='dist/custom/Ashina.app')
+run_case('custom artifact path also defaults to preview',bundle=True,output='artifacts/custom/Ashina.app')
+run_case('temporary install bundle retains PDF handler',bundle=True,distribution=True,output='.install/Ashina.app')
+for options in [{}, {'output':'dist/Ashina Review.app'}, {'output':'dist/Ashina.app','debug':True},
+                {'output':'dist/Ashina.app','review':'--review'}, {'output':'dist/Ashina.app','review':'--no-document-handlers'}]:
+ run_case('reject unsafe distribution settings '+str(options),bundle=True,distribution=True,failure='distribution-args',**options)
 
 run_case('preserve recovery files and lock when restoration fails',failure='restore')
 run_case('archive failure preserves both releases and all user data',failure='archive-write')

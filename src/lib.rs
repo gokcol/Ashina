@@ -47,6 +47,7 @@ pub mod tables;
 pub mod text_block;
 pub mod text_geometry;
 pub mod text_layer;
+pub mod text_order;
 mod text_recovery;
 pub mod text_style;
 pub mod translation;

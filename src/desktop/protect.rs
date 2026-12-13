@@ -9,7 +9,7 @@ pub(super) struct Locked {
     encrypted: Arc<[u8]>,
     typed: Zeroizing<String>,
     error: Option<String>,
-    rx: Option<mpsc::Receiver<Result<Vec<u8>, String>>>,
+    rx: Option<mpsc::Receiver<Result<security::Opened, String>>>,
 }
 impl Locked {
     pub fn new(encrypted: Arc<[u8]>) -> Self {
@@ -44,16 +44,20 @@ impl Viewer {
         {
             locked.rx = None;
             match result {
-                Ok(bytes) => {
-                    let password = std::mem::take(&mut locked.typed);
+                Ok(opened) => {
                     tab.locked = None;
-                    tab.password = Some(password);
                     let wake = ctx.clone();
-                    tab.worker = Worker::from_bytes(bytes.into(), move || wake.request_repaint());
+                    let (worker, protection) = opened.into_worker(move || wake.request_repaint());
                     self.status = Some((
-                        "Opened with its password • Saving keeps the password".into(),
+                        if protection.restricted() {
+                            "Protected PDF • Read-only • Save As preserves the original".into()
+                        } else {
+                            "Unlocked • Saving preserves document protection".into()
+                        },
                         false,
                     ));
+                    tab.protection = Some(protection);
+                    tab.worker = worker;
                     return;
                 }
                 Err(e) => {
@@ -82,7 +86,7 @@ impl Viewer {
                     ui.add_space(12.);
                     ui::title(ui, "This PDF is protected", 16.);
                     ui.label(
-                        RichText::new(format!("Enter the password to open “{name}”."))
+                        RichText::new(format!("Enter the password for “{name}”. Leave blank if only editing is protected."))
                             .size(13.)
                             .color(theme::muted()),
                     );
@@ -128,13 +132,13 @@ impl Viewer {
         if modal.should_close() && !working {
             cancel = true;
         }
-        if open && !working && !locked.typed.is_empty() {
+        if open && !working {
             let (tx, rx) = mpsc::channel();
             let encrypted = locked.encrypted.clone();
             let password = locked.typed.clone();
             let wake = ctx.clone();
             std::thread::spawn(move || {
-                let result = security::unlock(&encrypted, &password).map_err(|e| format!("{e:#}"));
+                let result = security::open(encrypted, &password).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(result);
                 wake.request_repaint();
             });
@@ -163,7 +167,7 @@ impl Viewer {
         if self
             .tabs
             .get(self.active)
-            .is_some_and(|t| t.password.is_some())
+            .is_some_and(|t| t.protection.as_ref().is_some_and(|p| !p.restricted()))
         {
             self.unprotect = true;
         }
@@ -279,21 +283,38 @@ impl Viewer {
         password: Option<Zeroizing<String>>,
         suffix: &str,
     ) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
+        if tab.session.is_none() || tab.protection.as_ref().is_some_and(|p| p.restricted()) {
+            self.status = Some((
+                "This PDF cannot be saved with different protection.".into(),
+                true,
+            ));
+            return;
+        }
+        if self.pending_document_edits(tab) {
+            self.status = Some((
+                "Finish the current edit before changing the password.".into(),
+                false,
+            ));
+            return;
+        }
         let stem = tab
             .path
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        tab.password = password;
-        if let Some(s) = &mut tab.session {
-            s.mark_unsaved();
-        }
-        self.save_name = Some(format!("{stem}-{suffix}.pdf"));
-        self.save_dialog(ctx);
+        // Adopt the proposed policy only after a successful write. A cancelled
+        // dialog or failed write must leave the original tab protected.
+        self.save_with_policy(
+            ctx,
+            Some((
+                format!("{stem}-{suffix}.pdf"),
+                password.map(security::Protection::new),
+            )),
+        );
     }
 }
 
@@ -363,8 +384,7 @@ mod tests {
             let encrypted = locked.encrypted.clone();
             let password = password.to_owned();
             std::thread::spawn(move || {
-                let _ =
-                    tx.send(security::unlock(&encrypted, &password).map_err(|e| format!("{e:#}")));
+                let _ = tx.send(security::open(encrypted, &password).map_err(|e| format!("{e:#}")));
             });
             locked.rx = Some(rx);
         };
@@ -375,9 +395,11 @@ mod tests {
         try_password(&mut app, "doğru-şifre");
         until(&mut app, &|a| a.tabs[0].session.is_some());
         assert!(app.tabs[0].locked.is_none());
-        assert_eq!(
-            app.tabs[0].password.as_deref().map(String::as_str),
-            Some("doğru-şifre")
+        assert!(
+            app.tabs[0]
+                .protection
+                .as_ref()
+                .is_some_and(|p| !p.restricted())
         );
         assert!(!security::needs_password(
             &app.tabs[0].session.as_ref().unwrap().source

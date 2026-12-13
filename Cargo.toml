@@ -1,6 +1,6 @@
 [package]
 name = "mypdf-milestone0"
-version = "3.3.0"
+version = "3.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 default-run = "ashina"
@@ -46,6 +46,8 @@ svg2pdf = "0.13"
 fontdb = "0.23"
 rustybuzz = "0.20"
 unicode-bidi = "0.3"
+unicode-bidi-mirroring = "0.4"
+unicode-segmentation = "1"
 subsetter = "0.2"
 libloading = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
@@ -85,7 +87,16 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graph
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
 
+[dev-dependencies]
+brotli = "8"
+fax = "0.2.7"
+flate2 = "1"
+proptest = { version = "1", default-features = false, features = ["std"] }
+weezl = "0.2.1"
+
 [patch.crates-io]
+lopdf = { path = "vendor/lopdf" }
+hayro-syntax = { path = "vendor/hayro-syntax" }
 underskrift = { path = "vendor/underskrift" }
 hayro-interpret = { path = "vendor/hayro-interpret" }
 

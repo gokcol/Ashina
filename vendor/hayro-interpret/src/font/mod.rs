@@ -110,6 +110,8 @@ impl Glyph<'_> {
 /// A glyph and its position within a [`GlyphRun`].
 pub struct PositionedGlyph<'a> {
     pub(crate) glyph: Glyph<'a>,
+    /// Signed Y advance in glyph space, including W2/DW2 for vertical text.
+    pub vertical_advance: f32,
     pub(crate) transform: Affine,
 }
 
@@ -131,6 +133,8 @@ impl<'a> Deref for PositionedGlyph<'a> {
 /// A fully materialized run of positioned glyphs.
 pub struct GlyphRun<'run, 'a> {
     pub(crate) glyphs: &'run [PositionedGlyph<'a>],
+    /// Whether the font advances down a column rather than across a row.
+    pub vertical: bool,
 }
 
 impl<'run, 'a> GlyphRun<'run, 'a> {

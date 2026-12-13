@@ -14,6 +14,9 @@ serde_json = "1"
 lopdf = "0.45"
 
 [patch.crates-io]
+hayro-interpret = { path = "../../vendor/hayro-interpret" }
+lopdf = { path = "../../vendor/lopdf" }
+hayro-syntax = { path = "../../vendor/hayro-syntax" }
 underskrift = { path = "../../vendor/underskrift" }
 
 [profile.release]
@@ -27,3 +30,7 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile = "3"

@@ -1748,6 +1748,20 @@ fn crop_corner(r: [f32; 4], corner: usize, p: [f32; 2], ratio: Option<f32>) -> [
 
 #[cfg(test)]
 mod tests {
+    proptest::proptest! {
+        #[test]
+        fn catalogue_search_resolves_every_label(upper in proptest::bool::ANY, spaces in 0..6usize) {
+            let pad = " ".repeat(spaces);
+            for (index, (label, _, _)) in COMMANDS.iter().enumerate() {
+                let query = if upper { label.to_uppercase() } else { label.to_lowercase() };
+                let results = commands(&format!("{pad}{query}{pad}"));
+                proptest::prop_assert_eq!(results.first(), Some(&index), "{}", label);
+                let unique = results.iter().collect::<std::collections::HashSet<_>>();
+                proptest::prop_assert_eq!(unique.len(), results.len());
+            }
+        }
+    }
+
     use super::*;
     fn fixture() -> (Viewer, egui::Context) {
         let ctx = egui::Context::default();

@@ -125,6 +125,28 @@ class ManagedArchive(unittest.TestCase):
         alias.symlink_to(self.root, target_is_directory=True)
         self.assertEqual(cleanup.discover_bundles([alias]), [])
 
+    def test_output_check_catches_renamed_backups_but_ignores_previews_and_foreign_apps(self):
+        repo = self.root.parent
+        backup = self.make_bundle(self.root / 'build/previous-installed.app', 'dev.mypdf.desktop')
+        rollback = self.make_bundle(repo / 'dist/rollback/Ashina.app', 'dev.mypdf.desktop')
+        foreign = self.make_bundle(self.root / 'Other.app', 'com.example.viewer')
+        outside = self.make_bundle(self.base / 'Applications/Ashina.app', 'dev.mypdf.desktop')
+        for app in [backup, rollback, foreign, outside]:
+            info = cleanup.bundle_info(app)
+            info['CFBundleDocumentTypes'] = [{'LSItemContentTypes': ['com.adobe.pdf']}]
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+        (self.root / 'Alias.app').symlink_to(outside, target_is_directory=True)
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(cleanup.check_outputs(repo), 1)
+        self.assertIn('artifacts/build/previous-installed.app', log.getvalue())
+        self.assertIn('dist/rollback/Ashina.app', log.getvalue())
+        self.assertEqual(log.getvalue().count('Loose PDF handler:'), 2)
+        for app in [backup, rollback]:
+            self.assertTrue(app.exists())
+            app.rename(app.with_suffix('.retired'))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cleanup.check_outputs(repo), 0)
+
     def test_installed_and_running_apps_are_protected(self):
         self.assertTrue(self.eligible()[0])
         with mock.patch.object(self, 'installed', self.app):

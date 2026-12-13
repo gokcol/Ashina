@@ -33,6 +33,12 @@ and references to signing identities. It also saves recovery copies of applied
 unsaved document changes, including document content and source-path metadata.
 Document templates contain local copies of the PDFs you save as templates. Batch-processing preferences are stored locally; generated documents are saved to the destination you choose. Temporary local files may be used while processing or printing documents.
 
+Desktop reading positions are stored separately from Recents in `reading.json`.
+Ashina uses a hash of each file path to look up the last page, position, layout
+and display preferences for up to 1,024 documents. Clearing Recents keeps these
+positions. Moving or renaming a document can start a new position record.
+Comparisons run locally without uploading either document.
+
 The default application-data locations are:
 
 - Windows installer/portable edition: `%LOCALAPPDATA%\MyPDF`

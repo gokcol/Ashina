@@ -241,6 +241,31 @@ fn validate_spans(text: &str, spans: &[Span]) -> Result<()> {
     Ok(())
 }
 
+// Resolve the whole logical line first. Splitting by font or color
+// before bidi resolution reverses the order of styled RTL fragments.
+pub(crate) fn directed_spans(
+    logical: &str,
+    ranges: &[(Range<usize>, usize)],
+) -> Vec<(Range<usize>, usize, bool)> {
+    let mut output = Vec::new();
+    let bidi = unicode_bidi::BidiInfo::new(logical, None);
+    for paragraph in &bidi.paragraphs {
+        let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        for run in runs {
+            let rtl = levels[run.start].is_rtl();
+            let lo = ranges.partition_point(|(r, _)| r.end <= run.start);
+            let hi = ranges.partition_point(|(r, _)| r.start < run.end);
+            for i in lo..hi {
+                let (span, style) = &ranges[if rtl { hi - 1 - (i - lo) } else { i }];
+                let part = span.start.max(run.start)..span.end.min(run.end);
+
+                output.push((part, *style, rtl));
+            }
+        }
+    }
+    output
+}
+
 fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Result<WrappedRows> {
     let mut styles: Vec<Span> = vec![];
     let mut writers = vec![];
@@ -488,12 +513,19 @@ fn add_with_layout(
                 merged.push(p);
             }
         }
-        let mut lines = Vec::new();
+        let mut logical = String::new();
+        let mut ranges = Vec::new();
         for p in merged {
-            let line = writers[p.style].shape(&p.text)?;
-            let width = line.width(styles[p.style].size);
-            let spaces = p.text.chars().filter(|c| *c == ' ').count();
-            lines.push((p.style, line, width, spaces));
+            let start = logical.len();
+            logical.push_str(&p.text);
+            ranges.push((start..logical.len(), p.style));
+        }
+        let mut lines = Vec::new();
+        for (part, style, rtl) in directed_spans(&logical, &ranges) {
+            let spaces = logical[part.clone()].chars().filter(|c| *c == ' ').count();
+            let line = writers[style].shape_segment(&logical, part, rtl, true)?;
+            let width = line.width(styles[style].size);
+            lines.push((style, line, width, spaces));
         }
         let width = lines.iter().map(|p| p.2).sum::<f32>();
         let spaces = lines.iter().map(|p| p.3).sum::<usize>();
@@ -513,10 +545,12 @@ fn add_with_layout(
         } else {
             0.
         };
+        let mut row = vec![];
         for (style, line, width, spaces) in lines {
-            shaped.push((style, line, left, baseline, gap));
+            row.push((style, line, left, baseline, gap));
             left += width + gap * spaces as f32;
         }
+        shaped.push((logical, row));
         top += height * 1.3;
     }
     let mut resources = crate::content::resources(&doc, id)?;
@@ -580,24 +614,45 @@ fn add_with_layout(
         transform.iter().map(|v| Object::Real(*v as f32)).collect(),
     ));
     ops.push(Operation::new("BT", vec![]));
-    for (style, line, x, y, gap) in shaped {
-        let style_data = &styles[style];
-        ops.push(Operation::new(
-            "rg",
-            style_data.color.iter().map(|v| Object::Real(*v)).collect(),
-        ));
-        ops.push(Operation::new(
-            "Tm",
-            vec![
-                1.into(),
-                0.into(),
-                0.into(),
-                (-1).into(),
-                x.into(),
-                y.into(),
-            ],
-        ));
-        ops.extend(writers[style].operations(&line, &names[style], style_data.size, gap, 0.)?);
+    let start = ops.len();
+    let mut expected = String::new();
+    let verify = crate::unicode_text::has_rtl(text);
+    for (logical, row) in shaped {
+        let actual = crate::unicode_text::complex(&logical);
+        if actual {
+            ops.push(crate::unicode_text::actual_text(&logical));
+        }
+        for (style, line, x, y, gap) in row {
+            if verify {
+                expected.push_str(&line.painted());
+            }
+            let style_data = &styles[style];
+            ops.push(Operation::new(
+                "rg",
+                style_data.color.iter().map(|v| Object::Real(*v)).collect(),
+            ));
+            ops.push(Operation::new(
+                "Tm",
+                vec![
+                    1.into(),
+                    0.into(),
+                    0.into(),
+                    (-1).into(),
+                    x.into(),
+                    y.into(),
+                ],
+            ));
+            ops.extend(writers[style].glyph_operations(
+                &line,
+                &names[style],
+                style_data.size,
+                gap,
+                0.,
+            )?);
+        }
+        if actual {
+            ops.push(Operation::new("EMC", vec![]));
+        }
     }
     ops.push(Operation::new("ET", vec![]));
     ops.push(Operation::new("Q", vec![]));
@@ -605,8 +660,20 @@ fn add_with_layout(
         dictionary! {},
         Content { operations: ops }.encode()?,
     ));
-    let page = doc.get_dictionary_mut(id)?;
-    page.set("Resources", resources);
-    page.set("Contents", stream);
-    crate::content::serialize(&mut doc)
+    let dict = doc.get_dictionary_mut(id)?;
+    dict.set("Resources", resources);
+    dict.set("Contents", stream);
+    let output = crate::content::serialize(&mut doc)?;
+    if verify {
+        let shown: String = crate::document::text_runs(&output, page)?
+            .into_iter()
+            .filter(|r| r.operator_index >= start)
+            .map(|r| r.text)
+            .collect();
+        ensure!(
+            shown == expected,
+            "Cannot verify the text in this font. The original is unchanged."
+        );
+    }
+    Ok(output)
 }

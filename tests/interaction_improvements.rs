@@ -144,6 +144,7 @@ fn reading_preferences_survive_other_window_updates_and_do_not_change_pdf() {
         layout: 2,
         sidebar: false,
         inspector: true,
+        ..Default::default()
     };
     a.save_reading(&[(path.clone(), state.clone())]).unwrap();
     b.favorite(&path, true).unwrap();
@@ -151,4 +152,61 @@ fn reading_preferences_survive_other_window_updates_and_do_not_change_pdf() {
     assert_eq!(restored.reading(&path), Some(state));
     assert!(restored.entries[0].favorite);
     assert_eq!(std::fs::read(&path).unwrap(), b"unchanged document");
+}
+
+#[test]
+fn independent_positions_survive_clear_recents_and_layout_opt_out() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["first.pdf", "second.pdf"].map(|n| {
+        let p = d.path().join(n);
+        std::fs::write(&p, b"untouched").unwrap();
+        p.canonicalize().unwrap()
+    });
+    let mut h = home::History::load(d.path().into()).unwrap();
+    for p in &files {
+        h.record(p).unwrap();
+    }
+    let state = home::ReadingState {
+        page: 8,
+        top: 38.,
+        left: -24.5,
+        layout: 4,
+        options: home::ReadingOptions {
+            rtl: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut other = state.clone();
+    other.page = 13;
+    other.options.remember_layout = false;
+    h.save_reading(&[(files[0].clone(), state.clone()), (files[1].clone(), other)])
+        .unwrap();
+    h.clear_recents().unwrap();
+    let h = home::History::load(d.path().into()).unwrap();
+    assert!(h.entries.is_empty());
+    assert_eq!(h.reading(&files[0]), Some(state));
+    let restored = h.reading(&files[1]).unwrap();
+    assert_eq!((restored.page, restored.layout), (13, 0));
+    assert!(!restored.options.remember_layout);
+    let raw = std::fs::read_to_string(d.path().join("reading.json")).unwrap();
+    assert!(!raw.contains("first.pdf") && !raw.contains("second.pdf"));
+}
+
+#[test]
+fn old_home_position_migrates_before_its_recent_file_is_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().canonicalize().unwrap().join("old.pdf");
+    let legacy = serde_json::json!([{"path":path,"opened":100,"favorite":false,
+        "reading":{"page":6,"top":18.0,"scale":null,"fit_page":true,"layout":2,"sidebar":false,"inspector":true}}]);
+    std::fs::write(d.path().join("home.json"), legacy.to_string()).unwrap();
+    let mut h = home::History::load(d.path().into()).unwrap();
+    h.remove_recent(&path).unwrap();
+    let v = home::History::load(d.path().into())
+        .unwrap()
+        .reading(&path)
+        .unwrap();
+    assert_eq!(v.page, 6);
+    assert_eq!(v.layout, 2);
+    assert_eq!(v.options, home::ReadingOptions::default());
 }

@@ -93,6 +93,32 @@ final class NativeTests: XCTestCase {
     XCTAssertEqual(PDFObject(raw: marks[0]).page, 1)
     let sizes = try XCTUnwrap(info["pages"] as? [[Double]])
     XCTAssertEqual(sizes[1], [842, 595])
+
+    // Check every generated revision through the Swift bridge. Each quarter
+    // turn swaps dimensions, while a swap moves the drawing to the other page.
+    var model = sizes
+    var drawingPage = 1
+    var current = "reordered"
+    var seed: UInt32 = 431
+    for step in 0..<12 {
+      seed = seed &* 1664525 &+ 1013904223
+      let next = "generated-\(step)"
+      if seed & 4 == 0 {
+        try pages(current, next, "reorder", ["order": [1, 0]])
+        model.reverse()
+        drawingPage = 1 - drawingPage
+      } else {
+        let page = Int(seed & 1)
+        try pages(current, next, "rotate", ["pages": [page], "clockwise": seed & 2 == 0])
+        model[page].reverse()
+      }
+      let loaded = try RustPDF.call(["command": "annotations", "input": file(next)])
+      XCTAssertEqual(loaded["pages"] as? [[Double]], model)
+      let annotations = try XCTUnwrap(loaded["annotations"] as? [[String: Any]])
+      XCTAssertEqual(annotations.count, 1)
+      XCTAssertEqual(PDFObject(raw: try XCTUnwrap(annotations.first)).page, drawingPage)
+      current = next
+    }
     try pages("reordered", "cropped", "crop", ["pages": [1], "margins": [10, 10, 10, 10]])
     try pages("cropped", "extracted", "extract", ["pages": [1]])
     XCTAssertEqual(PDFDocument(url: URL(fileURLWithPath: file("extracted")))?.pageCount, 1)

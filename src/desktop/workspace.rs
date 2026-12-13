@@ -66,13 +66,7 @@ impl State {
         let (saved, error) = match preferences::load::<Saved>(&root, "workspace.json") {
             Ok(mut s) => {
                 s.tabs.truncate(16);
-                s.tabs.retain(|t| {
-                    t.path.is_absolute()
-                        && t.view.top.is_finite()
-                        && t.view
-                            .scale
-                            .is_none_or(|v| v.is_finite() && (0.1..=6.).contains(&v))
-                });
+                s.tabs.retain(|t| t.path.is_absolute() && t.view.valid());
                 (s, None)
             }
             Err(e) => (Saved::default(), Some(e.to_string())),
@@ -170,7 +164,8 @@ impl Viewer {
             } else {
                 0
             };
-            t.view_preferences = entry.view;
+            t.view_preferences = entry.view.for_reopen();
+            t.reading_options = t.view_preferences.options;
             t.page_layout = reading::PageLayout::from_code(t.view_preferences.layout);
             t.restore_view = true;
         }
@@ -222,7 +217,7 @@ impl Viewer {
                 .map(|t| SavedTab {
                     document_group: t.document_group,
                     path: t.path.clone(),
-                    view: t.view_preferences.clone(),
+                    view: t.view_preferences.for_reopen(),
                 })
                 .collect(),
             active: self.tabs.get(self.active).map(|t| t.path.clone()),

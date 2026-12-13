@@ -14,21 +14,204 @@ pub fn needs_password(bytes: &[u8]) -> bool {
     )
 }
 
-/// The PDF's content without its protection, opened with `password`.
-pub fn unlock(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
-    ensure!(
-        hayro::hayro_syntax::Pdf::new_with_password(bytes.to_vec(), password).is_ok(),
-        "That password is not right. Try again."
-    );
+/// Credentials and file permissions travel with a document, never with a global editor.
+#[derive(Clone)]
+pub struct Protection(Arc<Policy>);
+
+enum Policy {
+    New(zeroize::Zeroizing<String>),
+    Existing(Box<EncryptionState>),
+    // Do not expose the decrypted source through save, export or a normal editing session.
+    Restricted {
+        original: Arc<[u8]>,
+        permissions: Permissions,
+        capabilities: crate::annotations::Capabilities,
+        print: Option<(Arc<[u8]>, f32)>,
+    },
+}
+
+pub struct Opened {
+    clear: Arc<[u8]>,
+    protection: Protection,
+}
+
+impl Opened {
+    pub fn protection(&self) -> &Protection {
+        &self.protection
+    }
+
+    pub fn into_worker(
+        self,
+        wake: impl Fn() + Send + 'static,
+    ) -> (crate::viewer::Worker, Protection) {
+        let worker = match self.protection.0.as_ref() {
+            Policy::Restricted {
+                original,
+                permissions,
+                capabilities,
+                ..
+            } => crate::viewer::Worker::restricted(
+                self.clear,
+                original.clone(),
+                permissions.contains(Permissions::COPYABLE),
+                capabilities.clone(),
+                wake,
+            ),
+            _ => crate::viewer::Worker::from_bytes(self.clear, wake),
+        };
+        (worker, self.protection)
+    }
+}
+
+impl Protection {
+    pub fn new(password: zeroize::Zeroizing<String>) -> Self {
+        Self(Arc::new(Policy::New(password)))
+    }
+    pub fn restricted(&self) -> bool {
+        matches!(self.0.as_ref(), Policy::Restricted { .. })
+    }
+    /// Only provide rasterized pages to the native print dialog. Its own
+    /// "Save as PDF" must never expose the source objects or text.
+    pub fn print_copy(&self) -> Result<Vec<u8>> {
+        let Policy::Restricted {
+            print: Some((clear, dpi)),
+            ..
+        } = self.0.as_ref()
+        else {
+            anyhow::bail!("Printing is not permitted for this PDF.");
+        };
+        let options = crate::sanitize::Options {
+            comments: false,
+            dpi: *dpi,
+            ..Default::default()
+        };
+        Ok(crate::sanitize::prepare(clear, options, |_, _| true)?.0)
+    }
+
+    pub fn save(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        match self.0.as_ref() {
+            Policy::New(password) => protect(bytes, password),
+            Policy::Restricted { original, .. } => {
+                ensure!(
+                    bytes == original.as_ref(),
+                    "The owner password is required to change this PDF."
+                );
+                Ok(original.to_vec())
+            }
+            Policy::Existing(state) => {
+                let mut doc = document_to_protect(bytes)?;
+                if state.revision() <= 4 {
+                    fresh_id(&mut doc);
+                    let renewed = state.renew_legacy(&doc)?;
+                    encrypt(doc, &renewed)
+                } else {
+                    encrypt(doc, state)
+                }
+            }
+        }
+    }
+}
+
+fn unrestricted(state: &EncryptionState) -> bool {
+    let basic = Permissions::PRINTABLE
+        | Permissions::COPYABLE
+        | Permissions::MODIFIABLE
+        | Permissions::ANNOTABLE;
+    let required = if state.revision() == 2 {
+        basic
+    } else {
+        basic
+            | Permissions::PRINTABLE_IN_HIGH_QUALITY
+            | Permissions::ASSEMBLABLE
+            | Permissions::FILLABLE
+    };
+    state.permissions().contains(required)
+}
+
+/// Authenticate against the original dictionary before exposing any usable content.
+pub fn open(bytes: Arc<[u8]>, password: &str) -> Result<Opened> {
+    const WRONG: &str = "That password is not right. Try again.";
+    let locked = Document::load_mem(&bytes)?;
+    ensure!(locked.is_encrypted(), "Expected a password-protected PDF.");
+    let owner = !password.is_empty() && locked.authenticate_owner_password(password).is_ok();
+    drop(locked);
     let mut doc =
-        Document::load_mem_with_options(bytes, lopdf::LoadOptions::with_password(password))
-            .context("That password is not right. Try again.")?;
+        Document::load_mem_with_options(&bytes, lopdf::LoadOptions::with_password(password))
+            .context(WRONG)?;
+    let state = doc.encryption_state.take().context(WRONG)?;
     ensure!(
-        !doc.is_encrypted(),
-        "That password is not right. Try again."
+        !doc.is_encrypted() && !doc.get_pages().is_empty(),
+        "Could not decrypt this PDF."
     );
-    doc.trailer.remove(b"Encrypt");
-    crate::content::serialize(&mut doc)
+    if state.revision() >= 4 {
+        ensure!(
+            [state.default_stream_filter(), state.default_string_filter()]
+                .iter()
+                .all(|name| state.crypt_filters().contains_key(*name)),
+            "The PDF uses an unsupported encryption filter."
+        );
+    }
+    let mut capabilities = crate::annotations::inspect(&doc);
+    let restricted =
+        (!owner && !unrestricted(&state)) || capabilities.signed || capabilities.certified;
+    let clear: Arc<[u8]> = crate::content::serialize(&mut doc)?.into();
+    let policy = if restricted {
+        let permissions = if owner {
+            Permissions::all()
+        } else {
+            state.permissions()
+        };
+        let print = permissions.contains(Permissions::PRINTABLE).then(|| {
+            let high = state.revision() == 2
+                || permissions.contains(Permissions::PRINTABLE_IN_HIGH_QUALITY);
+            (clear.clone(), if high { 144. } else { 72. })
+        });
+        capabilities.encrypted = true;
+        capabilities.unlocked = false;
+        Policy::Restricted {
+            original: bytes,
+            capabilities,
+            permissions,
+            print,
+        }
+    } else {
+        Policy::Existing(Box::new(state))
+    };
+    Ok(Opened {
+        clear,
+        protection: Protection(Arc::new(policy)),
+    })
+}
+
+/// Only an owner or an unrestricted user may obtain unprotected bytes.
+pub fn unlock(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
+    let opened = open(bytes.into(), password)?;
+    ensure!(
+        !opened.protection.restricted(),
+        "This document cannot be exported without its protection."
+    );
+    Ok(opened.clear.to_vec())
+}
+
+fn fresh_id(doc: &mut Document) {
+    let id = lopdf::Object::String(
+        rand::random::<[u8; 16]>().to_vec(),
+        lopdf::StringFormat::Hexadecimal,
+    );
+    doc.trailer.set("ID", vec![id.clone(), id]);
+}
+
+fn document_to_protect(bytes: &[u8]) -> Result<Document> {
+    let mut doc = Document::load_mem(bytes)?;
+    ensure!(!doc.is_encrypted(), "This PDF is already protected.");
+    ensure!(
+        !crate::document::has_signatures(&doc),
+        "Protecting a signed PDF would break its signatures."
+    );
+    if doc.trailer.get(b"ID").is_err() {
+        fresh_id(&mut doc);
+    }
+    Ok(doc)
 }
 
 /// A copy that opens only with `password`. Anyone who opens it may print,
@@ -38,23 +221,7 @@ pub fn protect(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
         !password.is_empty() && password.chars().count() <= 127,
         "Choose a password of 1 to 127 characters"
     );
-    let mut doc = Document::load_mem(bytes)?;
-    ensure!(
-        !doc.is_encrypted(),
-        "This PDF is already protected. Remove its password first."
-    );
-    ensure!(
-        !crate::document::has_signatures(&doc),
-        "Protecting a signed PDF would rewrite it and break its signatures"
-    );
-    // Keep the file identifier readers use, or give the file one.
-    if doc.trailer.get(b"ID").is_err() {
-        let id = lopdf::Object::String(
-            rand::random::<[u8; 16]>().to_vec(),
-            lopdf::StringFormat::Hexadecimal,
-        );
-        doc.trailer.set("ID", vec![id.clone(), id]);
-    }
+    let doc = document_to_protect(bytes)?;
     let key: [u8; 32] = rand::random();
     let owner = format!("{:032x}", rand::random::<u128>());
     let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
@@ -69,9 +236,13 @@ pub fn protect(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
         permissions: Permissions::all(),
     })
     .context("Could not set up the password")?;
+    encrypt(doc, &state)
+}
+
+fn encrypt(mut doc: Document, state: &EncryptionState) -> Result<Vec<u8>> {
     doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     doc.prune_objects();
-    doc.encrypt(&state).context("Could not protect the PDF")?;
+    doc.encrypt(state).context("Could not protect the PDF")?;
     doc.trailer.remove(b"Prev");
     doc.trailer.remove(b"XRefStm");
     let mut out = vec![];

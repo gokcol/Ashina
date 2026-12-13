@@ -184,16 +184,29 @@ pub struct LabelRule {
     pub start: u32,
 }
 pub fn label_rules(bytes: &[u8]) -> Result<Vec<LabelRule>> {
-    let doc = Document::load_mem(bytes)?;
+    read_rules(&Document::load_mem(bytes)?)
+}
+
+fn read_rules(doc: &Document) -> Result<Vec<LabelRule>> {
     let mut rules = vec![];
-    fn visit(doc: &Document, o: &Object, rules: &mut Vec<LabelRule>, depth: usize) -> Result<()> {
+    fn visit(
+        doc: &Document,
+        o: &Object,
+        rules: &mut Vec<LabelRule>,
+        depth: usize,
+        visits: &mut usize,
+    ) -> Result<()> {
         ensure!(
-            depth < 32 && rules.len() < 10000,
+            depth < 32 && *visits < 10000,
             "Page-label tree exceeds limits"
         );
+        *visits += 1;
         let d = doc.dereference(o)?.1.as_dict()?;
         if let Ok(nums) = d.get(b"Nums").and_then(Object::as_array) {
-            ensure!(nums.len() % 2 == 0, "Invalid page-label tree");
+            ensure!(
+                nums.len() % 2 == 0 && nums.len() / 2 + rules.len() <= 10000,
+                "Invalid page-label tree"
+            );
             for pair in nums.chunks_exact(2) {
                 let page = usize::try_from(pair[0].as_i64()?)?;
                 let d = doc.dereference(&pair[1])?.1.as_dict()?;
@@ -233,19 +246,76 @@ pub fn label_rules(bytes: &[u8]) -> Result<Vec<LabelRule>> {
         }
         if let Ok(kids) = d.get(b"Kids").and_then(Object::as_array) {
             for kid in kids {
-                visit(doc, kid, rules, depth + 1)?;
+                visit(doc, kid, rules, depth + 1, visits)?;
             }
         }
         Ok(())
     }
     if let Ok(o) = doc.catalog()?.get(b"PageLabels") {
-        visit(&doc, o, &mut rules, 0)?;
+        visit(doc, o, &mut rules, 0, &mut 0)?;
     }
     rules.sort_by_key(|r| r.page);
     Ok(rules)
 }
 pub fn set_labels(bytes: &[u8], rules: &[LabelRule]) -> Result<Vec<u8>> {
     let mut doc = crate::content::editable(bytes)?;
+    write_rules(&mut doc, rules)?;
+    let mut out = vec![];
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+// Page labels are positional in the file. Carry them by page identity during
+// edits and merge adjacent sections again when the numbering stays consecutive.
+#[derive(Default)]
+pub(crate) struct PageLabels(std::collections::HashMap<ObjectId, LabelRule>);
+impl PageLabels {
+    pub fn capture(&mut self, doc: &Document, ids: &[ObjectId]) -> Result<()> {
+        let rules = read_rules(doc)?;
+        if rules.is_empty() {
+            return Ok(());
+        }
+        for (page, id) in ids.iter().enumerate() {
+            let n = rules.partition_point(|r| r.page <= page);
+            if n == 0 {
+                continue;
+            }
+            let mut rule = rules[n - 1].clone();
+            if rule.style != NumberStyle::None {
+                rule.start += (page - rule.page) as u32;
+            }
+            self.0.insert(*id, rule);
+        }
+        Ok(())
+    }
+    pub fn apply(mut self, doc: &mut Document, ids: &[ObjectId]) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let mut rules: Vec<LabelRule> = vec![];
+        for (page, id) in ids.iter().enumerate() {
+            let mut rule = self.0.remove(id).unwrap_or_else(|| LabelRule {
+                page,
+                style: NumberStyle::Decimal,
+                prefix: String::new(),
+                start: page as u32 + 1,
+            });
+            rule.page = page;
+            if rules.last().is_some_and(|prev| {
+                prev.style == rule.style
+                    && prev.prefix == rule.prefix
+                    && (rule.style == NumberStyle::None
+                        || prev.start + (page - prev.page) as u32 == rule.start)
+            }) {
+                continue;
+            }
+            rules.push(rule);
+        }
+        write_rules(doc, &rules)
+    }
+}
+
+fn write_rules(doc: &mut Document, rules: &[LabelRule]) -> Result<()> {
     let count = doc.get_pages().len();
     let mut rules = rules.to_vec();
     rules.sort_by_key(|r| r.page);
@@ -285,9 +355,7 @@ pub fn set_labels(bytes: &[u8], rules: &[LabelRule]) -> Result<Vec<u8>> {
         let id = doc.add_object(dictionary! {"Nums"=>nums});
         doc.get_dictionary_mut(catalog)?.set("PageLabels", id);
     }
-    let mut out = vec![];
-    doc.save_to(&mut out)?;
-    Ok(out)
+    Ok(())
 }
 pub fn labels(bytes: &[u8], count: usize) -> Result<Vec<String>> {
     let rules = label_rules(bytes)?;

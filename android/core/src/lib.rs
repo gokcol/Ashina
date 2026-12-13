@@ -1,4 +1,8 @@
 //! Android's JNI boundary. The shared engine owns PDF coordinates and writes.
+// Host builds exercise the bridge through the unit-test harness. Only
+// Android exports the JNI entry points for this cdylib.
+#![cfg(any(test, target_os = "android"))]
+
 use anyhow::{Context, Result, ensure};
 use hayro::{hayro_interpret::InterpreterCache, hayro_syntax::Pdf};
 use mypdf_milestone0::{annotations as ann, convert, forms, pages, review, viewer};
@@ -365,3 +369,16 @@ fn perform(v: Value) -> Result<Value> {
 mod android;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../tests/support/mobile_contract.rs"]
+mod mobile_contract;
+
+fn call_json(request: &str) -> Result<Value> {
+    ensure!(request.len() <= 1_500_000, "The request is too large");
+    perform(serde_json::from_str(request)?)
+}
+#[cfg(test)]
+fn contract_request(request: &str) -> bool {
+    call_json(request).is_ok()
+}

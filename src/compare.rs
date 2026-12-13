@@ -4,6 +4,7 @@
 //! Lines are compared first, then the words of the lines that differ, so long
 //! documents with few changes stay quick.
 use crate::viewer::PageText;
+pub mod visual;
 
 /// A word and where it is: page (from 0) and displayed rectangle.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +34,10 @@ pub struct Change {
     pub new_at: Option<(usize, [f32; 4])>,
 }
 impl Change {
+    /// A raster region or a whole page has locations and no invented words.
+    pub fn is_visual(&self) -> bool {
+        self.old.is_empty() && self.new.is_empty()
+    }
     pub fn old_text(&self) -> String {
         self.old
             .iter()

@@ -303,7 +303,7 @@ impl Viewer {
         for tab in &self.tabs {
             let Some(s) = &tab.session else { continue };
             // A protected document's content is never written out unprotected.
-            if !s.dirty() || tab.password.is_some() {
+            if !s.dirty() || tab.protection.is_some() {
                 continue;
             }
             let t = self

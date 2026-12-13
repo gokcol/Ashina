@@ -3,7 +3,7 @@ use super::*;
 use mypdf_milestone0::{
     content,
     convert::{self, Format},
-    document, form_design, forms, text_block,
+    document, form_design, forms, text_block, text_order,
     text_style::{self, Alignment, TextFormat},
 };
 
@@ -15,6 +15,8 @@ mod formatting;
 mod image_effects;
 #[path = "image_region.rs"]
 mod region;
+#[path = "script_preview.rs"]
+mod script_preview;
 pub(super) use context::{page_menu, smart_select};
 
 type Key = (u64, u64, usize);
@@ -1461,6 +1463,8 @@ impl Viewer {
                             original,
                             replacement,
                         } => {
+                            anyhow::ensure!(!mypdf_milestone0::unicode_text::has_rtl(&original),
+                                "Select a complete horizontal line to edit right-to-left text safely.");
                             let runs = document::text_runs(&bytes, page)?;
                             let run = runs
                                 .get(ordinal)
@@ -2864,41 +2868,13 @@ impl Viewer {
                             rotation: (block.rotation != block.initial_rotation)
                                 .then_some(block.rotation),
                             page: draft.key.2 as u32 + 1,
-                            block: text_block::Replacement {
-                                layout: if block.preserve_layout
-                                    && block.alignment == Alignment::Left
-                                {
-                                    mypdf_milestone0::rich_text::edited_layout(
-                                        &block.styled_text,
-                                        &draft.text,
-                                        &block.layout,
-                                        draft.size * 1.3,
-                                    )
-                                } else {
-                                    vec![]
-                                },
-                                spans: mypdf_milestone0::rich_text::edited(
-                                    &block.styled_text,
-                                    &draft.text,
-                                    &block.spans,
-                                ),
-                                selection: block.selection,
-                                text: draft.text,
-                                rect: [
-                                    draft.rect[0],
-                                    draft.rect[1],
-                                    draft.rect[2] - draft.rect[0],
-                                    draft.rect[3] - draft.rect[1],
-                                ],
-                                size: draft.size,
-                                color: draft.color,
-                                format: TextFormat {
-                                    font: text_style::fonts()
-                                        .get(block.font)
-                                        .map(|f| f.path.clone()),
-                                    alignment: block.alignment,
-                                },
-                            },
+                            block: block_replacement(
+                                *block,
+                                draft.text,
+                                draft.rect,
+                                draft.size,
+                                draft.color,
+                            ),
                         },
                     );
                     self.content.replacing_text = self.content.busy;
@@ -3080,12 +3056,16 @@ impl Viewer {
                         } else {
                             ui.label(RichText::new(&draft.font).color(theme::muted()));
                             ui.label(RichText::new(format!("{:.1} pt", draft.size)).color(theme::muted()));
+                            if draft.geometry.as_ref().is_some_and(|g|g.vertical) {
+                                ui.weak("Vertical text · Keep the same character count to preserve column spacing.");
+                            } else {
                             let mut rotation = 0.;
                             if text_rotation_controls(ui, &mut rotation) && let Some(page) = page_size
                                 && let Some(mut replacement) = selected_block(vec![draft.clone()], draft.rect, page) {
                                 if let InlineTarget::Block(block) = &mut replacement.target { block.rotation = rotation; }
                                 replacement.focus = false;
                                 *draft = replacement;
+                            }
                             }
                         }
                     } else {
@@ -3210,10 +3190,44 @@ fn annotation_candidate(a: &mypdf_milestone0::annotations::Annotation, key: Key)
     }
 }
 
+fn block_replacement(
+    block: BlockDraft,
+    text: String,
+    rect: [f32; 4],
+    size: f32,
+    color: [f32; 3],
+) -> text_block::Replacement {
+    text_block::Replacement {
+        layout: if block.preserve_layout && block.alignment == Alignment::Left {
+            mypdf_milestone0::rich_text::edited_layout(
+                &block.styled_text,
+                &text,
+                &block.layout,
+                size * 1.3,
+            )
+        } else {
+            vec![]
+        },
+        spans: mypdf_milestone0::rich_text::edited(&block.styled_text, &text, &block.spans),
+        selection: block.selection,
+        text,
+        rect: [rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]],
+        size,
+        color,
+        format: TextFormat {
+            font: text_style::fonts().get(block.font).map(|f| f.path.clone()),
+            alignment: block.alignment,
+        },
+    }
+}
+
 /// A click edits one visual line, including adjacent fragments with different
 /// styles. Other lines are included only by the explicit rectangular selection.
 fn line_at(clicked: InlineText, candidates: &[InlineText], page: PageSize) -> InlineText {
     if !matches!(clicked.target, InlineTarget::Run(_)) {
+        return clicked;
+    }
+    if clicked.geometry.as_ref().is_some_and(|g| g.vertical) {
         return clicked;
     }
     let mut selected = vec![clicked.clone()];
@@ -3266,10 +3280,9 @@ fn selected_block(
     if items.is_empty()
         || items.iter().any(|item| {
             item.transformed_preview().is_some()
-                || item
-                    .geometry
-                    .as_ref()
-                    .is_some_and(|g| g.direction[0] < 0.999 || g.direction[1].abs() > 0.01)
+                || item.geometry.as_ref().is_some_and(|g| {
+                    g.vertical || g.direction[0] < 0.999 || g.direction[1].abs() > 0.01
+                })
         })
     {
         // The positioned editor works in horizontal page coordinates. Keep
@@ -3324,10 +3337,15 @@ fn selected_block(
             baseline: origin[1],
         });
         let mut text = String::new();
+        let span_start = spans.len();
+        let rtl = line.iter().any(|item| {
+            matches!(item.target, InlineTarget::Run(_)) && text_order::contains_rtl(&item.text)
+        });
         let mut previous: Option<&InlineText> = None;
         for item in &line {
             if let Some(prev) = previous
                 && !text.ends_with(char::is_whitespace)
+                && item.geometry.as_ref().is_none_or(|g| g.origin != g.end)
                 && !item.text.starts_with(char::is_whitespace)
                 && prev
                     .geometry
@@ -3355,7 +3373,21 @@ fn selected_block(
             } else {
                 item.text.as_str()
             };
-            text.push_str(display_text);
+            // Some producers paint a separate space on top of an existing
+            // gap in a TJ array. Keep its operator in the removal transaction.
+            let overlaid_space = rtl
+                && display_text.trim().is_empty()
+                && previous.is_some_and(|prev| {
+                    prev.geometry
+                        .as_ref()
+                        .zip(item.geometry.as_ref())
+                        .is_some_and(|(a, b)| {
+                            b.origin[0] < a.end[0] - item.size * 0.2 && a.text.contains(' ')
+                        })
+                });
+            if !overlaid_space {
+                text.push_str(display_text);
+            }
             spans.push(mypdf_milestone0::rich_text::Span {
                 range: start..byte_offset + text.len(),
                 font,
@@ -3370,7 +3402,37 @@ fn selected_block(
                 InlineTarget::Block(_) => return None,
             }
             masks.push(item.rect);
-            previous = Some(item);
+            if !overlaid_space && item.geometry.as_ref().is_none_or(|g| g.origin != g.end) {
+                previous = Some(item);
+            }
+        }
+        if rtl {
+            let first_rtl = line
+                .iter()
+                .filter_map(|item| match item.target {
+                    InlineTarget::Run(i) => Some((i, text_order::strong_rtl(&item.text)?)),
+                    _ => None,
+                })
+                .min_by_key(|p| p.0)
+                .map(|p| p.1);
+            let hint = line
+                .iter()
+                .find_map(|item| item.geometry.as_ref()?.actual_text.as_deref());
+            let ordered = text_order::logical(&text, hint, first_rtl)?;
+            let physical = spans.split_off(span_start);
+            let mut last = None;
+            for (range, source) in ordered.clusters {
+                let style = physical.partition_point(|s| s.range.end <= byte_offset + source);
+                if last == Some(style) {
+                    spans.last_mut()?.range.end = byte_offset + range.end;
+                } else {
+                    let mut span = physical.get(style)?.clone();
+                    span.range = byte_offset + range.start..byte_offset + range.end;
+                    spans.push(span);
+                    last = Some(style);
+                }
+            }
+            text = ordered.text;
         }
         byte_offset += text.len() + 1;
         paragraphs.push(text);
@@ -4386,7 +4448,7 @@ fn existing_overlay(
         && !draft
             .geometry
             .as_ref()
-            .is_some_and(|g| g.direction[0] < 0.999 || g.direction[1].abs() > 0.01);
+            .is_some_and(|g| g.vertical || g.direction[0] < 0.999 || g.direction[1].abs() > 0.01);
     let body_move = (movable && !state.busy)
         .then(|| {
             text_body_move(
@@ -4491,7 +4553,8 @@ fn existing_overlay(
             vec2(0., -draft.size * 0.2) * scale
         };
     // A single run grows with its text, like the PDF it will become.
-    let text_width = if annotation || block {
+    let vertical = draft.geometry.as_ref().is_some_and(|g| g.vertical);
+    let text_width = if annotation || block || vertical {
         original.width()
     } else {
         let font = FontId::new((draft.size * scale).clamp(4., 800.), family.clone());
@@ -4502,10 +4565,20 @@ fn existing_overlay(
         .max(text_width)
         .max(10.)
         .min((page_rect.right() - origin.x).max(10.));
-    let rect = Rect::from_min_size(
-        origin,
-        vec2(width, original.height().max(draft.size * 1.25 * scale)),
-    );
+    let rect = if vertical {
+        Rect::from_center_size(
+            original.center(),
+            vec2(
+                width.max(draft.size * scale),
+                original.height().max(draft.size * scale),
+            ),
+        )
+    } else {
+        Rect::from_min_size(
+            origin,
+            vec2(width, original.height().max(draft.size * 1.25 * scale)),
+        )
+    };
     // Hide only the words being replaced; the page around them stays visible.
     if let InlineTarget::Block(block) = &draft.target
         && block.transformed.is_none()
@@ -4597,7 +4670,7 @@ fn existing_overlay(
     if !block && !state.hide_guides {
         ui::dashed_rect(&painter, outline, theme::accent());
     }
-    if !block && !state.hide_guides {
+    if !block && !vertical && !state.hide_guides {
         for center in [outline.left_center(), outline.right_center()] {
             painter.circle_filled(center, theme::handle_radius(4.5), Color32::WHITE);
             painter.circle_stroke(
@@ -4649,6 +4722,7 @@ fn existing_overlay(
                     &line_layout,
                 )
             };
+            let preview = script_preview::build(ui.ctx(), draft, rect, scale);
             let edit = if annotation || block {
                 egui::TextEdit::multiline(&mut draft.text).margin(ui::FIELD_MARGIN)
             } else {
@@ -4656,6 +4730,11 @@ fn existing_overlay(
             };
             let text_id = egui::Id::new((tab.id, page, "inline_existing_text"));
             let retained_selection = context::secondary_selection(ui.ctx(), text_id);
+            let mut child = preview.as_ref().map(|_| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                child.set_opacity(0.);
+                child
+            });
             let mut output = edit
                 .interactive(
                     !resizing && (body_move.is_none() || ui.input(|i| !i.pointer.primary_down())),
@@ -4669,7 +4748,14 @@ fn existing_overlay(
                 .min_size(rect.size())
                 .char_limit(32768)
                 .layouter(&mut layouter)
-                .show(ui);
+                .show(child.as_mut().unwrap_or(ui));
+            if let Some(preview) = &preview
+                && !state.busy
+                && !resizing
+                && body_move.is_none()
+            {
+                preview.interact(ui, &mut output);
+            }
             context::restore_secondary_selection(&mut output, retained_selection);
             context::text_menu(
                 &mut output,
@@ -4678,6 +4764,17 @@ fn existing_overlay(
                 &mut state.show_text_inspector,
                 &mut state.context,
             );
+            if let Some(preview) = preview {
+                if output.response.changed() {
+                    if let Some(updated) = script_preview::build(ui.ctx(), draft, rect, scale) {
+                        updated.paint(&painter, &output);
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
+                } else {
+                    preview.paint(&painter, &output);
+                }
+            }
             if let InlineTarget::Block(b) = &mut draft.target {
                 formatting::capture(&draft.text, &mut b.selected_chars, output.cursor_range);
             }
@@ -7471,6 +7568,8 @@ mod tests {
             key: (1, 0, 0),
             target: InlineTarget::Run(index),
             geometry: Some(document::RunLayout {
+                vertical: false,
+                actual_text: None,
                 text: text.into(),
                 origin: [rect[0], rect[3]],
                 end: [rect[2], rect[3]],
@@ -7684,6 +7783,8 @@ mod tests {
             key: (1, 0, 0),
             target: InlineTarget::Run(index),
             geometry: Some(document::RunLayout {
+                vertical: false,
+                actual_text: None,
                 text: text.into(),
                 origin: [rect[0], baseline],
                 end: [rect[2], baseline],
@@ -9559,3 +9660,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/multilingual.rs"]
+mod multilingual;

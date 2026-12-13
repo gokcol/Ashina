@@ -7,6 +7,7 @@ use egui::{Event as InputEvent, TouchDeviceId, TouchId, TouchPhase, Vec2};
 pub(super) struct Frame {
     /// Suppress page actions through the end/cancel of a navigation gesture.
     pub navigating: bool,
+    pub swipe: Option<Vec2>,
     pub context_menu: Option<egui::Pos2>,
     /// Disable egui's pointer drag scrolling to avoid applying the pan twice.
     pub tracking: bool,
@@ -35,6 +36,7 @@ struct State {
     allow_hold: bool,
     hold_delay: f64,
     holding: bool,
+    pinched: bool,
     finger_drawing: Option<bool>,
     dragging: bool,
     velocity: Vec2,
@@ -89,6 +91,7 @@ impl State {
                         self.read = read;
                         self.dragging = false;
                         self.holding = false;
+                        self.pinched = false;
                     }
                     self.velocity = Vec2::ZERO;
                     if !self
@@ -109,6 +112,7 @@ impl State {
                     }
                     frame.tracking = true;
                     if self.contacts.len() > 1 {
+                        self.pinched = true;
                         self.dragging = true;
                     }
                 }
@@ -201,6 +205,16 @@ impl State {
                 self.last_motion = time;
             }
         }
+        if self.read
+            && self.dragging
+            && !self.pinched
+            && !self.holding
+            && !cancelled
+            && !released.is_empty()
+            && let [c] = self.contacts.as_slice()
+        {
+            frame.swipe = Some(c.pos - c.origin);
+        }
         self.contacts
             .retain(|c| !released.contains(&(c.device, c.id)));
         if cancelled {
@@ -249,6 +263,7 @@ pub(super) fn update(
     if state.last_frame == Some(frame_nr) && state.document == Some(document) {
         return Frame {
             delta: Vec2::ZERO,
+            swipe: None,
             apply_motion: false,
             ..state.frame
         };

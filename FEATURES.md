@@ -2,7 +2,7 @@
 
 Previously named **MyPDF** and **SkyPDF**. The Store listing uses **Ashina**; existing documents, settings and review exchange files remain compatible.
 
-**Release 3.3.0** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.5.0** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -14,7 +14,10 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Dock or float Navigation and Inspector independently. Move, resize or minimize either floating panel to its toolbar icon. The icons follow the current tab and tool. Ashina remembers each panel’s position, size and docking choice.
 - Choose a shared tint for floating panels in Settings → Appearance. Five colors adapt to light and dark modes. An outline highlights the active panel.
 - Page thumbnails, bookmarks/outline, document search, page navigation and reading history.
-- Fit page, fit width, zoom, continuous viewing and a distraction-free Zen mode.
+- Fit page, fit width, zoom and distraction-free Zen mode. Vertical Continuous remains the default. Choose Horizontal, Single page, Facing pages, Book or Grid beside the zoom controls.
+- Book offers a separate cover and reading in either direction. Grid fits 1, 2, 4, 6, 8, 12 or 16 pages, or chooses automatically.
+- Optional page curls in Book, Single page and Horizontal are off by default. Enable **Settings → Appearance → Reading → Animate page turns**.
+- Per-file reading positions and layout preferences survive clearing Recents.
 - Follow internal links and approved web/email links; PDF scripts are not executed.
 - Select and copy text, including supported formatting; copy images and page regions.
 - Inspect document properties, page dimensions, protection and signatures.
@@ -133,7 +136,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - On-device OCR for all pages, the current page or a selected range.
 - Review/copy recognized text and jump to its page; save a searchable text layer without changing the scan's visible appearance.
 - Mac OCR uses Apple Vision. Windows bundles Tesseract with English, Turkish and German models.
-- Compare two PDFs side by side, highlighting added, removed and changed text with change navigation.
+- Compare two PDFs side by side using Text, Visual or Combined mode. Step through highlighted edits, scanned regions, visible drawings and layout changes.
 - Export text to DOCX, TXT or Markdown; export page appearances as PNG/JPEG.
 - Reduce file size using quality presets; keep text and vector drawings where supported.
 - Flatten PDFs to rendered page images.
@@ -173,7 +176,7 @@ Visible sensitive information must be redacted first. Full cleanup removes searc
 
 - Existing PDF editing depends on how the source encodes text, fonts, images and layout. Not every PDF can be reconstructed as if it were a word-processing document.
 - DOCX export provides readable text and basic paragraphs, not a faithful recreation of arbitrary PDF layouts.
-- Text comparison does not compare images or graphical layout; scanned documents need OCR first.
+- Scans need OCR for word-level comparison. Visual comparison works directly on rendered pages and can miss small or low-contrast changes.
 - XFA forms are not supported. Standard AcroForms are supported within the documented field capabilities.
 - A black shape, cropped area or blurred image is not secure redaction.
 - Readers differ in support for interactive attachments, review details and editable appearances.

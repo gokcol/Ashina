@@ -55,7 +55,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 work=$(mktemp -d dist/.release-work.XXXXXX)
 out=$work/release
-app=$out/Ashina.app
+# Only the disk image should retain the PDF-capable bundle. Keep it outside
+# the directory promoted to dist/release and later to dist/rollback.
+mkdir "$out"
+stage=$work/stage
+app=$stage/Ashina.app
 dmg=$out/Ashina-$version.dmg
 
 # Submit a file to Apple's notary service and fail unless it is accepted.
@@ -177,7 +181,8 @@ PY
 sh scripts/macos-update-feed.sh --preflight
 
 # Compile Apple Silicon once and package directly into the unpublished release.
-sh scripts/bundle-macos.sh --target aarch64-apple-darwin --output "$app"
+sh scripts/bundle-macos.sh --distribution --target aarch64-apple-darwin --output "$app"
+cmp packaging/Info.plist "$app/Contents/Info.plist"
 sh scripts/sign-macos-frameworks.sh "$app" "$identity"
 codesign --force --options runtime --entitlements packaging/entitlements.plist --timestamp --sign "$identity" "$app"
 codesign --verify --strict --verbose=2 "$app"
@@ -191,9 +196,6 @@ if [ -n "$profile" ]; then
     spctl --assess --type execute --verbose=2 "$app"
 fi
 
-stage=$out/stage
-mkdir -p "$stage"
-ditto "$app" "$stage/Ashina.app"
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname "Ashina $version" -srcfolder "$stage" -ov -format UDZO "$dmg"
 rm -rf "$stage"
@@ -221,3 +223,8 @@ if [ -e dist/release ]; then
 fi
 mv "$out" dist/release
 echo "Built $PWD/dist/release/Ashina-$version.dmg (previous release: dist/rollback)"
+# Also flag old manual build copies, without deleting them or invalidating
+# a verified release because of unrelated files elsewhere in the checkout.
+if ! python3 -B scripts/clean-macos-open-with.py --check; then
+    echo "Warning: review the Open With check above before keeping local backups." >&2
+fi

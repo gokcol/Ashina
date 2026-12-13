@@ -6,7 +6,7 @@ jobs:
       # Report each platform on its own; one failing does not cancel the other.
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -28,3 +28,34 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test file runs, so one failure does not hide the others.
       - run: cargo test --locked --no-fail-fast
+      - name: Check Android and iPad bridge contracts on the host
+        run: |
+          cargo test --locked --manifest-path android/core/Cargo.toml --target-dir target --lib
+          cargo test --locked --manifest-path ipad/core/Cargo.toml --target-dir target --lib
+      - name: Verify encrypted output with Poppler
+        if: runner.os == 'macOS'
+        run: |
+          command -v pdfinfo >/dev/null || brew install poppler
+          ASHINA_CHECK_POPPLER=1 cargo test --locked --test reliability standard_security_handler_credentials_and_saved_permissions
+      - name: Compile the iPad bridge for the simulator
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-ios-sim
+          cargo check --locked --manifest-path ipad/core/Cargo.toml --lib --target aarch64-apple-ios-sim
+          sh scripts/check-ipad-interface.sh
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/core
+      - name: Compile the Android JNI entry point for ARM64
+        run: |
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android28-clang"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo check --locked --manifest-path android/core/Cargo.toml --lib --target aarch64-linux-android

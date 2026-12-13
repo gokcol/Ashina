@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "script_preview.rs"]
+pub mod preview;
+
 /// The face a writer prefers before falling back to other installed fonts.
 #[derive(Clone, Debug)]
 pub enum Preferred {
@@ -388,6 +391,7 @@ fn fallback(c: char) -> Option<Arc<Face>> {
 #[derive(Clone, Debug)]
 struct Glyph {
     gid: u16,
+    source: std::ops::Range<usize>,
     /// Shaped advance and offsets, in thousandths of the font size.
     advance: f32,
     x_offset: f32,
@@ -396,6 +400,8 @@ struct Glyph {
 }
 #[derive(Clone, Debug)]
 struct Piece {
+    /// Expected ToUnicode labels in glyph order, independent of the embedded map.
+    painted: String,
     font: usize,
     glyphs: Vec<Glyph>,
 }
@@ -408,6 +414,12 @@ pub struct Line {
     text: String,
 }
 impl Line {
+    pub(crate) fn painted(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| piece.painted.as_str())
+            .collect()
+    }
     /// Width in points at `size`.
     pub fn width(&self, size: f32) -> f32 {
         self.advance * size / 1000.
@@ -511,13 +523,29 @@ impl Writer {
         }
         Ok(out)
     }
-    fn shape_run(&mut self, font: usize, text: &str, rtl: bool, record: bool) -> Result<Piece> {
+    fn shape_run(
+        &mut self,
+        font: usize,
+        row: &str,
+        range: std::ops::Range<usize>,
+        rtl: bool,
+        record: bool,
+    ) -> Result<Piece> {
+        let text = &row[range.clone()];
         let face = self.used[font].face.clone();
         let shaper = rustybuzz::Face::from_slice(&face.data, face.index)
             .with_context(|| format!("Could not read {}", face.family))?;
         let upem = shaper.units_per_em() as f32;
         let mut buffer = rustybuzz::UnicodeBuffer::new();
+        if rtl {
+            // Give marks their own Unicode mapping when shaping them into
+            // separate positioned glyphs instead of a combined ligature.
+            buffer.set_cluster_level(rustybuzz::BufferClusterLevel::MonotoneCharacters);
+        }
         buffer.push_str(text);
+        // Joining forms depend on letters on both sides of a style boundary.
+        buffer.set_pre_context(&row[..range.start]);
+        buffer.set_post_context(&row[range.end..]);
         buffer.guess_segment_properties();
         buffer.set_direction(if rtl {
             rustybuzz::Direction::RightToLeft
@@ -534,13 +562,13 @@ impl Writer {
         starts.dedup();
         let cluster_text = |start: usize| {
             let end = starts
-                .iter()
+                .get(starts.partition_point(|&s| s <= start))
                 .copied()
-                .find(|s| *s > start)
                 .unwrap_or(text.len());
             &text[start..end]
         };
         let mut labelled = HashSet::new();
+        let mut painted = String::new();
         let mut glyphs = vec![];
         for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             let gid = info.glyph_id as u16;
@@ -552,8 +580,10 @@ impl Writer {
                 bail!("{} cannot show “{source}”.", face.family);
             }
             let scale = |v: i32| v as f32 * 1000. / upem;
+            let start = range.start + info.cluster as usize;
             glyphs.push(Glyph {
                 gid,
+                source: start..start + source.len(),
                 advance: scale(position.x_advance),
                 x_offset: scale(position.x_offset),
                 y_offset: scale(position.y_offset),
@@ -562,13 +592,20 @@ impl Writer {
             if record {
                 // The first glyph of each cluster carries its text for copy and search.
                 let label = labelled.insert(info.cluster).then(|| source.to_owned());
+                if let Some(s) = &label {
+                    painted.push_str(s);
+                }
                 let entry = self.used[font].glyphs.entry(gid).or_insert(None);
                 if entry.is_none() {
                     *entry = label;
                 }
             }
         }
-        Ok(Piece { font, glyphs })
+        Ok(Piece {
+            font,
+            glyphs,
+            painted,
+        })
     }
     fn shape_inner(&mut self, text: &str, record: bool) -> Result<Line> {
         let mut line = Line {
@@ -583,21 +620,39 @@ impl Writer {
             let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
             for run in runs {
                 let rtl = levels[run.start].is_rtl();
-                let mut items = self.itemize(&text[run.clone()])?;
-                if rtl {
-                    items.reverse();
-                }
-                for (font, range) in items {
-                    let piece = self.shape_run(
-                        font,
-                        &text[run.start + range.start..run.start + range.end],
-                        rtl,
-                        record,
-                    )?;
-                    line.advance += piece.glyphs.iter().map(|g| g.advance).sum::<f32>();
-                    line.pieces.push(piece);
-                }
+                let part = self.shape_segment(text, run, rtl, record)?;
+                line.advance += part.advance;
+                line.pieces.extend(part.pieces);
             }
+        }
+        Ok(line)
+    }
+    /// Shape a span whose embedding level was resolved for its whole row.
+    pub(crate) fn shape_segment(
+        &mut self,
+        row: &str,
+        run: std::ops::Range<usize>,
+        rtl: bool,
+        record: bool,
+    ) -> Result<Line> {
+        let mut line = Line {
+            text: row[run.clone()].into(),
+            ..Default::default()
+        };
+        let mut items = self.itemize(&line.text)?;
+        if rtl {
+            items.reverse();
+        }
+        for (font, range) in items {
+            let piece = self.shape_run(
+                font,
+                row,
+                run.start + range.start..run.start + range.end,
+                rtl,
+                record,
+            )?;
+            line.advance += piece.glyphs.iter().map(|g| g.advance).sum::<f32>();
+            line.pieces.push(piece);
         }
         Ok(line)
     }
@@ -712,20 +767,23 @@ impl Writer {
         word_gap: f32,
         rise: f32,
     ) -> Result<Vec<Operation>> {
-        let mut ops = vec![];
+        let mut ops = self.glyph_operations(line, names, size, word_gap, rise)?;
         // Reordered or shaped text: readers copy and search the logical text.
-        let actual = complex(&line.text);
-        if actual {
-            ops.push(Operation::new(
-                "BDC",
-                vec![
-                    Object::Name(b"Span".to_vec()),
-                    Object::Dictionary(dictionary! {
-                        "ActualText" => crate::annotations::text_string(&line.text),
-                    }),
-                ],
-            ));
+        if complex(&line.text) {
+            ops.insert(0, actual_text(&line.text));
+            ops.push(Operation::new("EMC", vec![]));
         }
+        Ok(ops)
+    }
+    pub(crate) fn glyph_operations(
+        &self,
+        line: &Line,
+        names: &[Option<String>],
+        size: f32,
+        word_gap: f32,
+        rise: f32,
+    ) -> Result<Vec<Operation>> {
+        let mut ops = vec![];
         let mut current_font = None;
         let mut current_rise = rise;
         for piece in line.pieces.iter().filter(|p| !p.glyphs.is_empty()) {
@@ -790,11 +848,20 @@ impl Writer {
         if (current_rise - rise).abs() > 0.001 {
             ops.push(Operation::new("Ts", vec![Object::Real(rise)]));
         }
-        if actual {
-            ops.push(Operation::new("EMC", vec![]));
-        }
         Ok(ops)
     }
+}
+
+pub(crate) fn actual_text(text: &str) -> Operation {
+    Operation::new(
+        "BDC",
+        vec![
+            Object::Name(b"Span".to_vec()),
+            Object::Dictionary(
+                dictionary! { "ActualText" => crate::annotations::text_string(text) },
+            ),
+        ],
+    )
 }
 
 /// A Type0 font with a subset TrueType or CFF program, widths and ToUnicode.
