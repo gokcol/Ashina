@@ -4,7 +4,7 @@ This maintenance build keeps the existing tools and workflows. It targets pauses
 
 ## Performance baseline
 
-The [benchmark runner](../scripts/performance.py) compares two optimized builds on the same machine. The [GitHub workflow](../.github/workflows/performance.yml) uses the previous release tag from the shared changelog. It runs on main when the changelog or benchmark files change, or on manual dispatch. It checks the native Rust host on macOS ARM64, Windows ARM64 and Windows x64. Each runner uploads its own JSON with toolchain, source revisions, measurements and verdicts. Store the reviewed JSON with each release in [performance](performance/) for long-term comparisons.
+The [benchmark runner](../scripts/performance.py) compares two optimized builds on the same machine. The [GitHub workflow](../.github/workflows/performance.yml) uses the previous release tag from the shared changelog. It runs on main when the changelog, viewer worker or benchmark files change, or on manual dispatch. It checks the native Rust host on macOS ARM64, Windows ARM64 and Windows x64. Each runner uploads its own JSON with toolchain, source revisions, measurements and verdicts. Store the reviewed JSON with each release in [performance](performance/) for long-term comparisons.
 
 Use the change within each pair of builds to judge regressions. Absolute times on different machines, toolchains or VM configurations are not interchangeable. The paired runs use these rules.
 
@@ -47,13 +47,21 @@ In this first run, indexing and raster readiness fell from 1,604 to 125 ms on AR
 
 Three results needed review. ARM64 commit time rose from 33 to 41 ms, with three of seven pairs more than 10% slower. Tab switching rose from 306 to 383 µs on ARM64 and 509 to 610 µs on emulated x64, with four of seven pairs over the threshold on each. These measurements preceded a further change that reuses native menu entries when only the active tab changes. The table above uses the final builds for all three platforms.
 
-### Final Windows check
+### Second Windows VM check
 
 The second Windows run completed all 106 invocations with zero failures. Both architectures passed the viewer, save, recovery, Unicode and 200-document lifetime checks. The performance comparison flagged six medians for review. None exceeded 10% in six of the seven pairs, the threshold for a repeatable slowdown.
 
 - [Native ARM64 samples](performance/3.6.4-windows-arm64.json) show improved warm scrolling and tab switching. Text commit times were equal. Typing p95 increased by 61 µs and drag p95 by 4 µs. Three typing pairs and four dragging pairs exceeded the threshold. The first run moved in the opposite direction, so these results need additional measurement. The editor test starts as soon as sessions are available, while the indexer can still be working.
 - [Emulated x64 samples](performance/3.6.4-windows-x64.json) show higher medians for opening the eight tabs, dragging, scrolling and switching tabs. The respective counts above 10% were three, three, one and two pairs. For example, scrolling was faster in six runs even though the median rose. Keep these flags open for the native x64 workflow.
 - These tests use independent input profiles and identical workloads. They do not verify native x64 hardware, the packaging toolchain or the time a user waits for the screen to refresh.
+
+### Native Windows follow-up
+
+The [first native comparison](https://github.com/gokcol/Ashina/actions/runs/49136139701) flagged the time to open eight documents in build 283. The median rose from 87 to 97 ms on Windows x64 and from 49 to 57 ms on Windows ARM64. Both exceeded the 10% threshold in six of seven pairs. Index and render time fell by over 91% on each host.
+
+Build 284 reuses the PDF parsed for the password check when the source is unchanged. Repaired PDFs and custom viewing copies still use the replacement bytes. Sending the first two pages separately lets the bounded queue hold back bulk indexing until the UI has received the document. The comparison workload and thresholds are unchanged.
+
+In the [local Mac retest](performance/3.6.4-macos-arm64-284.json), eight-tab readiness went from 27 ms in 3.6.3 to 25 ms in build 284. Index and render time fell from 1,350 to 77 ms. All 12 measurements passed across seven pairs.
 
 ### Reproduce locally
 

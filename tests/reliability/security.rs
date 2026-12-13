@@ -19,7 +19,7 @@ fn restricted_user_cannot_obtain_an_unprotected_editable_copy() {
 
 use mypdf_milestone0::{
     content, pages,
-    viewer::{Event, RasterKey},
+    viewer::{Event, RasterKey, Worker},
 };
 use proptest::prelude::*;
 use std::time::Duration;
@@ -135,6 +135,26 @@ fn empty_user_password_does_not_bypass_security_or_disable_owner_login() {
                 .trim(),
             "Synthetic"
         );
+    }
+}
+
+#[test]
+fn viewer_requests_unlock_before_loading_or_indexing_protected_sources() {
+    for case in CASES {
+        for password in [USER, ""] {
+            let source: std::sync::Arc<[u8]> =
+                encrypted(case, Permissions::PRINTABLE, password).into();
+            let worker = Worker::from_bytes(source.clone(), || {});
+            let first = worker.events.recv_timeout(Duration::from_secs(10)).unwrap();
+            let Event::PasswordNeeded(locked) = first else {
+                panic!("Expected the password prompt for {case:?}");
+            };
+            assert!(std::sync::Arc::ptr_eq(&locked, &source));
+            assert!(matches!(
+                worker.events.recv_timeout(Duration::from_secs(10)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ));
+        }
     }
 }
 
