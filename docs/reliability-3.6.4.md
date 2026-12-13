@@ -65,6 +65,18 @@ In the [local Mac retest](performance/3.6.4-macos-arm64-284.json), eight-tab rea
 
 The [build 284 ARM64 run](https://github.com/gokcol/Ashina/actions/runs/49141314648/job/151166676577) still took 59 ms for eight documents compared with 51 ms in 3.6.3. All seven pairs were slower, including five over 10%. Build 285 limits indexing to batches of two pages until a document receives a render request, then allows up to 24 pages per batch. Tabs start a search thread only after a nonempty query survives the input delay. Clearing the query releases the worker. The tests check that unseen tabs finish indexing and that searching one tab leaves the others idle.
 
+### Release results for build 285
+
+The [final comparison](https://github.com/gokcol/Ashina/actions/runs/49144863863) tested [build 285](https://github.com/gokcol/Ashina/commit/a69f5a4a5c63ab8ecc5ff3363693814fe5d57717) against 3.6.3 on each native runner. The table shows medians over seven pairs. The platform links include all samples.
+
+| Measurement | [Windows x64](performance/3.6.4-windows-x64-285.json) | [Windows ARM64](performance/3.6.4-windows-arm64-285.json) | [Mac ARM64](performance/3.6.4-macos-arm64-285.json) |
+| --- | ---: | ---: | ---: |
+| Eight tabs ready | 56 → 55 ms | 50 → 47 ms | 95 → 78 ms |
+| Index and render | 1,284 → 106 ms | 1,279 → 103 ms | 7,599 → 413 ms |
+| Commit text | 16 → 17 ms | 12 → 12 ms | 24 → 29 ms |
+
+The eight-tab slowdown seen in earlier builds did not recur. All 12 measurements passed on both Windows runners. On Mac, committing text in memory took more than 10% longer in four of seven pairs. This remains a review item, below the six-pair threshold for a repeatable regression. The other 11 Mac measurements passed.
+
 ### Reproduce locally
 
 Use two separate checkouts. Give the previous release the same versions of `src/desktop/edit_benchmark.rs`, `tests/support/load_pdf.rs` and `tests/automation_load.rs` as the current checkout. The workflow does this in a disposable checkout. The runner refuses mismatched harnesses or an existing output path.
@@ -78,7 +90,7 @@ Run on an idle machine with a consistent power setting. Keep test PDFs and local
 
 ## Correctness checks
 
-- The macOS test run passed 1,018 tests with 31 opt-in tests skipped in the default run. Both mobile Rust bridges passed four host tests each. The iPad app and test interface compiled against the simulator SDK. Formatter, Clippy with warnings denied, release-note checks and seven performance-runner tests passed.
+- The macOS test run for build 285 passed 1,020 tests with 31 opt-in tests skipped in the default run. Both mobile Rust bridges passed four host tests each. The iPad app and test interface compiled against the simulator SDK. Formatter, Clippy with warnings denied, release-note checks and seven performance-runner tests passed. The [release checks](https://github.com/gokcol/Ashina/actions/runs/49144863679) passed on macOS, Windows x64, Windows ARM64 and Android.
 - The save tests inject storage-full, zero-write and interrupted errors after partial temporary writes. They also exercise concurrent writers, changes during staging, rejected replacements, protected and signed saves and a killed recovery process. Reading and removing a listed recovery entry recheck its header. Restoration also verifies the payload checksum. The final replacement check serializes writers within one process. A different program can still write between that check and the filesystem rename.
 - All seven [public interactive forms](reliability-3.6.3.md#reproduction) passed. Independent pypdf and Poppler checks covered 20 widgets on ten pages, with no changed pixels outside the allowed field areas.
 - The multilingual suite passed with 64 property cases configured. All 14 whole-line replacements and three partial edits changed the expected page and matched the earlier 3.6.3 Poppler reference renderings at a 1,100-pixel maximum dimension. Narrow-box tests cover oversized words and combining marks. A 4,000-span test verifies style boundaries after multibyte edits. CJK coverage depends on installed fonts.
