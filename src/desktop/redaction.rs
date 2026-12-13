@@ -192,18 +192,18 @@ impl Viewer {
             }
         }
         let indexed = tab.text.iter().filter(|t| t.is_some()).count();
-        self.status = Some((
-            if found == 0 {
-                format!("No matches for “{}”", self.redaction.query)
-            } else {
-                format!("Marked {found} match{}", if found == 1 { "" } else { "es" })
-            } + &if indexed < tab.pages.len() {
-                format!(" · {indexed} of {} pages searched so far", tab.pages.len())
-            } else {
-                String::new()
-            },
-            false,
-        ));
+        let mut message = if found == 0 {
+            format!("No matches for “{}”", self.redaction.query)
+        } else {
+            format!("Marked {found} match{}", if found == 1 { "" } else { "es" })
+        };
+        if indexed < tab.pages.len() {
+            message.push_str(&format!(
+                " · {indexed} of {} pages searched so far",
+                tab.pages.len()
+            ));
+        }
+        self.status = Some((message, false));
     }
 
     pub(super) fn redaction_panel(&mut self, ctx: &egui::Context) {

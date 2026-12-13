@@ -2,6 +2,7 @@
 use super::*;
 use mypdf_milestone0::workflows::{self, BatchOptions, Template};
 use serde::{Deserialize, Serialize};
+mod studio;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,9 +15,19 @@ enum Panel {
     Settings,
     Templates,
     Batch,
+    Automations,
+}
+struct Rendered {
+    bytes: Vec<u8>,
+    image: egui::ColorImage,
+    summary: String,
+    images: Vec<Vec<u8>>,
+    protected: bool,
 }
 struct Preview {
-    bytes: Vec<u8>,
+    images: Arc<Vec<Vec<u8>>>,
+    protected: bool,
+    bytes: Arc<Vec<u8>>,
     texture: egui::TextureHandle,
     summary: String,
 }
@@ -25,11 +36,14 @@ enum Event {
     Snapshot(Result<Vec<u8>, String>),
     TemplateSaved(Template),
     TemplateOpened(Template, Vec<u8>),
-    Preview(Result<(Vec<u8>, egui::ColorImage, String), String>),
+    Preview(Result<Rendered, String>),
+    Resource(bool, String, Vec<u8>),
     Row(String),
     Done,
+    SavedCopy(PathBuf),
 }
 pub(super) struct State {
+    studio: studio::Studio,
     prefs: Preferences,
     panel: Option<Panel>,
     templates: Vec<Template>,
@@ -39,7 +53,7 @@ pub(super) struct State {
     destination: Option<PathBuf>,
     preview: Option<Preview>,
     preview_index: usize,
-    source: Option<Vec<u8>>,
+    source: Option<Arc<Vec<u8>>>,
     source_style: Option<workflows::TextDefaults>,
     busy: bool,
     cancel: Arc<mypdf_milestone0::ocr::Cancellation>,
@@ -70,6 +84,7 @@ impl Default for State {
             .map(|e| format!("Could not load workflow settings: {e:#}"))
             .unwrap_or_default();
         Self {
+            studio: Default::default(),
             prefs: prefs.unwrap_or_default(),
             templates: templates.unwrap_or_default(),
             panel: None,
@@ -163,11 +178,13 @@ impl State {
                     cancel.check()?;
                     let (size, rgba) = viewer::render_page(&out, 0, 0.8)?;
                     cancel.check()?;
-                    Ok((
-                        out,
-                        egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                    Ok(Rendered {
+                        bytes: out,
+                        image: egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
                         summary,
-                    ))
+                        images: vec![],
+                        protected: false,
+                    })
                 }))
                 .map_err(|_| "This PDF could not be processed; originals are unchanged".to_string())
                 .and_then(|r| r.map_err(|e| format!("{e:#}")));
@@ -179,6 +196,26 @@ impl State {
         let Some(destination) = self.destination.clone() else {
             return;
         };
+        let options = self.prefs.recipe.clone();
+        self.run_files(
+            ctx,
+            self.files.clone(),
+            destination,
+            move |bytes, cancel| Ok((workflows::process(&bytes, &options, &cancel)?, vec![])),
+        );
+    }
+    fn run_files(
+        &mut self,
+        ctx: &egui::Context,
+        files: Vec<PathBuf>,
+        destination: PathBuf,
+        process: impl Fn(
+            Vec<u8>,
+            Arc<mypdf_milestone0::ocr::Cancellation>,
+        ) -> anyhow::Result<(Vec<u8>, Vec<Vec<u8>>)>
+        + Send
+        + 'static,
+    ) {
         self.busy = true;
         self.results.clear();
         self.message = "Processing saved files…".into();
@@ -186,8 +223,6 @@ impl State {
         let cancel = self.cancel.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let files = self.files.clone();
-        let options = self.prefs.recipe.clone();
         std::thread::spawn(move || {
             for path in files {
                 if cancel.is_cancelled() {
@@ -197,9 +232,21 @@ impl State {
                     || -> anyhow::Result<PathBuf> {
                         let bytes =
                             mypdf_milestone0::convert::read_bounded(&path, viewer::MAX_FILE_BYTES)?;
-                        let out = workflows::process(&bytes, &options, &cancel)?;
+                        let (out, images) = process(bytes, cancel.clone())?;
                         cancel.check()?;
-                        workflows::batch_output(&path, &destination, &out)
+                        let saved = workflows::batch_output(&path, &destination, &out)?;
+                        if !images.is_empty() {
+                            let stem = saved.file_stem().unwrap_or_default().to_string_lossy();
+                            studio::resources::save_images(&destination, &stem, &images).map_err(
+                                |e| {
+                                    anyhow::anyhow!(
+                                        "PDF saved at {} but PNG export failed: {e}",
+                                        saved.display()
+                                    )
+                                },
+                            )?;
+                        }
+                        Ok(saved)
                     },
                 ))
                 .unwrap_or_else(|_| {
@@ -434,6 +481,7 @@ impl Viewer {
             "workflow_settings" => Panel::Settings,
             "templates" => Panel::Templates,
             "batch" => Panel::Batch,
+            "scripts" | "automations" => Panel::Automations,
             "sharing_copy" => {
                 self.request_sharing();
                 return true;
@@ -448,9 +496,15 @@ impl Viewer {
             ));
             return true;
         }
-        if matches!(panel, Panel::Templates) && self.content.pending_text().is_some() {
+        if matches!(panel, Panel::Templates | Panel::Automations)
+            && (self.content.pending_text().is_some()
+                || self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|tab| self.table.has_changes(tab.id)))
+        {
             self.status = Some((
-                "Finish the current text edit before creating a copy".into(),
+                "Finish the current text or table edit before creating a copy".into(),
                 true,
             ));
             return true;
@@ -460,10 +514,33 @@ impl Viewer {
         self.productivity.source = None;
         self.productivity.source_style = Some(self.content.text_defaults());
         self.productivity.message.clear();
-        if matches!(panel, Panel::Templates)
+        if panel == Panel::Automations {
+            self.productivity.studio.start(action == "scripts");
+            self.productivity.results.clear();
+        }
+        if matches!(panel, Panel::Templates | Panel::Automations)
             && let Some(tab) = self.tabs.get(self.active).filter(|_| !self.home.visible)
-            && let Some(session) = &tab.session
         {
+            if panel == Panel::Automations {
+                if tab.signed
+                    || tab.signed_original.is_some()
+                    || tab.protection.is_some()
+                    || tab.locked.is_some()
+                {
+                    self.productivity.message =
+                        "Choose an unsigned, unencrypted PDF for automation.".into();
+                    return true;
+                }
+                self.productivity.studio.current = tab
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            let Some(session) = &tab.session else {
+                return true;
+            };
             let source = session.source.clone();
             let annotations = session.annotations.clone();
             let revision = session.revision();
@@ -494,7 +571,7 @@ impl Viewer {
                     self.productivity.busy = false;
                     match result {
                         Ok(bytes) => {
-                            self.productivity.source = Some(bytes);
+                            self.productivity.source = Some(Arc::new(bytes));
                             self.productivity.message.clear();
                         }
                         Err(e) => self.productivity.message = e,
@@ -516,12 +593,24 @@ impl Viewer {
                     self.productivity.busy = false;
                     opened = Some((item, bytes));
                 }
+                Event::Resource(is_pdf, name, data) => {
+                    self.productivity.busy = false;
+                    self.productivity.resource_loaded(is_pdf, name, data);
+                }
                 Event::Preview(result) => {
                     self.productivity.busy = false;
                     match result {
-                        Ok((bytes, image, summary)) => {
+                        Ok(Rendered {
+                            bytes,
+                            image,
+                            summary,
+                            images,
+                            protected,
+                        }) => {
                             self.productivity.preview = Some(Preview {
-                                bytes,
+                                images: Arc::new(images),
+                                protected,
+                                bytes: Arc::new(bytes),
                                 texture: ctx.load_texture(
                                     "workflow_preview",
                                     image,
@@ -535,6 +624,10 @@ impl Viewer {
                     }
                 }
                 Event::Row(row) => self.productivity.results.push(row),
+                Event::SavedCopy(path) => {
+                    self.productivity.busy = false;
+                    self.productivity.message = format!("Saved {}", path.display());
+                }
                 Event::Done => {
                     self.productivity.busy = false;
                     self.productivity.message = if self.productivity.cancel.is_cancelled() {
@@ -556,6 +649,19 @@ impl Viewer {
         let Some(panel) = self.productivity.panel else {
             return;
         };
+        if panel == Panel::Automations {
+            if let Some(bytes) = self
+                .productivity
+                .automation_window(ctx, self.tabs.len() < 16)
+            {
+                let name = (self.next_id + 1..)
+                    .map(|n| PathBuf::from(format!("Automation preview {n}.pdf")))
+                    .find(|p| !self.tabs.iter().any(|t| t.path == *p) && !p.exists())
+                    .expect("unique preview name");
+                self.open_memory(name, bytes, ctx);
+            }
+            return;
+        }
         let mut open = !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             || self.productivity.busy;
         let mut template_open = None;
@@ -563,6 +669,7 @@ impl Viewer {
             Panel::Settings => "Workflow settings",
             Panel::Templates => "Document templates",
             Panel::Batch => "Batch processing",
+            Panel::Automations => unreachable!(),
         };
         let state = &mut self.productivity;
         egui::Modal::new(egui::Id::new("productivity_window")).show(ctx, |ui| {
@@ -596,6 +703,7 @@ impl Viewer {
                         Panel::Settings => state.settings_ui(ui),
                         Panel::Templates => state.templates_ui(ui, &mut template_open),
                         Panel::Batch => state.batch_ui(ui, ctx),
+                        Panel::Automations => unreachable!(),
                     });
                     if !state.message.is_empty() {
                         ui.label(&state.message);
@@ -647,7 +755,7 @@ impl Viewer {
         if let Some(item) = template_open {
             if item.id.is_empty() {
                 if let Some(preview) = &self.productivity.preview {
-                    opened = Some((item, preview.bytes.clone()));
+                    opened = Some((item, preview.bytes.as_ref().clone()));
                 }
             } else {
                 self.productivity

@@ -162,6 +162,10 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 Visible sensitive information must be redacted first. Full cleanup removes search/editability, interactive forms/links and digital signature validity from the sharing copy. Review the exported document before distributing it.
 
+## Automations (desktop development preview)
+
+Open **Tools → Script Library…** or use the shortcut on Home. Choose from eight built-in scripts or combine visual PDF actions with your own Rhai code. Rename, duplicate, edit, enable and disable scripts locally. Test a step, preview the result on a copy and reuse the workflow with up to 50 PDFs. Use the searchable Function Browser or type `doc.` for autocomplete. See the [workflow guide](docs/automations.md) and [PDF function reference](docs/script-functions.md).
+
 ## Appearance, productivity and file safety
 
 - Five visual styles: Studio (default), Sage, Graphite, Glacier and Calico.

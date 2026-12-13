@@ -363,6 +363,16 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("Document templates", "templates", "reusable form new copy"),
     (
+        "Script Library",
+        "scripts",
+        "library automation scripts manage saved workflows enable disable",
+    ),
+    (
+        "Automations",
+        "automations",
+        "workflow scenario steps batch custom script Rhai ashflow",
+    ),
+    (
         "Batch processing",
         "batch",
         "ocr compress watermark number files",
@@ -1400,7 +1410,8 @@ impl Viewer {
     fn palette_enabled(&self, command: &str) -> bool {
         match command {
             "new" | "open" | "insert_files" | "guides" | "recovery" | "workspace"
-            | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates" => true,
+            | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates"
+            | "automations" | "scripts" => true,
             "sign_manage" => !self.digital.busy,
             _ if self.home.visible || self.tabs.get(self.active).is_none() => false,
             "save" | "save_as" => self.can_save_document(),
@@ -2313,6 +2324,7 @@ mod tests {
             ("signature default", "sign_quick"),
             ("manage signs", "sign_manage"),
             ("signature rename", "sign_manage"),
+            ("script library", "scripts"),
             ("ocr", "ocr"),
             ("merge", "merge_files"),
         ] {
@@ -2349,6 +2361,16 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn command_palette_opens_automations_from_home_without_running_a_script() {
+        let (mut app, ctx) = fixture();
+        app.home.visible = true;
+        search_and_press_return(&mut app, &ctx, "rhai");
+        assert!(!app.workbench.palette);
+        assert!(app.productivity.owns_input());
+        assert!(!app.productivity.is_busy());
+    }
+
     #[test]
     fn command_palette_return_cannot_run_disabled_document_actions_from_home() {
         let (mut app, ctx) = fixture();

@@ -53,6 +53,7 @@ libloading = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+rhai = { version = "1.27.0", features = ["no_module", "no_time", "no_closure", "no_custom_syntax", "no_index", "only_i64"] }
 cpal = "0.16"
 time = { version = "0.3", features = ["local-offset"] }
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }

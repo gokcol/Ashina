@@ -173,6 +173,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             C("compare", "Compare Documents…"),
             S,
             C("templates", "Document Templates…"),
+            C("scripts", "Script Library…"),
+            C("automations", "Automations…"),
             C("batch", "Batch Processing…"),
             C("sharing_copy", "Prepare Copy for Sharing…"),
             C("workflow_settings", "Workflow Settings…"),
@@ -233,6 +235,8 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
                 | "recovery"
                 | "sign_manage"
                 | "templates"
+                | "scripts"
+                | "automations"
                 | "batch"
                 | "sharing_copy"
                 | "workflow_settings"

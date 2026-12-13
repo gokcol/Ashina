@@ -270,6 +270,7 @@ fn thumbnail(path: &Path) -> anyhow::Result<egui::ColorImage> {
 enum HomeAction {
     Open,
     Blank,
+    Scripts,
     Mode(editing::Mode),
     Import,
     Recent(PathBuf),
@@ -384,6 +385,7 @@ impl Viewer {
         match action {
             HomeAction::Open => self.open_dialog(ctx),
             HomeAction::Blank => self.new_blank(ctx),
+            HomeAction::Scripts => self.action("scripts", ctx),
             HomeAction::Recent(path) => {
                 if path.is_file() {
                     self.open(path, ctx);
@@ -864,7 +866,19 @@ fn open_banner(ui: &mut egui::Ui) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 fn quick_tools(ui: &mut egui::Ui) -> Option<HomeAction> {
-    section_title(ui, "Tools for You");
+    let mut action = None;
+    ui.horizontal(|ui| {
+        section_title(ui, "Tools for You");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(ActionButton::new(Icon::Sparkle, "Script Library"))
+                .on_hover_text("Choose a script and process one or more PDFs")
+                .clicked()
+            {
+                action = Some(HomeAction::Scripts);
+            }
+        });
+    });
     ui.add_space(10.);
     let tools = [
         (
@@ -913,7 +927,6 @@ fn quick_tools(ui: &mut egui::Ui) -> Option<HomeAction> {
     };
     let gap = 12.;
     let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
-    let mut action = None;
     for row in tools.chunks(columns) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -1280,6 +1293,16 @@ mod tests {
                 ],
             );
         }
+    }
+    #[test]
+    fn home_opens_script_library_without_a_document() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        home_click(&mut app, &ctx, "Script Library");
+        assert!(app.productivity.owns_input());
+        assert!(!app.productivity.is_busy());
+        assert!(app.tabs.is_empty());
     }
     #[test]
     fn customize_reorders_hides_restores_and_persists_without_changing_documents() {

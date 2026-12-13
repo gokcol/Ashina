@@ -1961,7 +1961,12 @@ impl Viewer {
         }
     }
     pub(super) fn open_memory(&mut self, path: PathBuf, bytes: Vec<u8>, ctx: &egui::Context) {
+        let previous_count = self.tabs.len();
         self.open(path, ctx);
+        // A duplicate path or a full tab bar must never replace an existing document.
+        if self.tabs.len() == previous_count {
+            return;
+        }
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let source: Arc<[u8]> = bytes.into();
             tab.bytes = Some(source.clone());

@@ -1,5 +1,7 @@
 pub mod annotations;
 pub mod assets;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub mod automation;
 pub mod clipboard_text;
 pub mod compare;
 pub mod compress;

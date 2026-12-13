@@ -1,5 +1,8 @@
 {
-  "unreleased": [],
+  "unreleased": [
+    "Find and insert 89 PDF functions using the Function Browser or type doc. for suggestions. Automate form filling, text and visual comparison, redaction, image export, password protection and more.",
+    "Open Script Library from Home or Tools. Use eight built-in scripts, edit and organize your own, and preview changes before processing copies of up to 50 PDFs."
+  ],
   "releases": [
     {
       "version": "3.5.0",

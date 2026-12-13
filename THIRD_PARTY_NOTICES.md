@@ -2,6 +2,10 @@
 
 The Rust dependency versions and registry checksums are pinned in `Cargo.lock`; local source patches are listed below. Each dependency retains its declared license. Ashina itself is licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`). A complete license audit of the dependencies is still required before publishing binaries.
 
+## Rhai
+
+Desktop Automations uses the [Rhai scripting engine](https://github.com/rhaiscript/rhai), version 1.27.0, licensed under MIT OR Apache-2.0.
+
 ## Vendored underskrift
 
 - Package: underskrift 0.1.4

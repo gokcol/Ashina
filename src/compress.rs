@@ -1,7 +1,7 @@
 //! Making a PDF smaller: photos and scans are scaled down to what the chosen
 //! quality needs and stored as JPEG, uncompressed data is compressed, and
 //! unused objects are dropped. Text and drawings stay as they are.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashSet;
 
@@ -154,6 +154,11 @@ fn smaller(doc: &Document, id: ObjectId, level: Level) -> Option<(Vec<u8>, u32, 
 
 /// A smaller copy of the PDF at `level`, and what changed.
 pub fn reduce(bytes: &[u8], level: Level) -> Result<(Vec<u8>, Report)> {
+    reduce_if_smaller(bytes, level)?
+        .context("This PDF is already about as small as it can be at this quality")
+}
+
+pub(crate) fn reduce_if_smaller(bytes: &[u8], level: Level) -> Result<Option<(Vec<u8>, Report)>> {
     let mut doc = crate::content::editable(bytes)?;
     // Transparency masks keep their own sharpness.
     let masks: HashSet<ObjectId> = doc
@@ -191,16 +196,13 @@ pub fn reduce(bytes: &[u8], level: Level) -> Result<(Vec<u8>, Report)> {
         doc.get_dictionary_mut(page)?.remove(b"Thumb");
     }
     let out = crate::content::serialize(&mut doc)?;
-    ensure!(
-        out.len() < bytes.len(),
-        "This PDF is already about as small as it can be at this quality"
-    );
-    Ok((
-        out.clone(),
+    let after = out.len();
+    Ok((after < bytes.len()).then_some((
+        out,
         Report {
             before: bytes.len(),
-            after: out.len(),
+            after,
             images,
         },
-    ))
+    )))
 }
