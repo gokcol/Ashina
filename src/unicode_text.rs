@@ -12,6 +12,7 @@ use lopdf::{Document, Object, ObjectId, Stream, StringFormat, dictionary};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[path = "script_preview.rs"]
 pub mod preview;
@@ -700,11 +701,12 @@ impl Writer {
         for paragraph in text.split('\n') {
             let mut tokens: Vec<String> = vec![];
             let mut token = String::new();
-            for c in paragraph.chars() {
+            for cluster in paragraph.graphemes(true) {
+                let c = cluster.chars().next().unwrap();
                 if breaks_anywhere(c) && !token.trim().is_empty() {
                     tokens.push(std::mem::take(&mut token));
                 }
-                token.push(c);
+                token.push_str(cluster);
                 if c == ' ' || breaks_anywhere(c) {
                     tokens.push(std::mem::take(&mut token));
                 }
@@ -714,29 +716,58 @@ impl Writer {
             }
             let mut line = String::new();
             for token in tokens {
-                let candidate = format!("{line}{token}");
-                if line.trim().is_empty() || self.measure(candidate.trim_end(), size)? <= width {
-                    line = candidate;
+                let previous = line.len();
+                line.push_str(&token);
+                if self.measure(line.trim_end(), size)? <= width {
                     continue;
                 }
-                lines.push((line.trim_end().to_owned(), false));
-                line = token;
-            }
-            // A single word wider than the box breaks between characters.
-            let mut rest = line;
-            while self.measure(rest.trim_end(), size)? > width && rest.chars().count() > 1 {
-                let mut head = String::new();
-                for c in rest.chars() {
-                    let next = format!("{head}{c}");
-                    if !head.is_empty() && !mark(c) && self.measure(&next, size)? > width {
+                if !line[..previous].trim().is_empty() {
+                    lines.push((line[..previous].trim_end().to_owned(), false));
+                    line = token;
+                    if self.measure(line.trim_end(), size)? <= width {
+                        continue;
+                    }
+                }
+                // Split *each* oversized word, including one before a space.
+                // Never break a grapheme or measure the entire remaining
+                // paragraph again for every output row.
+                let word = line.trim_end();
+                let ends: Vec<_> = word
+                    .grapheme_indices(true)
+                    .map(|(i, g)| i + g.len())
+                    .collect();
+                let mut start = 0;
+                let mut first = 0;
+                while first < ends.len() {
+                    // Probe exponentially, then narrow to a shaped prefix that
+                    // fits. A single oversized grapheme stays intact for the
+                    // caller's normal fit check.
+                    let mut good = 1;
+                    let count = ends.len() - first;
+                    let mut bad = count + 1;
+                    while good + 1 < bad {
+                        let n = if bad > count {
+                            (good * 2).min(count)
+                        } else {
+                            (good + bad) / 2
+                        };
+                        if self.measure(&word[start..ends[first + n - 1]], size)? <= width {
+                            good = n;
+                        } else {
+                            bad = n;
+                        }
+                    }
+                    first += good;
+                    if first == ends.len() {
                         break;
                     }
-                    head = next;
+                    let end = ends[first - 1];
+                    lines.push((word[start..end].to_owned(), false));
+                    start = end;
                 }
-                rest = rest[head.len()..].to_owned();
-                lines.push((head, false));
+                line.drain(..start);
             }
-            lines.push((rest, true));
+            lines.push((line, true));
         }
         Ok(lines)
     }

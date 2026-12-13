@@ -146,3 +146,59 @@ fn text_without_any_installed_glyph_is_refused() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("No installed font"));
 }
+
+#[test]
+fn wrapping_keeps_graphemes_and_splits_oversized_words_before_spaces() -> anyhow::Result<()> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut writer =
+        unicode_text::Writer::new(&unicode_text::Preferred::File(document::default_font()?))?;
+    for text in [
+        "SözleşmeNumarasıÜberprüfung 42",
+        "a\u{0308}bcdefg hijklmno\nXYZ",
+        "السَّلَامُ 123",
+        "שָׁלוֹם 123",
+        "か\u{3099}か\u{3099}東京",
+        "한국어中文",
+    ] {
+        // Some Windows configurations don't include East Asian language packs.
+        let width = match text
+            .graphemes(true)
+            .filter(|g| !g.trim().is_empty())
+            .map(|g| writer.measure(g, 14.))
+            .collect::<anyhow::Result<Vec<_>>>()
+        {
+            Ok(widths) => widths.into_iter().fold(0_f32, f32::max) * 1.35,
+            Err(e)
+                if text.chars().any(|c| c as u32 >= 0x3000)
+                    && e.to_string().contains("No installed font") =>
+            {
+                eprintln!("Missing optional CJK font: {e}");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let rows = writer.wrap(text, 14., width)?;
+        assert_eq!(
+            rows.iter().filter(|(_, end)| *end).count(),
+            text.split('\n').count()
+        );
+        let actual: Vec<_> = rows
+            .iter()
+            .flat_map(|(line, _)| line.graphemes(true))
+            .filter(|g| !g.trim().is_empty())
+            .collect();
+        assert_eq!(
+            actual,
+            text.graphemes(true)
+                .filter(|g| !g.trim().is_empty())
+                .collect::<Vec<_>>()
+        );
+        for (line, _) in rows {
+            assert!(
+                writer.measure(line.trim_end(), 14.)? <= width + 0.01,
+                "overflow {line:?}"
+            );
+        }
+    }
+    Ok(())
+}

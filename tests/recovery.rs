@@ -38,6 +38,27 @@ fn atomic_latest_copy_live_instance_exclusion_and_claims() {
 }
 
 #[test]
+fn changed_snapshot_is_not_restored_or_deleted_using_an_old_listing() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path()).unwrap();
+    let blank = convert::blank(300., 400.).unwrap();
+    for id in 1..=2 {
+        store
+            .write(id, format!("document-{id}.pdf").into(), id, 0, &blank)
+            .unwrap();
+    }
+    drop(store);
+    let mut reader = Store::new(temp.path()).unwrap();
+    let entries = reader.scan().unwrap().0;
+    let changed = fs::read(&entries[1].file).unwrap();
+    fs::write(&entries[0].file, &changed).unwrap();
+    assert!(reader.read(&entries[0]).is_err());
+    assert!(reader.remove(&entries[0]).is_err());
+    assert_eq!(fs::read(&entries[0].file).unwrap(), changed);
+    assert_eq!(reader.read(&entries[1]).unwrap(), blank);
+}
+
+#[test]
 fn damaged_snapshots_are_retained_and_unowned_paths_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::new(temp.path()).unwrap();

@@ -1,0 +1,248 @@
+{
+  "schema": 1,
+  "host": {
+    "os": "Windows 11 ARM64 in Parallels",
+    "arch": "x64",
+    "execution": "emulated",
+    "rust": "1.93.1"
+  },
+  "revisions": {
+    "base": "3.6.3 with matching navigation workload",
+    "candidate": "3.6.4 initial measurements before menu selection cache refinement"
+  },
+  "samples": [
+    {
+      "base": {
+        "ready_ms": 118,
+        "typing_p95_us": 435,
+        "drag_p95_us": 45,
+        "commit_ms": 65,
+        "indexed_ms": 3101,
+        "viewport_10k_us": 7331,
+        "scroll_p95_us": 597,
+        "switch_p95_us": 580,
+        "automation_ms": 204
+      },
+      "candidate": {
+        "ready_ms": 151,
+        "typing_p95_us": 1141,
+        "drag_p95_us": 178,
+        "commit_ms": 97,
+        "indexed_ms": 162,
+        "viewport_10k_us": 240,
+        "scroll_p95_us": 673,
+        "switch_p95_us": 610,
+        "automation_ms": 190
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 111,
+        "typing_p95_us": 290,
+        "drag_p95_us": 29,
+        "commit_ms": 35,
+        "indexed_ms": 3591,
+        "viewport_10k_us": 6640,
+        "scroll_p95_us": 448,
+        "switch_p95_us": 449,
+        "automation_ms": 186
+      },
+      "candidate": {
+        "ready_ms": 117,
+        "typing_p95_us": 330,
+        "drag_p95_us": 40,
+        "commit_ms": 35,
+        "indexed_ms": 159,
+        "viewport_10k_us": 241,
+        "scroll_p95_us": 566,
+        "switch_p95_us": 637,
+        "automation_ms": 184
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 142,
+        "typing_p95_us": 1263,
+        "drag_p95_us": 177,
+        "commit_ms": 72,
+        "indexed_ms": 3571,
+        "viewport_10k_us": 6692,
+        "scroll_p95_us": 382,
+        "switch_p95_us": 438,
+        "automation_ms": 189
+      },
+      "candidate": {
+        "ready_ms": 165,
+        "typing_p95_us": 285,
+        "drag_p95_us": 31,
+        "commit_ms": 32,
+        "indexed_ms": 160,
+        "viewport_10k_us": 240,
+        "scroll_p95_us": 535,
+        "switch_p95_us": 491,
+        "automation_ms": 184
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 120,
+        "typing_p95_us": 318,
+        "drag_p95_us": 40,
+        "commit_ms": 35,
+        "indexed_ms": 3754,
+        "viewport_10k_us": 6773,
+        "scroll_p95_us": 445,
+        "switch_p95_us": 517,
+        "automation_ms": 276
+      },
+      "candidate": {
+        "ready_ms": 116,
+        "typing_p95_us": 305,
+        "drag_p95_us": 36,
+        "commit_ms": 36,
+        "indexed_ms": 158,
+        "viewport_10k_us": 238,
+        "scroll_p95_us": 471,
+        "switch_p95_us": 396,
+        "automation_ms": 184
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 120,
+        "typing_p95_us": 325,
+        "drag_p95_us": 40,
+        "commit_ms": 40,
+        "indexed_ms": 3371,
+        "viewport_10k_us": 8178,
+        "scroll_p95_us": 608,
+        "switch_p95_us": 509,
+        "automation_ms": 181
+      },
+      "candidate": {
+        "ready_ms": 112,
+        "typing_p95_us": 536,
+        "drag_p95_us": 88,
+        "commit_ms": 43,
+        "indexed_ms": 226,
+        "viewport_10k_us": 476,
+        "scroll_p95_us": 1359,
+        "switch_p95_us": 1774,
+        "automation_ms": 188
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 114,
+        "typing_p95_us": 263,
+        "drag_p95_us": 48,
+        "commit_ms": 35,
+        "indexed_ms": 3677,
+        "viewport_10k_us": 8933,
+        "scroll_p95_us": 509,
+        "switch_p95_us": 538,
+        "automation_ms": 206
+      },
+      "candidate": {
+        "ready_ms": 108,
+        "typing_p95_us": 255,
+        "drag_p95_us": 31,
+        "commit_ms": 32,
+        "indexed_ms": 151,
+        "viewport_10k_us": 344,
+        "scroll_p95_us": 506,
+        "switch_p95_us": 629,
+        "automation_ms": 198
+      }
+    },
+    {
+      "base": {
+        "ready_ms": 109,
+        "typing_p95_us": 499,
+        "drag_p95_us": 38,
+        "commit_ms": 36,
+        "indexed_ms": 3621,
+        "viewport_10k_us": 7157,
+        "scroll_p95_us": 701,
+        "switch_p95_us": 416,
+        "automation_ms": 196
+      },
+      "candidate": {
+        "ready_ms": 129,
+        "typing_p95_us": 325,
+        "drag_p95_us": 43,
+        "commit_ms": 43,
+        "indexed_ms": 144,
+        "viewport_10k_us": 239,
+        "scroll_p95_us": 368,
+        "switch_p95_us": 375,
+        "automation_ms": 179
+      }
+    }
+  ],
+  "summary": {
+    "automation_ms": {
+      "base": 196,
+      "candidate": 184,
+      "change_pct": -6.12,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "commit_ms": {
+      "base": 36,
+      "candidate": 36,
+      "change_pct": 0.0,
+      "slower_pairs": 2,
+      "status": "ok"
+    },
+    "drag_p95_us": {
+      "base": 40,
+      "candidate": 40,
+      "change_pct": 0.0,
+      "slower_pairs": 4,
+      "status": "ok"
+    },
+    "indexed_ms": {
+      "base": 3591,
+      "candidate": 159,
+      "change_pct": -95.57,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "ready_ms": {
+      "base": 118,
+      "candidate": 117,
+      "change_pct": -0.85,
+      "slower_pairs": 3,
+      "status": "ok"
+    },
+    "scroll_p95_us": {
+      "base": 509,
+      "candidate": 535,
+      "change_pct": 5.11,
+      "slower_pairs": 4,
+      "status": "ok"
+    },
+    "switch_p95_us": {
+      "base": 509,
+      "candidate": 610,
+      "change_pct": 19.84,
+      "slower_pairs": 4,
+      "status": "review"
+    },
+    "typing_p95_us": {
+      "base": 325,
+      "candidate": 325,
+      "change_pct": 0.0,
+      "slower_pairs": 3,
+      "status": "ok"
+    },
+    "viewport_10k_us": {
+      "base": 7157,
+      "candidate": 240,
+      "change_pct": -96.65,
+      "slower_pairs": 0,
+      "status": "ok"
+    }
+  }
+}

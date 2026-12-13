@@ -193,7 +193,7 @@ fn assert_worker_raster(bytes: Arc<[u8]>, reference: &[u8], scales: &[f32]) {
                     thumbnail: false,
                 }));
             }
-            Event::Indexed { .. } | Event::IndexFinished { .. } => {}
+            Event::Indexed { .. } | Event::IndexedBatch { .. } | Event::IndexFinished { .. } => {}
             Event::Failed(error) | Event::RasterFailed { error, .. } => panic!("{error}"),
             Event::PasswordNeeded(_) => panic!("fixture is not encrypted"),
         }

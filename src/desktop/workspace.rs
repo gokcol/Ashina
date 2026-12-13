@@ -213,7 +213,9 @@ impl Viewer {
             tabs: self
                 .tabs
                 .iter()
-                .filter(|t| t.path.is_absolute() && t.path.is_file())
+                // Opening a path checks availability. Avoid synchronous network
+                // file queries on the UI thread during the periodic checkpoint.
+                .filter(|t| t.has_destination && t.path.is_absolute())
                 .map(|t| SavedTab {
                     document_group: t.document_group,
                     path: t.path.clone(),

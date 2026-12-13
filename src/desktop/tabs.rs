@@ -1257,8 +1257,13 @@ impl Viewer {
                 .iter_mut()
                 .find(|g| g.id == tab.document_group)
             {
-                group.active =
-                    (tab.has_destination && tab.path.is_file()).then(|| tab.path.clone());
+                // This runs on every frame. A metadata request on a shared
+                // Windows folder can block input. Check existence on reopen.
+                if !tab.has_destination {
+                    group.active = None;
+                } else if group.active.as_ref() != Some(&tab.path) {
+                    group.active = Some(tab.path.clone());
+                }
             }
         }
     }

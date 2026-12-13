@@ -125,6 +125,7 @@ fn worker_loads_indexes_and_renders_without_a_window() {
                 assert!(!text.find("invoice", 0).is_empty());
                 indexed += 1;
             }
+            Event::IndexedBatch { .. } => panic!("first page should arrive independently"),
             Event::Raster { image, key } => {
                 assert_eq!(key.page, 1);
                 assert_eq!(image.pixels.len(), image.size[0] * image.size[1]);
@@ -216,4 +217,54 @@ fn raster_requests_obey_the_memory_and_dimension_budget() {
     let key = viewer::raster_key(0, size, 8.0, false);
     // Quantization rounds up; the worker clamps the exact final allocation again.
     assert!(key.factor() < 0.1);
+}
+
+#[path = "support/load_pdf.rs"]
+mod load_pdf;
+
+#[test]
+fn scan_index_delivers_each_page_in_order_and_services_thumbnail_requests() {
+    let worker = Worker::from_bytes(load_pdf::report(257, 512).into(), || {});
+    let mut indexed = 0;
+    let mut rendered = false;
+    let mut finished = false;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let verify = |page: usize, text: viewer::PageText| {
+        assert_eq!(text.text.trim(), format!("Synthetic page {}", page + 1));
+    };
+    while !rendered || !finished {
+        match worker
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap()
+        {
+            Event::Loaded { pages, .. } => {
+                assert_eq!(pages.len(), 257);
+                assert!(worker.request(viewer::raster_key(256, pages[256], 0.3, true)));
+            }
+            Event::Indexed { page, text } => {
+                assert_eq!(indexed, page);
+                verify(page, text);
+                indexed += 1;
+            }
+            Event::IndexedBatch { first, pages } => {
+                assert_eq!(indexed, first);
+                assert!(first > 0 && (2..=24).contains(&pages.len()));
+                for text in pages {
+                    verify(indexed, text);
+                    indexed += 1;
+                }
+            }
+            Event::IndexFinished { limited } => {
+                assert!(!limited);
+                assert_eq!(indexed, 257);
+                finished = true;
+            }
+            Event::Raster { key, image } => {
+                assert!(key.thumbnail && key.page == 256 && !image.pixels.is_empty());
+                rendered = true;
+            }
+            _ => panic!("unexpected worker error"),
+        }
+    }
 }

@@ -476,6 +476,41 @@ impl ContentState {
         }
     }
 
+    pub(super) fn release_tab(&mut self, id: u64) {
+        if self.key.is_some_and(|key| key.0 == id) {
+            self.key = None;
+            self.inspection = None;
+            self.loading = false;
+            self.selected = None;
+            self.image_effects = None;
+            self.image_gesture = None;
+            self.image_transform = None;
+        }
+        if self
+            .existing
+            .as_ref()
+            .is_some_and(|draft| draft.key.0 == id)
+        {
+            self.existing = None;
+        }
+        if self
+            .next_existing
+            .as_ref()
+            .is_some_and(|draft| draft.key.0 == id)
+        {
+            self.next_existing = None;
+        }
+        if self.pending_text_hit.is_some_and(|(key, _)| key.0 == id) {
+            self.pending_text_hit = None;
+        }
+        if self.add_target.is_some_and(|target| target.0 == id) {
+            self.clear_new_text();
+            self.add_target = None;
+            self.new_placed = false;
+            self.new_commit = false;
+        }
+    }
+
     pub(super) fn set_layout_guides(&mut self, enabled: bool) {
         self.layout_guides = enabled;
         self.key = None;
@@ -1249,7 +1284,10 @@ impl Viewer {
             }
         }
         for inspection in self.content.inspect_rx.try_iter() {
-            self.content.loading = false;
+            // A late inspection for a closed tab must not finish a new tab's work.
+            if self.content.key.is_none() {
+                self.content.loading = false;
+            }
             if self.content.key == Some(inspection.key) {
                 self.content.loading = false;
                 if self.content.layout_guides

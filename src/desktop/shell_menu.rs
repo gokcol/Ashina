@@ -59,7 +59,7 @@ struct Snapshot {
 
 pub(super) struct State {
     session: String,
-    last: Option<Snapshot>,
+    cached: Option<(MenuInputs, Snapshot)>,
     #[cfg(all(target_os = "windows", not(test)))]
     publisher: windows::Publisher,
 }
@@ -69,20 +69,75 @@ impl State {
         mac::install();
         Self {
             session: format!("{:032x}", rand::random::<u128>()),
-            last: None,
+            cached: None,
             #[cfg(all(target_os = "windows", not(test)))]
             publisher: windows::Publisher::new(),
         }
     }
-    fn publish(&mut self, snapshot: Snapshot) {
-        if self.last.as_ref() == Some(&snapshot) {
+    fn publish(&self) {
+        #[cfg(all(any(target_os = "macos", target_os = "windows"), not(test)))]
+        let Some((_, snapshot)) = &self.cached else {
             return;
-        }
+        };
         #[cfg(all(target_os = "macos", not(test)))]
         mac::publish(snapshot.clone());
         #[cfg(all(target_os = "windows", not(test)))]
         self.publisher.publish(snapshot.clone());
-        self.last = Some(snapshot);
+    }
+}
+
+// Check borrowed data before building platform labels, sorting history or
+// allocating paths. Include order, because it determines the shortcut order.
+struct MenuInputs {
+    active: Option<usize>,
+    group: u64,
+    groups: Vec<(u64, String)>,
+    tabs: Vec<(u64, u64, PathBuf, bool)>,
+    recent: Vec<(PathBuf, i64)>,
+}
+impl MenuInputs {
+    fn same_documents(&self, app: &Viewer) -> bool {
+        self.group == app.tab_controls.current_group
+            && self.groups.iter().map(|(id, name)| (*id, name)).eq(app
+                .tab_controls
+                .groups
+                .iter()
+                .map(|g| (g.id, &g.name)))
+            && self
+                .tabs
+                .iter()
+                .map(|(id, group, path, saved)| (*id, *group, path, *saved))
+                .eq(app
+                    .tabs
+                    .iter()
+                    .map(|t| (t.id, t.document_group, &t.path, t.has_destination)))
+            && self
+                .recent
+                .iter()
+                .map(|(path, opened)| (path.as_path(), *opened))
+                .eq(app.home.recent_keys())
+    }
+    fn capture(app: &Viewer) -> Self {
+        Self {
+            active: (!app.home.visible).then_some(app.active),
+            group: app.tab_controls.current_group,
+            groups: app
+                .tab_controls
+                .groups
+                .iter()
+                .map(|g| (g.id, g.name.clone()))
+                .collect(),
+            tabs: app
+                .tabs
+                .iter()
+                .map(|t| (t.id, t.document_group, t.path.clone(), t.has_destination))
+                .collect(),
+            recent: app
+                .home
+                .recent_keys()
+                .map(|(path, opened)| (path.to_owned(), opened))
+                .collect(),
+        }
     }
 }
 
@@ -134,6 +189,11 @@ impl Viewer {
 
     fn shell_snapshot(&self) -> Snapshot {
         let grouped = self.tab_controls.groups.iter().any(|g| g.id != 0);
+        let names: Vec<_> = self.tabs.iter().map(Tab::name).collect();
+        let mut counts = HashMap::new();
+        for name in &names {
+            *counts.entry(name).or_insert(0usize) += 1;
+        }
         let mut groups: Vec<_> = self
             .tab_controls
             .groups
@@ -148,9 +208,8 @@ impl Viewer {
                     .enumerate()
                     .filter(|(_, t)| t.document_group == g.id)
                     .map(|(index, tab)| {
-                        let name = tab.name();
-                        let duplicate = self.tabs.iter().filter(|t| t.name() == name).count() > 1;
-                        let title = if duplicate {
+                        let name = &names[index];
+                        let title = if counts[name] > 1 {
                             format!(
                                 "{name} — {}",
                                 tab.path
@@ -159,7 +218,7 @@ impl Viewer {
                                     .display()
                             )
                         } else {
-                            name
+                            name.clone()
                         };
                         Entry {
                             title: compact_title(&title),
@@ -217,7 +276,42 @@ impl Viewer {
     }
 
     pub(super) fn publish_shell_menu(&mut self) {
-        self.shell_menu.publish(self.shell_snapshot());
+        let active = (!self.home.visible).then_some(self.active);
+        let same = self
+            .shell_menu
+            .cached
+            .as_ref()
+            .is_some_and(|(inputs, _)| inputs.same_documents(self));
+        if same && let Some((inputs, snapshot)) = &mut self.shell_menu.cached {
+            if inputs.active == active {
+                return;
+            }
+            // A tab switch only changes the check marks. The group and entry
+            // order above still matches the cached tab list, including duplicates.
+            inputs.active = active;
+            for group in &mut snapshot.groups {
+                let tabs = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.document_group == group.id);
+                for (entry, (index, _)) in group.entries.iter_mut().zip(tabs) {
+                    entry.active = Some(index) == active;
+                }
+            }
+        } else {
+            let snapshot = self.shell_snapshot();
+            let changed = self
+                .shell_menu
+                .cached
+                .as_ref()
+                .is_none_or(|(_, last)| *last != snapshot);
+            self.shell_menu.cached = Some((MenuInputs::capture(self), snapshot));
+            if !changed {
+                return;
+            }
+        }
+        self.shell_menu.publish();
     }
 }
 
@@ -399,6 +493,43 @@ mod tests {
         assert_eq!(app.active, index);
     }
 
+    #[test]
+    fn publish_only_rebuilds_for_native_shortcut_changes() {
+        let (mut app, _) = fixture();
+        let refresh = |app: &mut Viewer| {
+            app.publish_shell_menu();
+            let (inputs, snapshot) = app.shell_menu.cached.as_ref().unwrap();
+            assert!(inputs.same_documents(app));
+            assert_eq!(snapshot, &app.shell_snapshot());
+        };
+        refresh(&mut app);
+        app.active = 1;
+        refresh(&mut app);
+        app.active = 2;
+        refresh(&mut app);
+        app.home.visible = !app.home.visible;
+        refresh(&mut app);
+        app.tabs.swap(0, 1);
+        refresh(&mut app);
+        app.tabs[0].path = "changed.pdf".into();
+        refresh(&mut app);
+        app.tab_controls.groups[1].name.push('!');
+        refresh(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("another.pdf");
+        std::fs::write(&path, b"test").unwrap();
+        app.home.remember(&path);
+        refresh(&mut app);
+        app.tabs[0].page += 1;
+        assert!(
+            app.shell_menu
+                .cached
+                .as_ref()
+                .unwrap()
+                .0
+                .same_documents(&app)
+        );
+    }
     #[test]
     fn native_menu_is_flat_without_groups_and_limits_recent_files() {
         let (mut app, _) = fixture();

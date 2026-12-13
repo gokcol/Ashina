@@ -1,0 +1,71 @@
+name: Desktop performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [changelog.json, scripts/performance.py, scripts/test-performance.py, src/desktop/edit_benchmark.rs, tests/support/load_pdf.rs, tests/automation_load.rs, .github/workflows/performance.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            host: aarch64-apple-darwin
+          - os: windows-latest
+            host: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            host: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          toolchain: 1.93.1-${{ matrix.host }}
+      - name: Verify native Rust toolchain
+        shell: python
+        run: |
+          import subprocess
+          info = subprocess.check_output(["rustc", "-vV"], text=True)
+          assert "host: ${{ matrix.host }}" in info.splitlines(), info
+      - run: python -B scripts/test-performance.py
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: paired-performance
+      - name: Identify previous release
+        id: previous
+        shell: python
+        run: |
+          import json, os, re
+          with open("changelog.json", encoding="utf-8") as f:
+              version = json.load(f)["releases"][1]["version"]
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"ref=v{version}", file=f)
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.previous.outputs.ref }}
+          path: previous
+          persist-credentials: false
+      - name: Apply the identical benchmark to both releases
+        shell: python
+        run: |
+          import shutil
+          for path in ("src/desktop/edit_benchmark.rs", "tests/support/load_pdf.rs", "tests/automation_load.rs"):
+              shutil.copy2(path, "previous/" + path)
+      - name: Run comparison on this runner
+        run: python scripts/performance.py previous . results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-${{ matrix.os }}
+          path: results.json
+          if-no-files-found: error

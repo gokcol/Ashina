@@ -1,5 +1,5 @@
-Ashina 3.6.3
+Ashina 3.6.4
 
-• Fill more fields on long forms that repeat the same rules. Supported calculations now handle decimal commas, and standard digit masks preserve leading zeros.
-• Import CSV, FDF and XFDF data faster. If a field rejects a value, Ashina keeps earlier accepted entries and their totals.
-• Select text more precisely in the editor. Combining marks stay with their letters, including in right-to-left and vertical text.
+• Scroll and search long PDFs with less background work. Switching between open documents also avoids repeated checks on shared folders.
+• Keep the original PDF when a save is interrupted or conflicts with another edit. Recovery checks that the selected copy still matches the one listed.
+• Wrap long words more accurately in narrow text boxes and table cells. Combining marks stay with their letters across line breaks.

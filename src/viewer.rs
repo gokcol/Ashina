@@ -767,6 +767,11 @@ pub enum Event {
         page: usize,
         text: PageText,
     },
+    /// Consecutive pages in scan order. The first page still arrives alone.
+    IndexedBatch {
+        first: usize,
+        pages: Vec<PageText>,
+    },
     IndexFinished {
         limited: bool,
     },
@@ -983,8 +988,34 @@ fn run_worker(
     let mut index_bytes = 0;
     let mut index_limited = false;
     let mut index_finished = false;
+    // The two-slot queue bounds full-resolution rasters. Bundle small text
+    // pages instead of widening that queue or waking the UI for every page.
+    let mut batch = Vec::new();
+    let mut batch_bytes = 0;
+    let mut batch_start = std::time::Instant::now();
     while alive.load(Ordering::Relaxed) {
-        if !index_finished && (indexed == pdf.pages().len() || index_bytes >= MAX_INDEX_BYTES) {
+        let done = indexed == pages.len() || index_bytes >= MAX_INDEX_BYTES;
+        if !batch.is_empty()
+            && (done
+                || indexed == 1
+                || batch.len() >= 24
+                || batch_bytes >= 256 * 1024
+                || batch_start.elapsed() >= std::time::Duration::from_millis(6))
+        {
+            if batch.len() == 1 {
+                send(Event::Indexed {
+                    page: indexed - 1,
+                    text: batch.pop().unwrap(),
+                });
+            } else {
+                send(Event::IndexedBatch {
+                    first: indexed - batch.len(),
+                    pages: std::mem::take(&mut batch),
+                });
+            }
+            batch_bytes = 0;
+        }
+        if !index_finished && done {
             index_limited |= indexed < pdf.pages().len();
             send(Event::IndexFinished {
                 limited: index_limited,
@@ -1036,8 +1067,11 @@ fn run_worker(
                 ),
             });
         } else if !index_finished {
+            if batch.is_empty() {
+                batch_start = std::time::Instant::now();
+            }
             let text = extract_page(&pdf.pages()[indexed], &text_cache);
-            index_bytes += text.text.len()
+            let bytes = text.text.len()
                 + text.glyphs.len() * std::mem::size_of::<GlyphBox>()
                 + text.lines.len() * std::mem::size_of::<TextLine>()
                 + text
@@ -1053,10 +1087,9 @@ fn run_worker(
                     .map(|span| std::mem::size_of::<TextSpan>() + span.style.family.len())
                     .sum::<usize>();
             index_limited |= text.limited;
-            send(Event::Indexed {
-                page: indexed,
-                text,
-            });
+            index_bytes += bytes;
+            batch_bytes += bytes;
+            batch.push(text);
             indexed += 1;
         }
     }

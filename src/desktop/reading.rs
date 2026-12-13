@@ -48,6 +48,8 @@ impl PageLayout {
 #[derive(Clone, PartialEq)]
 pub(super) struct Layout {
     pub rects: Vec<Rect>,
+    pub shown: std::ops::Range<usize>,
+    pub mode: PageLayout,
     pub scale: f32,
     pub size: egui::Vec2,
 }
@@ -268,16 +270,25 @@ impl Layout {
         }
         Self {
             rects,
+            shown: start..end,
+            mode,
             scale,
             size: vec2(width, top),
         }
     }
 
     pub fn page_at(&self, point: egui::Vec2) -> usize {
-        self.rects
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.is_positive())
+        // A pointer over a page is the usual case. In gutters keep the
+        // Euclidean search so mixed page widths and distance ties still work.
+        if let Some((page, _)) = self
+            .intersecting(Rect::from_center_size(point.to_pos2(), egui::Vec2::ZERO))
+            .next()
+        {
+            return page;
+        }
+        self.shown
+            .clone()
+            .map(|p| (p, &self.rects[p]))
             .min_by(|(_, a), (_, b)| {
                 a.distance_sq_to_pos(point.to_pos2())
                     .total_cmp(&b.distance_sq_to_pos(point.to_pos2()))
@@ -387,6 +398,49 @@ mod tests {
     use super::*;
     use eframe::App;
     use lopdf::{Document, Object, Stream, dictionary};
+
+    #[test]
+    fn viewport_lookup_matches_exhaustive_mixed_page_intersections() {
+        let pages: Vec<_> = (0..1001)
+            .map(|i| PageSize {
+                width: 150. + (i * 37 % 910) as f32,
+                height: 80. + (i * 127 % 1260) as f32,
+            })
+            .collect();
+        for mode in [
+            PageLayout::Continuous,
+            PageLayout::Facing,
+            PageLayout::Horizontal,
+            PageLayout::Single,
+            PageLayout::Book,
+            PageLayout::Grid,
+        ] {
+            for current in [0, 499, 1000] {
+                let layout =
+                    Layout::arrange(&pages, Zoom::Scale(0.75), vec2(1366., 768.), mode, current);
+                for page in layout.shown.clone().step_by(17) {
+                    let r = layout.rects[page];
+                    for pos in [r.min, r.center(), r.max, r.right_bottom() + vec2(10., 10.)] {
+                        for size in [egui::Vec2::ZERO, vec2(719., 1010.)] {
+                            let view = Rect::from_min_size(pos, size);
+                            let expected: Vec<_> = layout
+                                .rects
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, r)| r.is_positive() && r.intersects(view))
+                                .collect();
+                            assert_eq!(
+                                layout.intersecting(view).collect::<Vec<_>>(),
+                                expected,
+                                "{mode:?} {page}"
+                            );
+                        }
+                    }
+                    assert_eq!(layout.page_at(r.center().to_vec2()), page);
+                }
+            }
+        }
+    }
 
     fn fixture() -> Vec<u8> {
         let mut pdf = Document::with_version("1.7");

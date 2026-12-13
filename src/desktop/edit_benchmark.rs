@@ -141,3 +141,151 @@ fn editor_responsiveness() {
     assert_eq!(&mark.rect[..2], &[124., 199.]);
     println!("commit_ms={}", start.elapsed().as_millis());
 }
+
+/// Measure the complete desktop UI path independently of the inline editor.
+/// Wait for background indexing and rasterization before timing warm navigation.
+#[test]
+#[ignore = "opt-in full desktop frame timings, use --release --nocapture"]
+fn desktop_navigation() {
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let start = Instant::now();
+    for i in 0..8 {
+        let bytes = if i == 0 {
+            load_pdf::report(1000, 2048)
+        } else {
+            load_pdf::report(12, 256)
+        };
+        app.open_memory(format!("benchmark-{i}.pdf").into(), bytes, &ctx);
+    }
+    let frame = |app: &mut Viewer| {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1366., 768.))),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, &mut eframe::Frame::_new_kittest()),
+        );
+        std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+    };
+    let wait = |app: &mut Viewer| {
+        loop {
+            frame(app);
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "{:?}",
+                app.status
+            );
+            if app
+                .tabs
+                .iter()
+                .all(|t| t.index_done && t.pending.is_empty())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    app.active = 0;
+    app.sidebar = false;
+    app.inspector = false;
+    wait(&mut app);
+    assert_eq!(app.tabs[0].pages.len(), 1000);
+    assert!(
+        app.tabs[0].text[999]
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("1000")
+    );
+    println!("indexed_ms={}", start.elapsed().as_millis());
+    for i in (0..8).rev() {
+        app.active = i;
+        app.tabs[i].set_zoom(Zoom::Scale(1.));
+        app.tabs[i].jump(if i == 0 { 500 } else { 0 });
+        wait(&mut app);
+        assert!(!app.tabs[i].rasters.is_empty());
+    }
+    let layout = app.tabs[0].document_layout.clone().unwrap();
+    let begin = Instant::now();
+    let mut sum = 0usize;
+    for i in 0..10_000 {
+        let page = (i * 137) % 1000;
+        let view = std::hint::black_box(layout.rects[page]);
+        sum += layout.visible_page(view, 0, reading::PageLayout::Continuous);
+    }
+    assert_eq!(sum, 4_995_000);
+    println!("viewport_10k_us={}", begin.elapsed().as_micros());
+    timings("warm_scroll", |i| {
+        app.tabs[0].jump = Some((500, Some((i % 40) as f32)));
+        frame(&mut app);
+        assert_eq!(app.tabs[0].page, 500);
+    });
+    timings("switch_tab", |i| {
+        app.active = i % 8;
+        frame(&mut app);
+        assert_eq!(app.active, i % 8);
+    });
+    assert!(app.tabs.iter().all(|t| t.render_errors.is_empty()));
+}
+
+#[test]
+#[ignore = "long session stress test, synthetic documents only"]
+fn repeated_tab_lifetime() {
+    use mypdf_milestone0::annotations::{Annotation, Kind};
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let bytes = load_pdf::report(6, 512);
+    let mut sources = Vec::new();
+    for cycle in 0..25 {
+        for i in 0..8 {
+            app.open_memory(
+                format!("stress-{cycle}-{i}.pdf").into(),
+                bytes.clone(),
+                &ctx,
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while app.tabs.iter().any(|t| !t.index_done) {
+            app.events(&ctx);
+            assert!(Instant::now() < deadline, "{:?}", app.status);
+            std::thread::yield_now();
+        }
+        assert_eq!(app.tabs.len(), 8);
+        for tab in &mut app.tabs {
+            let s = tab.session.as_mut().unwrap();
+            sources.push(Arc::downgrade(&s.source));
+            // In-memory PDFs start unsaved. Establish a saved revision so undo
+            // is checked against a known checkpoint rather than a new document.
+            assert!(s.dirty());
+            s.mark_saved(s.revision());
+            let mark =
+                Annotation::new(0, [10., 20., 60., 70.], Kind::Rectangle, Default::default());
+            s.commit(vec![mark.clone()]).unwrap();
+            s.undo();
+            assert!(s.annotations.is_empty());
+            s.redo();
+            assert_eq!(s.annotations, [mark]);
+            s.undo();
+            assert!(!s.dirty());
+        }
+        app.inspect_content(&ctx);
+        assert!(app.content.key.is_some());
+        while !app.tabs.is_empty() {
+            app.close(app.active);
+        }
+        app.trim_cache();
+        assert!(app.content.key.is_none() && app.content.inspection.is_none());
+        assert_eq!(app.editor.image_cache_bytes(), 0);
+        while sources.iter().any(|s| s.strong_count() != 0) {
+            app.content_events(&ctx);
+            assert!(
+                Instant::now() < deadline,
+                "retained PDF after cycle {cycle}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        sources.clear();
+    }
+    println!("documents_closed=200 sources_retained=0");
+}

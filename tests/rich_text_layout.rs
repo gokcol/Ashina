@@ -18,6 +18,51 @@ fn close(a: f32, b: f32) {
 }
 
 #[test]
+fn long_multilingual_edits_preserve_style_offsets_across_byte_length_changes() {
+    let before = "İß文שس".repeat(800);
+    let spans: Vec<_> = before
+        .char_indices()
+        .enumerate()
+        .map(|(n, (i, c))| Span {
+            range: i..i + c.len_utf8(),
+            font: None,
+            size: 10. + (n % 7) as f32,
+            color: [0.; 3],
+        })
+        .collect();
+    for (start, end, replacement) in [
+        (0, 50, "簡単"),
+        (1301, 2707, "عربي\nGökçöl"),
+        (2003, 2003, "e\u{301}"),
+        (25, 3031, ""),
+        (4000, 4000, "字"),
+    ] {
+        let mut after = before.clone();
+        let offset = |i: usize| spans.get(i).map_or(before.len(), |s| s.range.start);
+        after.replace_range(offset(start)..offset(end), replacement);
+        let edited = rich_text::edited(&before, &after, &spans);
+        let expected = spans[..start]
+            .iter()
+            .map(|s| s.size)
+            .chain(
+                replacement
+                    .chars()
+                    .map(|_| spans[start.min(spans.len() - 1)].size),
+            )
+            .chain(spans[end..].iter().map(|s| s.size));
+        let mut cursor = 0;
+        let mut actual = vec![];
+        for span in edited {
+            assert_eq!(span.range.start, cursor);
+            cursor = span.range.end;
+            actual.extend(after[span.range].chars().map(|_| span.size));
+        }
+        assert_eq!(cursor, after.len());
+        assert!(expected.eq(actual));
+    }
+}
+
+#[test]
 fn positioned_replacement_keeps_indents_gaps_and_mixed_styles_after_reopen() {
     let regular = &text_style::fonts()[0];
     let bold = text_style::fonts()
