@@ -1,5 +1,5 @@
-Ashina 3.6.4
+Ashina 3.6.5
 
-• Scroll and search long PDFs with less background work. Switching between open documents also avoids repeated checks on shared folders.
-• Keep the original PDF when a save is interrupted or conflicts with another edit. Recovery checks that the selected copy still matches the one listed.
-• Wrap long words more accurately in narrow text boxes and table cells. Combining marks stay with their letters across line breaks.
+• Apply text edits with less repeated PDF processing, including when rotating an existing text layer.
+• Use less temporary memory when opening large PDFs and skip redundant page renders during rapid zoom changes.
+• Include recordings, ink and text in undo memory limits. Recovery checks the contents of a listed copy before removing it.

@@ -218,8 +218,13 @@ impl Tab {
         self.jump = Some((self.page, y));
     }
     fn request(&mut self, key: RasterKey) {
-        if !self.pending.contains(&key)
-            && !self.rasters.contains_key(&key)
+        // While zooming, let one raster finish and request the latest
+        // scale on the repaint it triggers. Thumbnails use a separate slot.
+        if !self.rasters.contains_key(&key)
+            && !self
+                .pending
+                .iter()
+                .any(|p| p.page == key.page && p.thumbnail == key.thumbnail)
             && !self.render_errors.contains_key(&key.page)
             && self.worker.request(key)
         {
@@ -736,20 +741,25 @@ impl Viewer {
                         mypdf_milestone0::file_save::existing(&destination)?
                     };
                     let bytes = if revision == 0 {
-                        bytes.to_vec()
+                        std::borrow::Cow::Borrowed(bytes.as_ref())
                     } else {
-                        mypdf_milestone0::annotations::export(&bytes, &annotations)?
+                        std::borrow::Cow::Owned(mypdf_milestone0::annotations::export(
+                            &bytes,
+                            &annotations,
+                        )?)
                     };
                     // Signed bytes stay untouched: edits are appended as a new revision.
                     let bytes = match signed_original {
-                        Some(original) => {
-                            mypdf_milestone0::signature_edit::incremental_update(&original, &bytes)?
-                        }
+                        Some(original) => std::borrow::Cow::Owned(
+                            mypdf_milestone0::signature_edit::incremental_update(
+                                &original, &bytes,
+                            )?,
+                        ),
                         None => bytes,
                     };
                     // Saving a protected document keeps its password.
                     let bytes = match &protection {
-                        Some(policy) => policy.save(&bytes)?,
+                        Some(policy) => std::borrow::Cow::Owned(policy.save(&bytes)?),
                         None => bytes,
                     };
                     let fingerprint =

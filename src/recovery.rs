@@ -84,7 +84,11 @@ impl Store {
     pub fn scan(&mut self) -> Result<(Vec<Entry>, Vec<String>)> {
         let mut entries = vec![];
         let mut warnings = vec![];
-        for dir in fs::read_dir(&self.root)?.take(512) {
+        'sessions: for (idx, dir) in fs::read_dir(&self.root)?.enumerate() {
+            if idx == 512 {
+                warnings.push("Additional recovery directories were retained. Review available copies and restart to see the rest.".into());
+                break;
+            }
             let dir = dir?;
             let name = dir.file_name().to_string_lossy().into_owned();
             if dir.path() == self.own || !name.starts_with("session-") || !dir.file_type()?.is_dir()
@@ -100,10 +104,16 @@ impl Store {
                 continue;
             }
             self.locks.push((dir.path(), lock));
-            for item in fs::read_dir(dir.path())?.take(64) {
+            // Do not count the session lock or temporary files as snapshots.
+            // Bound metadata work across all sessions and report truncation.
+            for item in fs::read_dir(dir.path())? {
                 let item = item?;
                 if item.path().extension().is_none_or(|s| s != "recovery") {
                     continue;
+                }
+                if entries.len() + warnings.len() >= 1024 {
+                    warnings.push("Additional recovery copies were retained. Review these copies and restart to see the rest.".into());
+                    break 'sessions;
                 }
                 let result = (|| -> Result<Entry> {
                     regular(&item.path())?;
@@ -223,7 +233,15 @@ impl Store {
     pub fn remove(&self, entry: &Entry) -> Result<()> {
         self.owned(&entry.file)?;
         if entry.file.try_exists()? {
-            drop(self.open_snapshot(entry)?);
+            // A stale listing must never delete a different payload, even if
+            // its header was left intact. Stream it without decoding the PDF.
+            let mut file = self.open_snapshot(entry)?.take(LIMIT + 1);
+            let mut digest = Sha256::new();
+            let len = std::io::copy(&mut file, &mut digest)?;
+            ensure!(
+                len <= LIMIT && format!("{:x}", digest.finalize()) == entry.metadata.sha256,
+                "Recovery checksum failed; the copy was preserved"
+            );
         }
         self.remove_path(&entry.file)
     }

@@ -6,6 +6,27 @@ use std::{
 };
 
 #[test]
+fn all_snapshots_in_a_large_session_are_listed_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("recovery");
+    let blank = convert::blank(400., 500.).unwrap();
+    let first = Store::new(&root).unwrap();
+    for id in 1..=70 {
+        first
+            .write(id, temp.path().join(format!("{id}.pdf")), 1, 0, &blank)
+            .unwrap();
+    }
+    drop(first);
+    let mut reopened = Store::new(&root).unwrap();
+    let (copies, warnings) = reopened.scan().unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(copies.len(), 70);
+    for entry in copies {
+        assert_eq!(reopened.read(&entry).unwrap(), blank);
+    }
+}
+
+#[test]
 fn atomic_latest_copy_live_instance_exclusion_and_claims() {
     let temp = tempfile::tempdir().unwrap();
     let original = temp.path().join("original.pdf");
@@ -86,6 +107,15 @@ fn damaged_snapshots_are_retained_and_unowned_paths_rejected() {
             .contains("checksum")
     );
     assert!(entry.file.exists());
+    let damaged = fs::read(&entry.file).unwrap();
+    assert!(
+        reader
+            .remove(&entry)
+            .unwrap_err()
+            .to_string()
+            .contains("checksum")
+    );
+    assert_eq!(fs::read(&entry.file).unwrap(), damaged);
     let mut fake = entry.clone();
     fake.file = temp.path().join("outside.recovery");
     fs::write(&fake.file, b"preserve").unwrap();
@@ -208,7 +238,7 @@ fn recovery_child() {
 
 #[test]
 fn signed_edits_survive_a_process_restart_without_rewriting_signed_bytes() {
-    use mypdf_milestone0::{content, signature_edit, signing};
+    use mypdf_milestone0::{content, file_save, signature_edit, signing};
     let temp = tempfile::tempdir().unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "recovery_child"])
@@ -244,8 +274,16 @@ fn signed_edits_survive_a_process_restart_without_rewriting_signed_bytes() {
     .unwrap();
     let saved = signature_edit::incremental_update(&recovered, &edited).unwrap();
     assert!(saved.starts_with(&recovered));
-    let proof = signing::verify(&saved, None).unwrap();
-    assert!(proof[0].crypto_valid && proof[0].digest_matches);
+    let output = temp.path().join("Reopened.pdf");
+    let baseline = file_save::write(&output, &recovered, None).unwrap();
+    file_save::write(&output, &saved, Some(baseline)).unwrap();
+    let reopened = fs::read(&output).unwrap();
+    assert_eq!(reopened, saved);
+    let proof = signing::verify(&reopened, None).unwrap();
+    assert!(proof[0].crypto_valid && proof[0].digest_matches && !proof[0].covers_current_file);
+    // An old recovery write cannot roll a signed document back after Save.
+    assert!(file_save::write(&output, &recovered, Some(baseline)).is_err());
+    assert_eq!(fs::read(&output).unwrap(), saved);
     let text = lopdf::Document::load_mem(&saved)
         .unwrap()
         .extract_text(&[1])

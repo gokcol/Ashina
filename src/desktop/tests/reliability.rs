@@ -121,3 +121,127 @@ fn repaired_source_has_no_automatic_overwrite_destination() {
     assert_eq!(save::Intent::Automatic.destination(&app.tabs[0]), None);
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+fn pointer_touch_and_keyboard_toggle_each_panel_without_moving_the_document() {
+    use mypdf_milestone0::{convert, pages};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let mut bytes = convert::blank(595., 842.).unwrap();
+    for at in 1..=2 {
+        bytes = pages::apply(
+            &bytes,
+            &pages::Operation::InsertBlank {
+                at,
+                width: 595.,
+                height: 842.,
+            },
+        )
+        .unwrap();
+    }
+    app.open_memory("panels.pdf".into(), bytes, &ctx);
+    until(&mut app, &ctx, |a| {
+        a.tabs[0].session.is_some() && a.tabs[0].pages.len() == 3
+    });
+    app.editor.mode = Mode::Edit;
+    app.sidebar = false;
+    app.inspector = false;
+    app.tabs[0].set_zoom(Zoom::Scale(1.25));
+    app.tabs[0].jump(1);
+    let source = app.tabs[0].session.as_ref().unwrap().source.clone();
+    let frame = |app: &mut Viewer, events: Vec<egui::Event>| {
+        let modifiers = events
+            .iter()
+            .find_map(|e| match e {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default();
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1366., 800.))),
+                events,
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+        )
+    };
+    for (name, action, visible) in [
+        ("Toggle left panel", "sidebar", (true, false)),
+        ("Toggle right panel", "inspector", (false, true)),
+    ] {
+        for touch in [false, true] {
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            let at = test_button_center(&frame(&mut app, vec![]), name);
+            if touch {
+                tap(at, |events| {
+                    frame(&mut app, events);
+                });
+            } else {
+                for down in [true, false] {
+                    frame(&mut app, click_event(at, down));
+                }
+            }
+            assert_eq!(
+                (app.sidebar, app.inspector),
+                visible,
+                "{name} touch={touch}"
+            );
+            frame(&mut app, vec![]);
+            assert_eq!(app.tabs[0].page, 1);
+            assert!(app.tabs[0].zoom == Zoom::Scale(1.25));
+            let key = command::shortcut(action).unwrap();
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![egui::Event::Key {
+                        key: key.logical_key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: key.modifiers,
+                    }],
+                );
+            }
+            assert!(!app.sidebar && !app.inspector);
+            let tab = &app.tabs[0];
+            assert_eq!(tab.page, 1);
+            assert!(tab.zoom == Zoom::Scale(1.25));
+            let session = tab.session.as_ref().unwrap();
+            assert_eq!(session.revision(), 0);
+            assert!(Arc::ptr_eq(&session.source, &source));
+        }
+    }
+}
+
+#[test]
+fn rapid_zoom_coalesces_pending_renders_but_keeps_thumbnail_and_final_scale() {
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.new_blank(&ctx);
+    until(&mut app, &ctx, |a| {
+        !a.tabs[0].pages.is_empty() && a.tabs[0].pending.is_empty()
+    });
+    let tab = &mut app.tabs[0];
+    tab.rasters.clear();
+    let key = |scale, thumbnail| RasterKey {
+        page: 0,
+        scale,
+        thumbnail,
+    };
+    for s in 30..=140 {
+        tab.request(key(s, false));
+    }
+    tab.request(key(20, true));
+    assert_eq!(tab.pending, HashSet::from([key(30, false), key(20, true)]));
+    until(&mut app, &ctx, |a| a.tabs[0].pending.is_empty());
+    app.tabs[0].request(key(140, false));
+    until(&mut app, &ctx, |a| {
+        a.tabs[0].rasters.contains_key(&key(140, false))
+    });
+    assert!(app.tabs[0].rasters.contains_key(&key(20, true)));
+}

@@ -22,12 +22,16 @@ def pairs(values):
 class BenchmarkTests(unittest.TestCase):
     def test_stored_baselines_reproduce_their_verdicts(self):
         folder = Path(__file__).resolve().parents[1] / "docs" / "performance"
-        for platform in ("macos-arm64", "windows-arm64", "windows-x64"):
-            with self.subTest(platform=platform):
-                path = folder / f"3.6.4-{platform}.json"
+        paths = sorted(folder.glob("*.json"))
+        originals = {folder / f"3.6.4-{platform}.json"
+                     for platform in ("macos-arm64", "windows-arm64", "windows-x64")}
+        self.assertTrue(originals.issubset(paths), originals.difference(paths))
+        for path in paths:
+            with self.subTest(baseline=path.name):
                 baseline = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual(baseline["schema"], 1)
-                self.assertEqual(len(baseline["samples"]), 7)
+                if path in originals:
+                    self.assertEqual(len(baseline["samples"]), 7)
                 self.assertEqual(baseline["summary"], perf.compare(baseline["samples"]))
 
     def test_parse_full_sample_only(self):

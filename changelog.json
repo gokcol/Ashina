@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.6.5",
+      "changes": [
+        "Apply text edits with less repeated PDF processing, including when rotating an existing text layer.",
+        "Use less temporary memory when opening large PDFs and skip redundant page renders during rapid zoom changes.",
+        "Include recordings, ink and text in undo memory limits. Recovery checks the contents of a listed copy before removing it."
+      ]
+    },
+    {
       "version": "3.6.4",
       "changes": [
         "Scroll and search long PDFs with less background work. Switching between open documents also avoids repeated checks on shared folders.",

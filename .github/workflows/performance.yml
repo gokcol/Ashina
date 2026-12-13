@@ -8,9 +8,15 @@ on:
       - scripts/performance.py
       - scripts/test-performance.py
       - src/viewer.rs
+      - src/text_block.rs
+      - src/text_layer.rs
+      - src/annotations.rs
+      - src/desktop/content.rs
+      - src/desktop/mod.rs
       - src/desktop/edit_benchmark.rs
       - tests/support/load_pdf.rs
       - tests/automation_load.rs
+      - tests/scan_workload.rs
       - .github/workflows/performance.yml
 permissions:
   contents: read
@@ -71,6 +77,8 @@ jobs:
               shutil.copy2(path, "previous/" + path)
       - name: Run comparison on this runner
         run: python scripts/performance.py previous . results.json
+      - name: Check indexing and rendering of 1,000 distinct scans
+        run: cargo test --locked --release --test scan_workload thousand_distinct_scans -- --ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:

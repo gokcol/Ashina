@@ -32,64 +32,33 @@ pub fn replace_rotated(
     rotation: f32,
 ) -> Result<Vec<u8>> {
     ensure!(rotation.is_finite(), "Invalid text rotation");
-    let doc = crate::content::editable(bytes)?;
-    let layer_id = if block.selection.runs.is_empty() && block.selection.annotations.len() == 1 {
-        let id = &block.selection.annotations[0].0;
-        crate::annotations::load(&doc)
-            .into_iter()
-            .find(|a| &a.id == id && a.object.text.is_some())
-            .map(|a| a.id)
-    } else {
-        None
-    };
-    let updated = if layer_id.is_some() || block.text.is_empty() {
-        replace(bytes, page, block)?
-    } else {
-        let mut empty = block.clone();
-        empty.text.clear();
-        empty.spans.clear();
-        empty.layout.clear();
-        let stripped = replace(bytes, page, &empty)?;
-        crate::text_layer::add(
-            &stripped,
-            page,
-            &block.text,
-            block.rect,
-            block.size,
-            block.color,
-            &block.format,
-            &block.spans,
-        )?
-    };
-    if block.text.is_empty() {
-        return Ok(updated);
-    }
-    let doc = crate::content::editable(&updated)?;
-    let mut marks = crate::annotations::load(&doc);
-    let target = if let Some(id) = layer_id {
-        marks.iter_mut().find(|a| a.id == id)
-    } else {
-        marks
-            .iter_mut()
-            .rev()
-            .find(|a| a.page + 1 == page as usize && a.object.text.is_some())
-    };
-    target.context("Edited text layer is missing")?.rotation = rotation;
-    crate::annotations::export(&updated, &marks)
+    replace_with_rotation(bytes, page, block, Some(rotation))
 }
 
 pub fn replace(bytes: &[u8], page: u32, block: &Replacement) -> Result<Vec<u8>> {
+    replace_with_rotation(bytes, page, block, None)
+}
+
+fn replace_with_rotation(
+    bytes: &[u8],
+    page: u32,
+    block: &Replacement,
+    rotation: Option<f32>,
+) -> Result<Vec<u8>> {
+    let mut doc = crate::content::editable(bytes)?;
     if block.selection.runs.is_empty() && block.selection.annotations.len() == 1 {
         let (id, expected) = &block.selection.annotations[0];
-        let doc = lopdf::Document::load_mem(bytes)?;
-        if crate::annotations::load(&doc)
-            .iter()
-            .any(|a| &a.id == id && a.object.text.is_some())
-        {
-            return crate::text_layer::replace(bytes, page, id, expected, block);
+        let mut marks = crate::annotations::load(&doc);
+        if marks.iter().any(|a| &a.id == id && a.object.text.is_some()) {
+            crate::text_layer::update_layer(&mut marks, page, id, expected, block, rotation)?;
+            return crate::annotations::write_parsed(
+                doc,
+                &crate::annotations::page_geometry(bytes)?,
+                &marks,
+                true,
+            );
         }
     }
-    let mut doc = crate::content::editable(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
     ensure!(
         block.selection.runs.len() + block.selection.annotations.len() <= 2000,
@@ -180,6 +149,7 @@ pub fn replace(bytes: &[u8], page: u32, block: &Replacement) -> Result<Vec<u8>> 
     }
     annotations.retain(|a| !ids.contains(&a.id));
     let stripped = crate::content::serialize(&mut doc)?;
+    drop(doc);
     let stripped = if ids.is_empty() {
         stripped
     } else {
@@ -208,6 +178,11 @@ pub fn replace(bytes: &[u8], page: u32, block: &Replacement) -> Result<Vec<u8>> 
     }
     if block.text.trim().is_empty() {
         return Ok(stripped);
+    }
+    // Check the actual replacement and all neighboring runs before
+    // converting native page text to a rotated editable layer.
+    if let Some(angle) = rotation {
+        return crate::text_layer::add_rotated(&stripped, page, block, angle);
     }
     if !block.layout.is_empty() {
         let fallback;

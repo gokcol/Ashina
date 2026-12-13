@@ -1085,9 +1085,9 @@ impl Session {
         self.trim_history_to_budget(budget);
         Ok(())
     }
-    /// Unique PDF and source-image storage in the current document plus both
-    /// directions of history. Shared Arc payloads count once, not once per step.
-    /// This excludes decoder/GPU caches, which the viewer budgets separately.
+    /// Estimate the main payloads across the current, undo and redo states.
+    /// Shared PDFs, images and audio count once. Each snapshot owns its text
+    /// and geometry. This excludes allocator overhead and decoder/GPU caches.
     pub fn retained_bytes(&self) -> usize {
         self.retained_bytes
     }
@@ -1128,17 +1128,38 @@ impl Session {
         states: impl IntoIterator<Item = (&'a Arc<[u8]>, &'a [Annotation])>,
     ) -> usize {
         let mut pdfs = std::collections::HashSet::new();
-        let mut images = std::collections::HashSet::new();
+        let mut blobs = std::collections::HashSet::new();
         let mut total = 0usize;
         for (source, annotations) in states {
             if pdfs.insert(source.as_ptr()) {
                 total = total.saturating_add(source.len());
             }
             for annotation in annotations {
-                if let Kind::Image { png } = &annotation.kind
-                    && images.insert(Arc::as_ptr(png))
-                {
-                    total = total.saturating_add(png.capacity());
+                let mut shared = |data: &Arc<Vec<u8>>| {
+                    if blobs.insert(Arc::as_ptr(data)) {
+                        total = total.saturating_add(data.capacity());
+                    }
+                };
+                if let Some(clip) = &annotation.voice {
+                    shared(&clip.wav);
+                }
+                let owned = match &annotation.kind {
+                    Kind::Image { png } => {
+                        shared(png);
+                        0
+                    }
+                    Kind::Svg { source, .. } => source.len(),
+                    Kind::Ink { strokes } | Kind::Vector { polygons: strokes } => strokes
+                        .iter()
+                        .map(|points| std::mem::size_of_val(points.as_slice()))
+                        .sum(),
+                    Kind::Polygon { points, .. } => std::mem::size_of_val(points.as_slice()),
+                    Kind::Markup { quads, .. } => std::mem::size_of_val(quads.as_slice()),
+                    kind => kind.text().map_or(0, str::len),
+                };
+                total = total.saturating_add(owned);
+                for reply in &annotation.object.review.replies {
+                    total = total.saturating_add(reply.text.len() + reply.author.len());
                 }
             }
         }
@@ -2894,13 +2915,29 @@ pub fn append(bytes: &[u8], annotation: &Annotation) -> Result<Vec<u8>> {
 
 fn write_annotations(bytes: &[u8], annotations: &[Annotation], replace: bool) -> Result<Vec<u8>> {
     ensure!(annotations.len() <= 5000, "Too many annotations");
-    let mut doc = Document::load_mem(bytes)?;
+    let doc = Document::load_mem(bytes)?;
+    let geometry = page_geometry(bytes)?;
+    write_parsed(doc, &geometry, annotations, replace)
+}
+
+/// Keep the same parsed document throughout a text-layer edit. The geometry
+/// and document must come from the same input revision.
+pub(crate) fn write_parsed(
+    mut doc: Document,
+    geometry: &[(Box2, [f64; 6])],
+    annotations: &[Annotation],
+    replace: bool,
+) -> Result<Vec<u8>> {
+    ensure!(annotations.len() <= 5000, "Too many annotations");
     ensure!(
         inspect(&doc).rewritable(),
         "Signed, certified, or encrypted PDFs cannot be rewritten for annotations"
     );
-    let geometry = page_geometry(bytes)?;
     let pages = doc.get_pages();
+    ensure!(
+        pages.len() == geometry.len(),
+        "Page geometry does not match the PDF"
+    );
     for a in annotations {
         a.validate()?;
         ensure!(a.page < geometry.len(), "Annotation page is missing");
@@ -3322,6 +3359,8 @@ fn write_annotations(bytes: &[u8], annotations: &[Annotation], replace: bool) ->
         out.len() <= crate::viewer::MAX_FILE_BYTES as usize,
         "Annotated PDF exceeds the 256 MB limit"
     );
+    // Release the input streams before allocating the independent reopen check.
+    drop(doc);
     let saved = load(&Document::load_mem(&out)?);
     ensure!(
         saved.len() == expected_count,
@@ -3463,6 +3502,59 @@ mod memory_tests {
         session.redo();
         assert_eq!(&*session.source, &replacement);
         assert!(session.retained_bytes() <= budget);
+    }
+
+    #[test]
+    fn voice_history_counts_shared_audio_once_and_releases_replaced_recordings() {
+        let mut mark = Annotation::new(
+            0,
+            [10., 10., 35., 35.],
+            Kind::Note {
+                text: "note".into(),
+            },
+            Style::default(),
+        );
+        let audio = crate::voice::Clip::from_samples(&[1; 16000]).unwrap();
+        let size = audio.wav.capacity();
+        let old = Arc::downgrade(&audio.wav);
+        mark.voice = Some(audio);
+        let mut session = Session::new(vec![0u8; 100].into(), vec![mark.clone()], true);
+        mark.rect[0] += 1.;
+        session.commit(vec![mark.clone()]).unwrap();
+        assert_eq!(session.retained_bytes(), 100 + size + 8);
+        mark.voice = Some(crate::voice::Clip::from_samples(&[2; 16000]).unwrap());
+        session.commit(vec![mark]).unwrap();
+        session.undo();
+        assert_eq!(session.retained_bytes(), 100 + 2 * size + 12);
+        session.redo();
+        session.trim_history_to_budget(100 + size + 4);
+        assert!(old.upgrade().is_none());
+        assert_eq!(session.retained_bytes(), 100 + size + 4);
+        assert!(session.annotations[0].voice.is_some());
+    }
+
+    #[test]
+    fn long_ink_strokes_cannot_accumulate_unbounded_history() {
+        let points: Vec<Point2> = (0..2000).map(|i| [i as f32 / 2000., 0.5]).collect();
+        let size = std::mem::size_of_val(points.as_slice());
+        let mut mark = Annotation::new(
+            0,
+            [10., 10., 100., 100.],
+            Kind::Ink {
+                strokes: vec![points],
+            },
+            Style::default(),
+        );
+        let mut session = Session::new(vec![0u8; 100].into(), vec![], true);
+        for angle in 1..20 {
+            mark.rotation = angle as f32;
+            session.commit(vec![mark.clone()]).unwrap();
+            session.trim_history_to_budget(100 + 3 * size);
+        }
+        assert_eq!(session.past.len(), 2);
+        assert_eq!(session.retained_bytes(), 100 + 3 * size);
+        session.undo();
+        assert_eq!(session.annotations[0].rotation, 18.);
     }
 
     #[test]

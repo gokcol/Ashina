@@ -49,6 +49,8 @@ The corpus directory contains single-line PDFs and a `cases.json` object. Map ea
 
 ## Desktop performance and failure recovery
 
+The [3.6.5 round-trip checks](reliability-3.6.5.md) compare original PDF objects and independently rendered pages through editing, Save As, recovery and a second save. They also exercise 1,000 unique scans and panel shortcuts on a zoomed document.
+
 See the [3.6.4 performance baseline](reliability-3.6.4.md) for the paired comparison, raw samples and the rule for flagging slowdowns. Use a separate profile for each test executable. The [performance workflow](../.github/workflows/performance.yml) builds the previous release and current source on the same runner.
 
 The regular suite runs a workflow on pages sharing the same image. It checks the output page count, rotations, text, metadata and shared image references. A desktop worker processes 50 files, including five damaged inputs and one output name collision. A separate test cancels between processing and publication. All originals and earlier outputs must survive.

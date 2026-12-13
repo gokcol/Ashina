@@ -98,6 +98,40 @@ pub fn add(
     format: &TextFormat,
     spans: &[Span],
 ) -> Result<Vec<u8>> {
+    add_layer(bytes, page, text, rect, size, color, format, spans, 0.)
+}
+
+pub(crate) fn add_rotated(
+    bytes: &[u8],
+    page: u32,
+    block: &crate::text_block::Replacement,
+    angle: f32,
+) -> Result<Vec<u8>> {
+    add_layer(
+        bytes,
+        page,
+        &block.text,
+        block.rect,
+        block.size,
+        block.color,
+        &block.format,
+        &block.spans,
+        angle,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_layer(
+    bytes: &[u8],
+    page: u32,
+    text: &str,
+    rect: [f32; 4],
+    size: f32,
+    color: [f32; 3],
+    format: &TextFormat,
+    spans: &[Span],
+    angle: f32,
+) -> Result<Vec<u8>> {
     let doc = crate::content::editable(bytes)?;
     let geometry = annotations::page_geometry(bytes)?;
     let bounds = geometry
@@ -125,7 +159,21 @@ pub fn add(
             ..Default::default()
         },
     );
-    a.object.text = Some(TextLayer {
+    a.object.text = Some(layer_style(text, size, color, format, spans));
+    a.rotation = angle;
+    marks.push(a);
+    annotations::write_parsed(doc, &geometry, &marks, true)
+}
+// Plain replacements carry the base format with no explicit rich runs.
+// Give them the same full-length span as newly inserted plain text.
+fn layer_style(
+    text: &str,
+    size: f32,
+    color: [f32; 3],
+    format: &TextFormat,
+    spans: &[Span],
+) -> TextLayer {
+    TextLayer {
         base_size: size,
         base_color: color,
         alignment: format.alignment,
@@ -139,10 +187,9 @@ pub fn add(
         } else {
             spans.to_vec()
         },
-    });
-    marks.push(a);
-    annotations::export(bytes, &marks)
+    }
 }
+
 /// Update the same text layer in place; its position relative to other artwork is unchanged.
 pub fn replace(
     bytes: &[u8],
@@ -153,6 +200,18 @@ pub fn replace(
 ) -> Result<Vec<u8>> {
     let doc = crate::content::editable(bytes)?;
     let mut marks = annotations::load(&doc);
+    update_layer(&mut marks, page, id, expected, block, None)?;
+    annotations::write_parsed(doc, &annotations::page_geometry(bytes)?, &marks, true)
+}
+
+pub(crate) fn update_layer(
+    marks: &mut Vec<Annotation>,
+    page: u32,
+    id: &str,
+    expected: &str,
+    block: &crate::text_block::Replacement,
+    rotation: Option<f32>,
+) -> Result<()> {
     let a = marks
         .iter_mut()
         .find(|a| a.id == id)
@@ -174,14 +233,18 @@ pub fn replace(
         a.rect = [x, y, x + w, y + h];
         a.style.font_size = block.size;
         a.style.color = block.color;
-        a.object.text = Some(TextLayer {
-            base_size: block.size,
-            base_color: block.color,
-            spans: block.spans.clone(),
-            alignment: block.format.alignment,
-        });
+        a.object.text = Some(layer_style(
+            &block.text,
+            block.size,
+            block.color,
+            &block.format,
+            &block.spans,
+        ));
+        if let Some(angle) = rotation {
+            a.rotation = angle;
+        }
     }
-    annotations::export(bytes, &marks)
+    Ok(())
 }
 /// A transparent PDF form preserves fonts, Unicode and mixed formatting in other viewers.
 pub(crate) fn embed(doc: &mut lopdf::Document, a: &Annotation) -> Result<(lopdf::ObjectId, f32)> {
