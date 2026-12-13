@@ -2,7 +2,7 @@
 
 Previously named **MyPDF** and **SkyPDF**. The Store listing uses **Ashina**; existing documents, settings and review exchange files remain compatible.
 
-**Release 3.5.0** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.6.0** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -162,7 +162,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 Visible sensitive information must be redacted first. Full cleanup removes search/editability, interactive forms/links and digital signature validity from the sharing copy. Review the exported document before distributing it.
 
-## Automations (desktop development preview)
+## Automations
 
 Open **Tools → Automations** and choose a script by name to preview a copy of your PDF. Star your favorites in **Script Library** to put them first. **Quick Batch** handles up to 50 PDFs. **Record Workflow** turns supported edits into a reusable script. In **Script Editor**, combine visual steps with Rhai, ask for values at run time and test with breakpoints. See the [workflow guide](docs/automations.md) and [function reference](docs/script-functions.md).
 

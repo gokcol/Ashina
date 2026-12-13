@@ -13,8 +13,13 @@ COMPARE TWO VERSIONS
 EDIT AND ORGANIZE
 • Edit supported text, add images and text, adjust table cells and update document properties.
 • Start with a blank page, merge files, split a document, extract pages or drag thumbnails into a new order. Rotate, crop and resize individual pages.
-• Reduce file size, add page numbers and watermarks, or apply common tasks to a batch of PDFs.
 • Export text to Word, Markdown or plain text, and save pages as images.
+
+AUTOMATE REPEATED TASKS
+• Choose a script by name in Tools → Automations. Preview the result on a copy and keep your favorites at the top of the menu.
+• Record supported edits such as rotating pages and updating document properties. Save the steps to reuse on other files.
+• Use Quick Batch to run OCR, add page numbers or watermarks and compress up to 50 PDFs at a time.
+• Customize workflows with visual steps or Rhai scripts. Ask for a date, name or page range each time a workflow runs.
 
 REVIEW WITH OTHERS
 • Highlight passages, attach notes and voice comments, reply in threads and track review status.

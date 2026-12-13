@@ -2,11 +2,11 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **3.5.0** (Mac build **276**) adds visual comparison for scans and graphics, horizontal reading, Book and Grid views, optional page curls and a separate reading position for each PDF.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **3.6.0** (Mac build **279**) adds [Automations](docs/automations.md). Record a workflow, preview it on a copy of a PDF and reuse it across files. Start with built-in scripts or create your own with visual steps and Rhai.
 
-[Ashina 3.5.0 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.5.0) · [Feature guide](FEATURES.md)
+[Ashina 3.6.0 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.6.0) · [Feature guide](FEATURES.md)
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.5.0/Ashina-3.5.0.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.6.0/Ashina-3.6.0.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -50,7 +50,7 @@ Version **1.6.0** adds Graphite, Glacier and Calico visual styles, three icon-co
 
 > Ashina was built with the help of Claude, Anthropic's AI assistant, to make everyday business paperwork easier. It is provided as is, without warranty of any kind: keep copies of important documents and use it at your own risk.
 
-## Automations (desktop development preview)
+## Automations
 
 Open **Tools → Automations** and choose a script by name to preview a copy of your PDF. Star your favorites in **Script Library** to put them first. **Quick Batch** handles up to 50 PDFs. **Record Workflow** turns supported edits into a reusable script. In **Script Editor**, combine visual steps with Rhai, ask for values at run time and test with breakpoints. See the [workflow guide](docs/automations.md) and [function reference](docs/script-functions.md).
 
@@ -60,10 +60,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.5.0) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.6.0) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.5.0-Setup-arm64.exe` or `Ashina-3.5.0-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.5.0-Setup.exe` or `Ashina-3.5.0-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · `Ashina-3.6.0-Setup-arm64.exe` or `Ashina-3.6.0-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · `Ashina-3.6.0-Setup.exe` or `Ashina-3.6.0-windows-x64.zip` for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
