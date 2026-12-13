@@ -30,7 +30,12 @@ pub(super) fn build(
     {
         return None;
     }
-    let cjk = |c: char| matches!(c as u32,0x3000..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7af | 0x20000..=0x323af);
+    // Include Hangul Jamo, halfwidth kana and CJK compatibility ideographs
+    // found in older PDFs as well as precomposed characters.
+    let cjk = |c: char| {
+        matches!(c as u32,0x1100..=0x11ff | 0x3000..=0x31ff | 0x3400..=0x9fff |
+        0xa960..=0xa97f | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xff61..=0xffdc | 0x20000..=0x323af)
+    };
     if !vertical && !text_order::contains_rtl(&draft.text) && !draft.text.chars().any(cjk) {
         return None;
     }
@@ -132,12 +137,10 @@ impl Overlay {
     }
 
     fn offsets(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
-        self.raster.cells.iter().flat_map(|(range, [a, b])| {
-            (range.start..=range.end).map(move |i| {
-                let t = (i - range.start) as f32 / range.len().max(1) as f32;
-                (i, a + (b - a) * t)
-            })
-        })
+        self.raster
+            .cells
+            .iter()
+            .flat_map(|(range, [a, b])| [(range.start, *a), (range.end, *b)])
     }
 
     pub(super) fn interact(&self, ui: &egui::Ui, output: &mut egui::text_edit::TextEditOutput) {
@@ -198,7 +201,10 @@ impl Overlay {
             (vec2(0., -0.85), vec2(0., 0.2))
         };
         if selected.is_empty() {
-            if let Some((_, at)) = self.offsets().find(|(i, _)| *i == cursor.primary.index) {
+            if let Some((_, at)) = self
+                .offsets()
+                .min_by_key(|(i, _)| i.abs_diff(cursor.primary.index))
+            {
                 let p = self.point(at);
                 painter.line_segment(
                     [p + lo * self.em, p + hi * self.em],

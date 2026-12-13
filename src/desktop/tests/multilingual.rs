@@ -489,3 +489,61 @@ fn partial_actual_text_edits_and_unsafe_controls_are_rejected() -> Result<()> {
     inspect(&source, "رقم 123 ABC")?;
     Ok(())
 }
+
+#[test]
+fn saved_multilingual_edit_survives_an_independent_metadata_rewrite() -> Result<()> {
+    use mypdf_milestone0::{file_save, properties};
+    let tmp = tempfile::tempdir()?;
+    let cases = [
+        (printed("رَقْم 123")?, "رَقْم 123", "رَقْم 546"),
+        (printed("שלום (123)")?, "שלום (123)", "שלום (546)"),
+        (printed("رقم 123 ABC")?, "رقم 123 ABC", "رقم 546 ABC"),
+        #[cfg(target_os = "macos")]
+        (
+            cid_page("HeiseiMin-W3", "Japan1", "UniJIS-UCS2-V", "東京支店")?,
+            "東京支店",
+            "大阪支店",
+        ),
+    ];
+    for (i, (original, old, new)) in cases.into_iter().enumerate() {
+        let changed = edit(&original, old, new)?;
+        let file = tmp.path().join(format!("roundtrip-{i}.pdf"));
+        let stamp = file_save::write(&file, &changed, None)?;
+        let reopened = std::fs::read(&file)?;
+        let mut metadata = properties::read(&reopened)?.metadata;
+        metadata.fields[0] = "Round trip".into();
+        file_save::write(
+            &file,
+            &properties::update(&reopened, &metadata)?,
+            Some(stamp),
+        )?;
+        let final_bytes = std::fs::read(&file)?;
+        inspect(&final_bytes, new)?;
+        let render = |b: &[u8]| viewer::render_page(b, 0, 1.);
+        let actual = render(&final_bytes)?;
+        ensure!(render(&original)? != actual, "Edit disappeared: {new}");
+        ensure!(
+            render(&changed)? == actual,
+            "Rendering changed after saving: {new}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn vertical_kana_marks_share_a_cell_after_shaping() -> Result<()> {
+    let text = "か\u{3099}東京";
+    let spans = [mypdf_milestone0::rich_text::Span {
+        range: 0..text.len(),
+        font: None,
+        size: 20.,
+        color: [0.; 3],
+    }];
+    let preview = mypdf_milestone0::unicode_text::preview::line(text, &spans, true, 1.)?;
+    assert_eq!(
+        preview.cells,
+        vec![(0..2, [0., 20.]), (2..3, [20., 40.]), (3..4, [40., 60.])]
+    );
+    Ok(())
+}
