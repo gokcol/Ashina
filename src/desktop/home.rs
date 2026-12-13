@@ -180,6 +180,13 @@ impl Home {
             })
             .unwrap_or_default()
     }
+    pub(super) fn recent_keys(&self) -> impl Iterator<Item = (&Path, i64)> {
+        self.history
+            .iter()
+            .flat_map(|h| &h.entries)
+            .filter(|entry| entry.opened > 0)
+            .map(|entry| (entry.path.as_path(), entry.opened))
+    }
     fn change(&mut self, action: impl FnOnce(&mut History) -> anyhow::Result<()>) {
         if let Some(history) = &mut self.history {
             self.error = action(history).err().map(|e| format!("{e:#}"));

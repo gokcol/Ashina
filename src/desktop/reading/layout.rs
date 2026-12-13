@@ -183,10 +183,45 @@ pub(super) fn arrange(
             rects[start + i] = Rect::from_min_size(pos, dims);
         }
     }
-    Layout { rects, scale, size }
+    let shown = start..start + shown.len();
+    Layout {
+        rects,
+        scale,
+        size,
+        shown,
+        mode,
+    }
 }
 
 impl Layout {
+    /// Narrow a long strip by its monotone leading edges. Facing pages share
+    /// a top but not necessarily a height, so retain the entire preceding row.
+    pub(in crate::desktop) fn intersecting(
+        &self,
+        view: Rect,
+    ) -> impl Iterator<Item = (usize, &Rect)> {
+        let range = match self.mode {
+            PageLayout::Continuous | PageLayout::Facing => {
+                let first = self.rects.partition_point(|r| r.top() < view.top());
+                let end = self.rects.partition_point(|r| r.top() <= view.bottom());
+                let row = if self.mode == PageLayout::Facing {
+                    2
+                } else {
+                    1
+                };
+                first.saturating_sub(row)..end
+            }
+            PageLayout::Horizontal => {
+                self.rects.partition_point(|r| r.right() < view.left())
+                    ..self.rects.partition_point(|r| r.left() <= view.right())
+            }
+            _ => self.shown.clone(),
+        };
+        range
+            .map(|p| (p, &self.rects[p]))
+            .filter(move |(_, r)| r.is_positive() && r.intersects(view))
+    }
+
     pub(in crate::desktop) fn visible_page(
         &self,
         view: Rect,
@@ -208,12 +243,7 @@ impl Layout {
         }
         let mut best = current;
         let mut largest = 0.;
-        for (page, r) in self
-            .rects
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.is_positive() && r.intersects(view))
-        {
+        for (page, r) in self.intersecting(view) {
             let height = r.intersect(view).height();
             if height > largest {
                 best = page;

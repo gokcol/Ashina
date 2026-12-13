@@ -178,6 +178,9 @@ pub fn edited(before: &str, after: &str, spans: &[Span]) -> Vec<Span> {
         .find(|s| s.range.contains(&prefix))
         .or_else(|| spans.last())
         .unwrap();
+    // Source offsets are monotone on both sides of a contiguous edit.
+    // Keep a cursor instead of rescanning thousands of spans per keystroke.
+    let mut remaining = spans;
     let mut out: Vec<Span> = vec![];
     for (i, c) in after.char_indices() {
         let original = if i < prefix {
@@ -188,7 +191,12 @@ pub fn edited(before: &str, after: &str, spans: &[Span]) -> Vec<Span> {
             None
         };
         let style = original
-            .and_then(|i| spans.iter().find(|s| s.range.contains(&i)))
+            .and_then(|i| {
+                while remaining.first().is_some_and(|s| s.range.end <= i) {
+                    remaining = &remaining[1..];
+                }
+                remaining.first().filter(|s| s.range.contains(&i))
+            })
             .unwrap_or(inherit);
         if let Some(last) = out.last_mut()
             && last.range.end == i
@@ -278,11 +286,10 @@ fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Resul
         let style = if let Some(i) = styles.iter().position(|s| s.same_style(span)) {
             i
         } else {
-            let font = span
-                .font
-                .clone()
-                .map(Preferred::File)
-                .unwrap_or(Preferred::File(crate::document::default_font()?));
+            let font = Preferred::File(match &span.font {
+                Some(path) => path.clone(),
+                None => crate::document::default_font()?,
+            });
             writers.push(Writer::new(&font)?);
             styles.push(span.clone());
             styles.len() - 1

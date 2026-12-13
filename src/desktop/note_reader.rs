@@ -549,6 +549,8 @@ mod tests {
                     500.,
                 ));
                 app.tabs[0].document_layout = Some(Arc::new(reading::Layout {
+                    shown: 0..1,
+                    mode: reading::PageLayout::Continuous,
                     rects: vec![Rect::from_min_size(pos2(0., 0.), vec2(500., 500.))],
                     scale: 1.,
                     size: vec2(500., 500.),

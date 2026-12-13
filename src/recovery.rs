@@ -12,7 +12,7 @@ const MAGIC: &[u8; 8] = b"MYPDFRC1";
 const LIMIT: u64 = crate::viewer::MAX_FILE_BYTES;
 const BUDGET: u64 = 2 * 1024 * 1024 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metadata {
     pub original: PathBuf,
     pub revision: u64,
@@ -139,11 +139,18 @@ impl Store {
         );
         Ok(())
     }
-    pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
+    fn open_snapshot(&self, entry: &Entry) -> Result<File> {
         self.owned(&entry.file)?;
         regular(&entry.file)?;
         let mut file = File::open(&entry.file)?;
-        let metadata = header(&mut file)?;
+        ensure!(
+            header(&mut file)? == entry.metadata,
+            "The recovery copy changed after it was listed. It was retained."
+        );
+        Ok(file)
+    }
+    pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
+        let file = self.open_snapshot(entry)?;
         let mut bytes = vec![];
         file.take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(
@@ -151,7 +158,7 @@ impl Store {
             "Invalid recovery PDF"
         );
         ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == metadata.sha256,
+            format!("{:x}", Sha256::digest(&bytes)) == entry.metadata.sha256,
             "Recovery checksum failed; the copy was preserved"
         );
         // An unlocked signed PDF is saved here as an incremental update. The
@@ -214,6 +221,10 @@ impl Store {
         Ok(())
     }
     pub fn remove(&self, entry: &Entry) -> Result<()> {
+        self.owned(&entry.file)?;
+        if entry.file.try_exists()? {
+            drop(self.open_snapshot(entry)?);
+        }
         self.remove_path(&entry.file)
     }
     pub fn clear(&self, id: u64) -> Result<()> {

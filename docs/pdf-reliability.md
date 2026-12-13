@@ -49,6 +49,8 @@ The corpus directory contains single-line PDFs and a `cases.json` object. Map ea
 
 ## Desktop performance and failure recovery
 
+See the [3.6.4 performance baseline](reliability-3.6.4.md) for the paired comparison, raw samples and the rule for flagging slowdowns. Use a separate profile for each test executable. The [performance workflow](../.github/workflows/performance.yml) builds the previous release and current source on the same runner.
+
 The regular suite runs a workflow on pages sharing the same image. It checks the output page count, rotations, text, metadata and shared image references. A desktop worker processes 50 files, including five damaged inputs and one output name collision. A separate test cancels between processing and publication. All originals and earlier outputs must survive.
 
 The protected edit test saves and reopens an encrypted PDF, rejects a stale write and a wrong password, then signs a separate unlocked copy with a synthetic identity. It checks signature integrity and coverage, verifies that the text survived, and checks that both files remain unchanged after disallowed operations. The crash test terminates a child process after committed snapshots. Recovery must return the latest revision of each open tab and omit a tab whose snapshot was cleared.
@@ -58,11 +60,15 @@ Use optimized builds and run these larger checks one at a time.
 ```sh
 cargo test --release --locked --test automation_load large_automation_report -- --ignored --nocapture --test-threads=1
 cargo test --release --locked --bin ashina editor_responsiveness -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --bin ashina desktop_navigation -- --ignored --nocapture --test-threads=1
+cargo test --release --locked --bin ashina repeated_tab_lifetime -- --ignored --nocapture --test-threads=1
 cargo run --release --locked --example history_memory_stress -- --cycles 18 --hold-seconds 0
 ```
 
 - **Automations** runs five passes over a 300-page report with a shared 4096 × 4096 grayscale scan. Each pass numbers the pages, applies a watermark, sets the author and rotates two pages. Elapsed time excludes fixture generation and output validation.
 - **Editor** opens eight 120-page documents with separate 2048 × 2048 scans. Time to readiness includes generating those documents. Each run measures 200 alternating text insertions and backspaces, then 200 drag events. The test checks the edited text and final coordinates after commit. The per-frame times include input handling, layout, tessellation and cache trimming. They exclude native event delivery, GPU presentation and the VM display.
+- **Navigation** indexes a 1,000-page PDF and seven smaller documents. It measures view lookup separately from scrolling and switching between warm tabs.
+- **Session lifetime** opens, edits and closes 200 PDFs in groups of eight and waits for the workers to release all tracked source buffers.
 - **History** cycles image updates and checks the retained history budget, undo, redo and release of the source buffer after closing.
 
 For Mac process memory, run `/usr/bin/time -l` on the compiled test executable with the same filter and test arguments. Running it on Cargo would include compilation. Use the same target, fixture, number of passes and profile when comparing revisions. Report medians from repeated alternating runs and separate native and emulated Windows results.

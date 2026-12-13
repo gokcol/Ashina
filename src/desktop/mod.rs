@@ -784,6 +784,7 @@ impl Viewer {
             }
             self.recovery.clear(self.tabs[index].id);
             self.clear_form_drafts(self.tabs[index].id);
+            self.content.release_tab(self.tabs[index].id);
             let closed_group = self.tabs[index].document_group;
             let was_active = self.active == index;
             self.tabs.remove(index);
@@ -1200,6 +1201,13 @@ impl Viewer {
                     Event::Indexed { page, text } => {
                         tab.text[page] = Some(Arc::new(text));
                         tab.indexed += 1;
+                        tab.search_dirty = true;
+                    }
+                    Event::IndexedBatch { first, pages } => {
+                        tab.indexed += pages.len();
+                        for (page, text) in (first..).zip(pages) {
+                            tab.text[page] = Some(Arc::new(text));
+                        }
                         tab.search_dirty = true;
                     }
                     Event::IndexFinished { limited } => {
@@ -2443,23 +2451,20 @@ impl Viewer {
                         enlarge=layout.rects.iter().position(|r|r.contains(pos-canvas.min.to_vec2()));
                     }
                     let nearby=viewport.expand(if grouped {0.}else{300.});
-                    for (page, rect) in layout.rects.iter().enumerate().filter(|(_, r)| r.is_positive()) {
+                    for (page, rect) in layout.intersecting(nearby) {
                         let size = tab.pages[page];
                         let scale = layout.scale;
-                        if !rect.intersects(nearby) {
-                            continue;
-                        }
                         let page_rect = rect.translate(canvas.min.to_vec2());
                         ui::shadow(ui.painter(), page_rect, 1, 2);
                         ui.painter().rect_filled(page_rect, 0.0, Color32::WHITE);
                         let key =
                             viewer::raster_key(page, size, scale * ctx.pixels_per_point(), false);
-                        let fallback = tab
+                        let fallback = if tab.rasters.contains_key(&key) { Some(key) } else { tab
                             .rasters
                             .keys()
                             .filter(|k| k.page == page && !k.thumbnail)
                             .min_by_key(|k| k.scale.abs_diff(key.scale))
-                            .copied();
+                            .copied() };
                         let settling=tab.last_pinch.is_some_and(|t|t.elapsed()<std::time::Duration::from_millis(120));
                         if !settling || (fallback.is_none() && !tab.pending.iter().any(|k|k.page==page && !k.thumbnail)) { tab.request(key); }
                         if settling { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
@@ -2703,11 +2708,13 @@ impl Viewer {
             .filter_map(|t| t.session.as_ref())
             .map(|s| s.retained_bytes())
             .sum();
+        if retained <= HISTORY_BUDGET {
+            return;
+        }
         // Retain the active document's most recent undo steps for as long as possible.
-        let order: Vec<_> = (0..self.tabs.len())
+        let order = (0..self.tabs.len())
             .filter(|i| *i != self.active)
-            .chain((self.active < self.tabs.len()).then_some(self.active))
-            .collect();
+            .chain((self.active < self.tabs.len()).then_some(self.active));
         for i in order {
             if retained <= HISTORY_BUDGET {
                 break;

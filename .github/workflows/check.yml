@@ -25,6 +25,7 @@ jobs:
           /tmp/mypdf-updater-tests
       - run: cargo fmt --all -- --check
       - run: python scripts/test-release-notes.py
+      - run: python -B scripts/test-performance.py
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test file runs, so one failure does not hide the others.
       - run: cargo test --locked --no-fail-fast

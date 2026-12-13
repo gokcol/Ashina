@@ -38,37 +38,161 @@ pub fn existing(path: &Path) -> Result<Option<Fingerprint>> {
 /// Replace only the version that was opened/last saved (or explicitly selected
 /// for replacement). New paths keep the no-clobber guarantee of other exports.
 pub fn write(path: &Path, bytes: &[u8], expected: Option<Fingerprint>) -> Result<Fingerprint> {
-    let Some(expected) = expected else {
-        crate::write_new(path, bytes)?;
-        return Ok(fingerprint(bytes));
-    };
-    let check = || -> Result<std::fs::Permissions> {
-        let meta = std::fs::symlink_metadata(path)
-            .context("The file is no longer available. Use Save As to choose a destination")?;
-        if !meta.is_file() || meta.file_type().is_symlink() {
-            bail!("The destination changed. Use Save As to choose a destination");
-        }
-        if meta.permissions().readonly() {
-            bail!("The PDF is read-only. Use Save As to save elsewhere");
-        }
-        if existing(path)? != Some(expected) {
-            bail!("The PDF changed outside Ashina. Use Save As to preserve both versions");
-        }
-        Ok(meta.permissions())
-    };
-    let permissions = check()?;
+    publish(path, expected, |file| file.write_all(bytes))?;
+    Ok(fingerprint(bytes))
+}
+
+/// Stage a complete new output beside its destination. Never replace a collision.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    publish(path, None, |file| file.write_all(bytes))
+}
+
+fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Permissions> {
+    let meta = std::fs::symlink_metadata(path)
+        .context("The file is no longer available. Use Save As to choose a destination")?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        bail!("The destination changed. Use Save As to choose a destination");
+    }
+    if meta.permissions().readonly() {
+        bail!("The PDF is read-only. Use Save As to save elsewhere");
+    }
+    if existing(path)? != Some(expected) {
+        bail!("The PDF changed outside Ashina. Use Save As to preserve both versions");
+    }
+    Ok(meta.permissions())
+}
+
+// All fallible staging work happens before the destination is touched. Keep
+// the writer injectable so partial writes exercise the real publication path.
+fn publish(
+    path: &Path,
+    expected: Option<Fingerprint>,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    if expected.is_none() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let permissions = expected
+        .map(|hash| checked_permissions(path, hash))
+        .transpose()?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().set_permissions(permissions)?;
-    temporary.as_file().sync_all()?;
-    // Recheck after export/write, just before the atomic replacement.
-    check()?;
+    write(temporary.as_file_mut()).context("Cannot write the complete temporary file")?;
+    if let Some(mode) = &permissions {
+        temporary.as_file().set_permissions(mode.clone())?;
+    }
     temporary
-        .persist(path)
-        .with_context(|| format!("cannot replace {}", path.display()))?;
-    Ok(fingerprint(bytes))
+        .as_file()
+        .sync_all()
+        .context("Cannot flush the temporary file")?;
+    if let Some(hash) = expected {
+        // Serialize Ashina's final checks and replacements. External programs can
+        // still write between the last filesystem check and rename.
+        static REPLACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = REPLACE.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            Some(checked_permissions(path, hash)?) == permissions,
+            "The PDF permissions changed. Use Save As to preserve both versions"
+        );
+        temporary
+            .persist(path)
+            .with_context(|| format!("cannot replace {}", path.display()))?;
+    } else {
+        temporary.persist_noclobber(path).with_context(|| {
+            format!(
+                "cannot create {}; existing files are preserved",
+                path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::ErrorKind, sync::Barrier};
+
+    #[test]
+    fn partial_writes_never_publish_or_damage_an_existing_file() {
+        for error in [
+            ErrorKind::StorageFull,
+            ErrorKind::WriteZero,
+            ErrorKind::Interrupted,
+        ] {
+            for replace in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let path = tmp.path().join("original.pdf");
+                let original = crate::convert::blank(400., 600.).unwrap();
+                if replace {
+                    fs::write(&path, &original).unwrap();
+                }
+                let baseline = existing(&path).unwrap();
+                let result = publish(&path, baseline, |f| {
+                    f.write_all(b"%PDF-partial")?;
+                    Err(error.into())
+                });
+                assert_eq!(
+                    result
+                        .unwrap_err()
+                        .downcast_ref::<std::io::Error>()
+                        .unwrap()
+                        .kind(),
+                    error
+                );
+                assert_eq!(existing(&path).unwrap(), baseline);
+                assert_eq!(
+                    fs::read_dir(tmp.path()).unwrap().count(),
+                    usize::from(replace)
+                );
+                write(&path, &original, baseline).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn destination_changed_during_staging_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        for replace in [false, true] {
+            let path = dir.path().join(format!("destination-{replace}.pdf"));
+            if replace {
+                fs::write(&path, b"original").unwrap();
+            }
+            let result = publish(&path, existing(&path).unwrap(), |file| {
+                file.write_all(b"mine")?;
+                fs::write(&path, b"external")
+            });
+            assert!(result.is_err());
+            assert_eq!(fs::read(path).unwrap(), b"external");
+        }
+    }
+
+    #[test]
+    fn concurrent_replacements_of_same_baseline_have_one_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.pdf");
+        let hash = write(&path, b"original", None).unwrap();
+        let ready = Barrier::new(2);
+        let save = |bytes: &[u8]| {
+            publish(&path, Some(hash), |f| {
+                f.write_all(bytes)?;
+                ready.wait();
+                Ok(())
+            })
+            .is_ok()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| save(b"first"));
+            let second = save(b"second");
+            (first.join().unwrap(), second)
+        });
+        assert_ne!(a, b);
+        assert_eq!(
+            fs::read(path).unwrap(),
+            if a { "first" } else { "second" }.as_bytes()
+        );
+    }
 }
