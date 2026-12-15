@@ -176,7 +176,11 @@ fn reducing_file_size_shrinks_photos_and_keeps_pages() {
     let with_photo =
         content::add_image(&blank, 1, [40., 40., 555., 426.], &png.into_inner()).unwrap();
     let images_before = content::images(&with_photo, 1).unwrap();
-    for level in compress::Level::ALL {
+    let mut sizes = vec![];
+    for (level, limit) in compress::Level::ALL
+        .into_iter()
+        .zip([2340, 1755, 1170, 936, 702])
+    {
         let (small, report) = compress::reduce(&with_photo, level).unwrap();
         assert!(
             report.after < report.before && report.images >= 1,
@@ -186,7 +190,7 @@ fn reducing_file_size_shrinks_photos_and_keeps_pages() {
         let images = content::images(&small, 1).unwrap();
         assert_eq!(images.len(), images_before.len());
         assert!(
-            images[0].pixels[0] <= 2340,
+            images[0].pixels[0] == limit,
             "{level:?} {:?}",
             images[0].pixels
         );
@@ -195,10 +199,9 @@ fn reducing_file_size_shrinks_photos_and_keeps_pages() {
             "the picture keeps its place"
         );
         viewer::render_page(&small, 0, 0.5).unwrap();
+        sizes.push(small.len());
     }
-    // Smaller levels give smaller files.
-    let size = |level| compress::reduce(&with_photo, level).unwrap().0.len();
-    assert!(size(compress::Level::Small) < size(compress::Level::High));
+    assert!(sizes.windows(2).all(|w| w[0] > w[1]), "{sizes:?}");
 }
 
 #[test]

@@ -49,6 +49,8 @@ The corpus directory contains single-line PDFs and a `cases.json` object. Map ea
 
 ## Desktop performance and failure recovery
 
+The [3.6.7 checks](reliability-3.6.7.md) cover inactive tabs, large workspaces, rendering priority, interrupted saves and 50 successive revisions of signed and unsigned documents.
+
 The [3.6.6 desktop checks](reliability-3.6.6.md) time real window updates and GPU callbacks with synthetic inputs, exercise interrupted saves and repeated edits, and track texture ownership after closing tabs.
 
 The [3.6.5 round-trip checks](reliability-3.6.5.md) compare original PDF objects and independently rendered pages through editing, Save As, recovery and a second save. They also exercise 1,000 unique scans and panel shortcuts on a zoomed document.

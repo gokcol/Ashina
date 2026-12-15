@@ -849,18 +849,38 @@ impl Worker {
                 wake();
             };
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let bytes = match bytes {
-                    Some(bytes) => bytes,
-                    None => {
-                        let (input, hash) =
-                            read_input(path.as_deref().context("Missing PDF input")?)?;
-                        // Publish before either Loaded or PasswordNeeded. Never
-                        // hash a repaired or decrypted copy as the disk version.
-                        let _ = baseline.set(hash);
-                        input
-                    }
-                };
-                run_worker(bytes, &rx, &running, &send, restricted)
+                if let Some(bytes) = bytes {
+                    return run_worker(bytes, &rx, &running, &send, restricted);
+                }
+                let input = read_input(path.as_deref().context("Missing PDF input")?)?;
+                if !running.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                // Hash only the original, immutable disk buffer. For large
+                // scans overlap the checksum with parsing, but never expose
+                // Loaded or PasswordNeeded before the save baseline is ready.
+                if input.len() < 4 * 1024 * 1024 {
+                    let _ = baseline.set(crate::file_save::fingerprint(&input));
+                    return run_worker(input, &rx, &running, &send, restricted);
+                }
+                std::thread::scope(|scope| {
+                    let original = input.clone();
+                    let hash = std::cell::Cell::new(Some(
+                        scope.spawn(move || crate::file_save::fingerprint(&original)),
+                    ));
+                    run_worker(
+                        input,
+                        &rx,
+                        &running,
+                        &|event| {
+                            if let Some(job) = hash.take() {
+                                let _ = baseline.set(job.join().expect("disk fingerprint"));
+                            }
+                            send(event);
+                        },
+                        restricted,
+                    )
+                })
             }));
             match outcome {
                 Ok(Err(e)) => send(Event::Failed(format!("{e:#}"))),
@@ -887,8 +907,7 @@ impl Worker {
     }
 }
 
-fn read_input(path: &Path) -> Result<(Arc<[u8]>, crate::file_save::Fingerprint)> {
-    use sha2::{Digest, Sha256};
+fn read_input(path: &Path) -> Result<Arc<[u8]>> {
     use std::io::Read;
     // Opening a named pipe can block indefinitely. Reject it before open,
     // then check the actual handle as the path may have changed.
@@ -910,16 +929,14 @@ fn read_input(path: &Path) -> Result<(Arc<[u8]>, crate::file_save::Fingerprint)>
     // full-size Vec into Arc<[u8]> briefly held a second copy of large scans.
     let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, metadata.len() as usize).collect();
     let destination = Arc::get_mut(&mut bytes).expect("new document buffer");
-    let mut hash = Sha256::new();
     for chunk in destination.chunks_mut(1024 * 1024) {
         file.read_exact(chunk)
             .context("Could not read the entire PDF")?;
-        hash.update(chunk);
     }
     if file.read(&mut [0])? != 0 {
         bail!("The PDF grew while opening. Try opening it again.");
     }
-    Ok((bytes, hash.finalize().into()))
+    Ok(bytes)
 }
 fn run_worker(
     mut bytes: Arc<[u8]>,

@@ -465,6 +465,7 @@ impl Tab {
             self.rasters.clear();
         }
         self.pending.clear();
+        self.frame_rasters.clear();
         self.render_errors.clear();
         self.text.clear();
         self.hits.clear();

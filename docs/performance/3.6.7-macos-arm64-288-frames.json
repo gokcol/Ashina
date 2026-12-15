@@ -1,0 +1,270 @@
+{
+  "schema": 1,
+  "workload": "desktop_frames_p95",
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "counts": {
+      "scroll_ui_us": 64,
+      "scroll_gpu_done_us": 64,
+      "scroll_interval_us": 63,
+      "tabs_ui_us": 72,
+      "tabs_gpu_done_us": 72,
+      "tabs_interval_us": 71,
+      "typing_ui_us": 64,
+      "typing_gpu_done_us": 64,
+      "typing_interval_us": 63,
+      "drag_ui_us": 64,
+      "drag_gpu_done_us": 64,
+      "drag_interval_us": 63
+    }
+  },
+  "revisions": {
+    "base": {
+      "version": "3.6.6",
+      "bench_sha256": "2853538dee80d3bfab92d4f89755c7ea35a371de3d846c3327d6e216b5f34c3b"
+    },
+    "candidate": {
+      "version": "3.6.7",
+      "bench_sha256": "8e993eee6956048c657aa5a757142c156e43d55ddeec96055d6141e8168a9708"
+    }
+  },
+  "samples": [
+    {
+      "base": {
+        "drag_gpu_done_us": 13000,
+        "drag_interval_us": 11291,
+        "drag_ui_us": 606,
+        "scroll_gpu_done_us": 11549,
+        "scroll_interval_us": 9679,
+        "scroll_ui_us": 227,
+        "tabs_gpu_done_us": 14086,
+        "tabs_interval_us": 9438,
+        "tabs_ui_us": 240,
+        "typing_gpu_done_us": 13643,
+        "typing_interval_us": 11905,
+        "typing_ui_us": 860
+      },
+      "candidate": {
+        "drag_gpu_done_us": 12996,
+        "drag_interval_us": 10999,
+        "drag_ui_us": 565,
+        "scroll_gpu_done_us": 11489,
+        "scroll_interval_us": 9213,
+        "scroll_ui_us": 192,
+        "tabs_gpu_done_us": 13568,
+        "tabs_interval_us": 10027,
+        "tabs_ui_us": 258,
+        "typing_gpu_done_us": 12741,
+        "typing_interval_us": 11556,
+        "typing_ui_us": 756
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 13193,
+        "drag_interval_us": 11609,
+        "drag_ui_us": 563,
+        "scroll_gpu_done_us": 11876,
+        "scroll_interval_us": 9858,
+        "scroll_ui_us": 199,
+        "tabs_gpu_done_us": 13878,
+        "tabs_interval_us": 9878,
+        "tabs_ui_us": 225,
+        "typing_gpu_done_us": 12883,
+        "typing_interval_us": 10970,
+        "typing_ui_us": 687
+      },
+      "base": {
+        "drag_gpu_done_us": 11182,
+        "drag_interval_us": 9820,
+        "drag_ui_us": 539,
+        "scroll_gpu_done_us": 11676,
+        "scroll_interval_us": 10200,
+        "scroll_ui_us": 207,
+        "tabs_gpu_done_us": 13819,
+        "tabs_interval_us": 9913,
+        "tabs_ui_us": 256,
+        "typing_gpu_done_us": 13735,
+        "typing_interval_us": 12566,
+        "typing_ui_us": 775
+      }
+    },
+    {
+      "base": {
+        "drag_gpu_done_us": 11933,
+        "drag_interval_us": 10455,
+        "drag_ui_us": 580,
+        "scroll_gpu_done_us": 11531,
+        "scroll_interval_us": 9248,
+        "scroll_ui_us": 203,
+        "tabs_gpu_done_us": 13563,
+        "tabs_interval_us": 9840,
+        "tabs_ui_us": 244,
+        "typing_gpu_done_us": 14002,
+        "typing_interval_us": 12125,
+        "typing_ui_us": 713
+      },
+      "candidate": {
+        "drag_gpu_done_us": 12939,
+        "drag_interval_us": 11114,
+        "drag_ui_us": 476,
+        "scroll_gpu_done_us": 11080,
+        "scroll_interval_us": 8862,
+        "scroll_ui_us": 198,
+        "tabs_gpu_done_us": 13023,
+        "tabs_interval_us": 8974,
+        "tabs_ui_us": 235,
+        "typing_gpu_done_us": 11620,
+        "typing_interval_us": 10494,
+        "typing_ui_us": 825
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 14274,
+        "drag_interval_us": 12761,
+        "drag_ui_us": 619,
+        "scroll_gpu_done_us": 11821,
+        "scroll_interval_us": 9859,
+        "scroll_ui_us": 197,
+        "tabs_gpu_done_us": 13808,
+        "tabs_interval_us": 9565,
+        "tabs_ui_us": 226,
+        "typing_gpu_done_us": 12515,
+        "typing_interval_us": 10701,
+        "typing_ui_us": 576
+      },
+      "base": {
+        "drag_gpu_done_us": 12461,
+        "drag_interval_us": 10610,
+        "drag_ui_us": 550,
+        "scroll_gpu_done_us": 11614,
+        "scroll_interval_us": 8641,
+        "scroll_ui_us": 197,
+        "tabs_gpu_done_us": 13045,
+        "tabs_interval_us": 9703,
+        "tabs_ui_us": 231,
+        "typing_gpu_done_us": 13318,
+        "typing_interval_us": 11772,
+        "typing_ui_us": 775
+      }
+    },
+    {
+      "base": {
+        "drag_gpu_done_us": 12053,
+        "drag_interval_us": 10026,
+        "drag_ui_us": 501,
+        "scroll_gpu_done_us": 11626,
+        "scroll_interval_us": 8948,
+        "scroll_ui_us": 201,
+        "tabs_gpu_done_us": 13285,
+        "tabs_interval_us": 9768,
+        "tabs_ui_us": 243,
+        "typing_gpu_done_us": 12808,
+        "typing_interval_us": 11125,
+        "typing_ui_us": 730
+      },
+      "candidate": {
+        "drag_gpu_done_us": 12098,
+        "drag_interval_us": 10885,
+        "drag_ui_us": 452,
+        "scroll_gpu_done_us": 11638,
+        "scroll_interval_us": 9584,
+        "scroll_ui_us": 191,
+        "tabs_gpu_done_us": 13191,
+        "tabs_interval_us": 9836,
+        "tabs_ui_us": 218,
+        "typing_gpu_done_us": 13276,
+        "typing_interval_us": 11945,
+        "typing_ui_us": 781
+      }
+    }
+  ],
+  "summary": {
+    "drag_gpu_done_us": {
+      "base": 12053,
+      "candidate": 12996,
+      "change_pct": 7.82,
+      "slower_pairs": 2,
+      "status": "ok"
+    },
+    "drag_interval_us": {
+      "base": 10455,
+      "candidate": 11114,
+      "change_pct": 6.3,
+      "slower_pairs": 2,
+      "status": "ok"
+    },
+    "drag_ui_us": {
+      "base": 550,
+      "candidate": 563,
+      "change_pct": 2.36,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "scroll_gpu_done_us": {
+      "base": 11614,
+      "candidate": 11638,
+      "change_pct": 0.21,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_interval_us": {
+      "base": 9248,
+      "candidate": 9584,
+      "change_pct": 3.63,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "scroll_ui_us": {
+      "base": 203,
+      "candidate": 197,
+      "change_pct": -2.96,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_gpu_done_us": {
+      "base": 13563,
+      "candidate": 13568,
+      "change_pct": 0.04,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_interval_us": {
+      "base": 9768,
+      "candidate": 9836,
+      "change_pct": 0.7,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_ui_us": {
+      "base": 243,
+      "candidate": 226,
+      "change_pct": -7.0,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "typing_gpu_done_us": {
+      "base": 13643,
+      "candidate": 12741,
+      "change_pct": -6.61,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "typing_interval_us": {
+      "base": 11905,
+      "candidate": 10970,
+      "change_pct": -7.85,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "typing_ui_us": {
+      "base": 775,
+      "candidate": 756,
+      "change_pct": -2.45,
+      "slower_pairs": 1,
+      "status": "ok"
+    }
+  }
+}

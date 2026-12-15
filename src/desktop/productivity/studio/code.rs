@@ -37,10 +37,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("Set author", "doc.set_author(\"Review team\");"),
     ("Remove metadata", "doc.remove_metadata();"),
     ("Add watermark", "doc.watermark(\"DRAFT\", 20);"),
-    (
-        "Compress · high / balanced / small",
-        "doc.compress(\"balanced\");",
-    ),
+    ("Compress · balanced", "doc.compress(\"balanced\");"),
 ];
 
 pub(super) fn highlight(ui: &egui::Ui, buffer: &dyn egui::TextBuffer, _: f32) -> Arc<egui::Galley> {

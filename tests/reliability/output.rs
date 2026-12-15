@@ -46,7 +46,7 @@ proptest! {
 
     #[test]
     fn export_and_redaction_preserve_only_intended_content(
-        word in "Private[A-Z]{3,8}", level in 0..3usize, flatten in any::<bool>()
+        word in "Private[A-Z]{3,8}", level in 0..compress::Level::ALL.len(), flatten in any::<bool>()
     ) {
         let cmd = format!("BT /F 14 Tf 30 300 Td ({word}) Tj 0 -100 Td (Keep) Tj ET");
         let original = write(make_pdf(cmd.as_bytes()));

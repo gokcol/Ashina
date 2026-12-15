@@ -152,7 +152,7 @@ These functions are available without the `doc.` prefix. See [how prompts work i
 | `doc.set_author("Team");` | Set or clear the author. |
 | `doc.set_subject("Review");` | Set or clear the subject. |
 | `doc.set_keywords("PDF, review");` | Set or clear keywords. |
-| `doc.compress("balanced");` | Keep the smaller result. Use high, balanced or small. |
+| `doc.compress("balanced");` | Keep the smaller result. Use high, balanced, small, smaller or minimum. |
 
 ## Compare
 

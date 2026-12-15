@@ -32,10 +32,25 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(baseline["schema"], 1)
                 if path in originals:
                     self.assertEqual(len(baseline["samples"]), 7)
-                frames = baseline.get("workload") == "desktop_frames_p95"
-                if frames:
+                workload = baseline.get("workload", "cpu")
+                if workload == perf.FRAME_WORKLOAD:
                     self.assertEqual(baseline["host"]["counts"], perf.FRAME_COUNTS)
-                self.assertEqual(baseline["summary"], perf.compare(baseline["samples"], frames=frames))
+                self.assertEqual(baseline["summary"], perf.compare(baseline["samples"], workload=workload))
+
+    def test_scan_pairs_skip_warmup_and_require_a_complete_correct_run(self):
+        output = ("pages=1000 input_bytes=27830866 loaded_ms=42\nfirst_raster_ms=65\n"
+                  "indexed=1000 rendered=40 closed_ms=800\n" + OK)
+        programs = dict(base="old", candidate="new")
+        with patch.object(perf.subprocess, "check_output", return_value=output) as run:
+            samples = perf.scan_pairs(programs, 5)
+            self.assertEqual([c.args[0][0] for c in run.call_args_list], ["new", "old", "old", "new"] * 3)
+        self.assertEqual(len(samples), 5)
+        self.assertEqual(perf.compare(samples, workload=perf.SCAN_WORKLOAD)["loaded_ms"]["base"], 42)
+        for invalid in (output.replace("40 ", "39 "), output.replace("=65", "=25"),
+                        output.replace(OK, ""), output + output):
+            with patch.object(perf.subprocess, "check_output", return_value=invalid):
+                with self.assertRaises(ValueError):
+                    perf.scan_pairs(programs, 1)
 
     def test_window_series_rejects_missing_duplicate_and_invalid_frames(self):
         output = "".join(f"{k} n={n} p50=10 p95=22 p99=30 max=40 over_60hz_budget=0\n"

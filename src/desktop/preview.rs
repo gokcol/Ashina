@@ -707,6 +707,8 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         } else {
             bytes
         }
+    } else if collection == "ReduceSize" {
+        shrink::tests::sample_pdf()
     } else if collection == "SignFields" {
         use mypdf_milestone0::form_design::{self, FieldType, Properties};
         let mut pdf = source;
@@ -1208,7 +1210,12 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     }
     if collection == "ReduceSize" {
         app.protect = None;
-        app.shrink = Some(mypdf_milestone0::compress::Level::Medium);
+        app.request_shrink();
+        while !app.shrink.as_ref().unwrap().ready() {
+            assert!(std::time::Instant::now() < deadline);
+            preview.capture(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     if collection == "Watermark" {
         app.link_confirm = None;

@@ -728,7 +728,9 @@ impl State {
                     ui.colored_label(theme::success(), "Password protected");
                 } else if ui
                     .add_enabled(can_open, ActionButton::new(Icon::Document, "Open in tab"))
-                    .on_disabled_hover_text("Close a tab before opening another PDF (16-tab limit)")
+                    .on_disabled_hover_text(
+                        "Close a tab or change the tab limit in Settings → Appearance",
+                    )
                     .on_hover_text("Open the result as a new unsaved PDF")
                     .clicked()
                 {

@@ -2,8 +2,17 @@
 use super::*;
 use mypdf_milestone0::home::ReadingState;
 use serde::{Deserialize, Serialize};
+const DEFAULT_TAB_LIMIT: usize = 32;
+pub(super) const MAX_TAB_LIMIT: usize = 64;
+const GROUP_TIP_THRESHOLD: usize = 10;
+
+mod inactive;
+pub(super) use inactive::timestamp;
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct SavedTab {
+    #[serde(default)]
+    pub last_used: u64,
     pub path: PathBuf,
     pub view: ReadingState,
     #[serde(default)]
@@ -13,6 +22,9 @@ pub(super) struct SavedTab {
 #[serde(default)]
 struct Saved {
     enabled: bool,
+    tab_limit: usize,
+    group_tip_seen: bool,
+    inactive: inactive::Policy,
     tabs: Vec<SavedTab>,
     active: Option<PathBuf>,
     home: bool,
@@ -27,6 +39,9 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             enabled: true,
+            tab_limit: DEFAULT_TAB_LIMIT,
+            group_tip_seen: false,
+            inactive: Default::default(),
             tabs: vec![],
             active: None,
             home: true,
@@ -42,6 +57,10 @@ impl Default for Saved {
 pub(super) struct State {
     pub root: PathBuf,
     saved: Saved,
+    tab_limit: usize,
+    group_tip_seen: bool,
+    group_tip_until: Option<f64>,
+    inactive: inactive::Tracker,
     last: Option<std::time::Instant>,
     pub closed: Vec<SavedTab>,
     pub options: bool,
@@ -50,6 +69,59 @@ pub(super) struct State {
     _temporary: tempfile::TempDir,
 }
 impl State {
+    pub(super) fn can_open(&self, count: usize) -> bool {
+        count < self.tab_limit
+    }
+
+    pub(super) fn limit_message(&self) -> String {
+        format!(
+            "Tab limit reached ({}). Close a tab or change the limit in Settings → Appearance.",
+            self.tab_limit
+        )
+    }
+
+    pub(super) fn set_tab_limit(&mut self, value: usize) {
+        self.tab_limit = value.clamp(1, MAX_TAB_LIMIT);
+    }
+
+    pub(super) fn tab_settings(&mut self, ui: &mut egui::Ui, count: usize) {
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Maximum open tabs");
+            let mut value = self.tab_limit;
+            if ui
+                .add(egui::Slider::new(&mut value, 1..=MAX_TAB_LIMIT).integer())
+                .labelled_by(label.id)
+                .changed()
+            {
+                self.set_tab_limit(value);
+            }
+            if self.tab_limit != DEFAULT_TAB_LIMIT && ui.small_button("Reset to 32").clicked() {
+                self.tab_limit = DEFAULT_TAB_LIMIT;
+            }
+        });
+        if count > self.tab_limit {
+            ui.weak("Open tabs stay open. Close some tabs before opening more.");
+        } else {
+            ui.weak("Applies across all tab groups. More open PDFs use more memory.");
+        }
+        ui.add_space(6.);
+        self.inactive.settings(ui);
+    }
+
+    // Only mark this as seen when the status bar has room and no other
+    // message needs it. Persist the flag in the normal workspace checkpoint.
+    pub(super) fn show_group_tip(&mut self, count: usize, now: f64) -> bool {
+        if count < GROUP_TIP_THRESHOLD {
+            self.group_tip_until = None;
+            return false;
+        }
+        if !self.group_tip_seen {
+            self.group_tip_seen = true;
+            self.group_tip_until = Some(now + 12.);
+        }
+        self.group_tip_until.is_some_and(|until| now < until)
+    }
+
     pub(super) fn restore_panels(&self, ctx: &egui::Context) {
         self.saved.panels.restore(ctx);
     }
@@ -65,7 +137,8 @@ impl State {
         let root = mypdf_milestone0::assets::data_directory();
         let (saved, error) = match preferences::load::<Saved>(&root, "workspace.json") {
             Ok(mut s) => {
-                s.tabs.truncate(16);
+                s.tab_limit = s.tab_limit.clamp(1, MAX_TAB_LIMIT);
+                s.tabs.truncate(MAX_TAB_LIMIT);
                 s.tabs.retain(|t| t.path.is_absolute() && t.view.valid());
                 (s, None)
             }
@@ -73,6 +146,10 @@ impl State {
         };
         Self {
             root,
+            tab_limit: saved.tab_limit,
+            group_tip_seen: saved.group_tip_seen,
+            group_tip_until: None,
+            inactive: inactive::Tracker::new(saved.inactive),
             saved,
             last: None,
             closed: vec![],
@@ -110,12 +187,27 @@ impl Viewer {
         }
         let saved = self.workspace.saved.clone();
         let mut missing = 0;
-        for entry in saved.tabs {
-            if entry.path.is_file() {
-                self.restore_tab(entry, ctx);
-            } else {
-                missing += 1;
-            }
+        let mut available: Vec<_> = saved
+            .tabs
+            .into_iter()
+            .filter(|entry| {
+                let found = entry.path.is_file();
+                missing += usize::from(!found);
+                found
+            })
+            .collect();
+        // A reduced limit must not displace the last active document.
+        let limit = self.workspace.tab_limit;
+        let skipped = available.len().saturating_sub(limit);
+        if let Some(i) = available
+            .iter()
+            .position(|t| Some(&t.path) == saved.active.as_ref())
+            && i >= limit
+        {
+            available.swap(i, limit - 1);
+        }
+        for entry in available.into_iter().take(limit) {
+            self.restore_tab(entry, ctx);
         }
         if let Some(i) = self
             .tabs
@@ -144,7 +236,14 @@ impl Viewer {
         self.sidebar = saved.sidebar;
         self.inspector = saved.inspector;
         self.outline = saved.outline;
-        if missing > 0 {
+        if skipped > 0 {
+            self.status = Some((
+                format!(
+                    "Restored {limit} tabs. Skipped {skipped} because of the tab limit in Settings → Appearance."
+                ),
+                false,
+            ));
+        } else if missing > 0 {
             self.status = Some((
                 format!("Restored workspace; {missing} unavailable file(s) were skipped"),
                 false,
@@ -154,6 +253,9 @@ impl Viewer {
     fn restore_tab(&mut self, entry: SavedTab, ctx: &egui::Context) {
         self.open(entry.path.clone(), ctx);
         if let Some(t) = self.tabs.iter_mut().find(|t| t.path == entry.path) {
+            if entry.last_used != 0 {
+                t.last_used = entry.last_used.min(timestamp());
+            }
             t.document_group = if self
                 .tab_controls
                 .groups
@@ -171,8 +273,8 @@ impl Viewer {
         }
     }
     pub(super) fn reopen_closed(&mut self, ctx: &egui::Context) {
-        if self.tabs.len() >= 16 {
-            self.status = Some(("Close a tab before reopening another".into(), true));
+        if !self.workspace.can_open(self.tabs.len()) {
+            self.status = Some((self.workspace.limit_message(), true));
             return;
         }
         if let Some(entry) = self.workspace.closed.pop() {
@@ -210,6 +312,9 @@ impl Viewer {
         self.sync_tab_group();
         let next = Saved {
             enabled: self.workspace.saved.enabled,
+            tab_limit: self.workspace.tab_limit,
+            group_tip_seen: self.workspace.group_tip_seen,
+            inactive: self.workspace.inactive.policy,
             tabs: self
                 .tabs
                 .iter()
@@ -217,6 +322,7 @@ impl Viewer {
                 // file queries on the UI thread during the periodic checkpoint.
                 .filter(|t| t.has_destination && t.path.is_absolute())
                 .map(|t| SavedTab {
+                    last_used: t.last_used,
                     document_group: t.document_group,
                     path: t.path.clone(),
                     view: t.view_preferences.for_reopen(),
@@ -249,6 +355,7 @@ impl Viewer {
                 let mut saved=self.workspace.saved.clone();saved.enabled=enabled;
                 match preferences::save(&self.workspace.root,"workspace.json",&saved) {Ok(())=>self.workspace.saved=saved,Err(e)=>self.workspace.error=Some(e.to_string())}
             }
+            self.workspace.tab_settings(ui, self.tabs.len());
             ui.weak("Remembers tabs, reading positions and panels locally.\nUnsaved changes remain in Document Recovery.");
             if ui.add_enabled(!self.workspace.closed.is_empty(),ActionButton::new(Icon::Undo,"Reopen Closed Tab")).clicked(){self.reopen_closed(ctx);}
             if let Some(error)=&self.workspace.error {ui.colored_label(theme::danger(),error);}
@@ -260,6 +367,72 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn limits_are_global_and_lowering_one_never_discards_open_edits() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let legacy: Saved = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(legacy.tab_limit, 32);
+        assert!(!legacy.group_tip_seen);
+        assert!(app.workspace.can_open(31));
+        assert!(!app.workspace.can_open(32));
+        app.workspace.set_tab_limit(99);
+        assert!(app.workspace.can_open(63));
+        assert!(!app.workspace.can_open(64));
+        app.workspace.set_tab_limit(2);
+        app.new_blank(&ctx);
+        app.tabs[0].document_group = 1;
+        app.new_blank(&ctx);
+        app.workspace.set_tab_limit(0);
+        assert!(app.workspace.can_open(0));
+        assert!(!app.workspace.can_open(1));
+        let paths: Vec<_> = app.tabs.iter().map(|t| t.path.clone()).collect();
+        assert_eq!(paths.len(), 2);
+        app.new_blank(&ctx);
+        assert!(app.status.as_ref().unwrap().1);
+        assert!(app.tabs.iter().map(|t| &t.path).eq(&paths));
+        app.open(paths[0].clone(), &ctx);
+        assert_eq!(app.active, 0, "existing tabs can still be activated");
+        app.workspace.set_tab_limit(3);
+        app.new_blank(&ctx);
+        assert_eq!(app.tabs.len(), 3);
+    }
+
+    #[test]
+    fn tab_tip_and_limit_survive_relaunch_and_restore_prefers_the_active_file() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        assert!(!app.workspace.show_group_tip(9, 0.));
+        assert!(app.workspace.show_group_tip(10, 1.));
+        assert!(app.workspace.show_group_tip(12, 2.));
+        assert!(!app.workspace.show_group_tip(11, 14.));
+        assert!(!app.workspace.show_group_tip(9, 15.));
+        assert!(!app.workspace.show_group_tip(10, 16.));
+        let root = tempfile::tempdir().unwrap();
+        let input = mypdf_milestone0::convert::blank(400., 600.).unwrap();
+        for i in 0..18 {
+            let path = root.path().join(format!("session-{i}.pdf"));
+            std::fs::write(&path, &input).unwrap();
+            app.open(path, &ctx);
+        }
+        assert_eq!(app.tabs.len(), 18);
+        let last = app.tabs[17].path.clone();
+        app.workspace.set_tab_limit(3);
+        app.remember_workspace(&ctx);
+        let saved: Saved = preferences::load(&app.workspace.root, "workspace.json").unwrap();
+        assert!(saved.group_tip_seen);
+        assert_eq!(saved.tab_limit, 3);
+        assert_eq!(saved.tabs.len(), 18);
+        let mut reopened = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        reopened.workspace.tab_limit = saved.tab_limit;
+        reopened.workspace.group_tip_seen = saved.group_tip_seen;
+        reopened.workspace.saved = saved;
+        reopened.restore_workspace(&ctx);
+        assert!(!reopened.workspace.show_group_tip(10, 0.));
+        assert_eq!(reopened.tabs.len(), 3);
+        assert_eq!(reopened.tabs[reopened.active].path, last);
+    }
+
     #[test]
     fn grouped_workspace_round_trips_order_membership_and_active_documents() {
         let ctx = egui::Context::default();

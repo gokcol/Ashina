@@ -219,6 +219,47 @@ fn pointer_touch_and_keyboard_toggle_each_panel_without_moving_the_document() {
 }
 
 #[test]
+fn document_view_wins_over_earlier_sidebar_and_skipped_page_requests() {
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.open_memory(
+        "queue.pdf".into(),
+        content::edit_benchmark::load_pdf::report(12, 20),
+        &ctx,
+    );
+    app.sidebar = false;
+    until(&mut app, &ctx, |a| {
+        a.tabs[0].index_done && a.tabs[0].pending.is_empty()
+    });
+    let tab = &mut app.tabs[0];
+    tab.rasters.clear();
+    let key = |page, thumbnail| RasterKey {
+        page,
+        scale: 20,
+        thumbnail,
+    };
+    for page in 0..8 {
+        tab.want_raster(key(page, true), RasterPriority::Thumbnail);
+    }
+    tab.want_raster(key(8, false), RasterPriority::Nearby);
+    tab.want_raster(key(9, false), RasterPriority::Visible);
+    tab.submit_rasters();
+    assert_eq!(tab.pending, HashSet::from([key(9, false), key(0, true)]));
+    assert!(tab.frame_rasters.is_empty());
+    // While the worker is busy, discard intermediate requests. Only the
+    // final page will be resubmitted on its next repaint.
+    tab.want_raster(key(10, false), RasterPriority::Visible);
+    tab.submit_rasters();
+    until(&mut app, &ctx, |a| a.tabs[0].pending.is_empty());
+    let tab = &mut app.tabs[0];
+    tab.want_raster(key(11, false), RasterPriority::Visible);
+    tab.submit_rasters();
+    until(&mut app, &ctx, |a| a.tabs[0].pending.is_empty());
+    assert!(app.tabs[0].rasters.contains_key(&key(11, false)));
+    assert!(!app.tabs[0].rasters.contains_key(&key(10, false)));
+}
+
+#[test]
 fn rapid_zoom_coalesces_pending_renders_but_keeps_thumbnail_and_final_scale() {
     let ctx = egui::Context::default();
     let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
@@ -244,4 +285,100 @@ fn rapid_zoom_coalesces_pending_renders_but_keeps_thumbnail_and_final_scale() {
         a.tabs[0].rasters.contains_key(&key(140, false))
     });
     assert!(app.tabs[0].rasters.contains_key(&key(20, true)));
+}
+
+/// Exercise a user-selected 50-tab limit in a single viewer. Only the
+/// egui clock is accelerated. Worker deadlines and lifetimes use real time.
+#[test]
+#[ignore = "accelerated two-hour desktop stress test, use --release"]
+fn fifty_documents_over_two_hours_of_ui_time() {
+    use mypdf_milestone0::annotations::{Annotation, Kind};
+    let input = content::edit_benchmark::load_pdf::report(20, 512);
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.workspace.set_tab_limit(50);
+    app.sidebar = true;
+    app.inspector = false;
+    for index in 0..50 {
+        app.open_memory(format!("session-{index}.pdf").into(), input.clone(), &ctx);
+    }
+    assert_eq!(app.tabs.len(), 50);
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut sources = Vec::new();
+    while app.tabs.iter().any(|t| !t.index_done) {
+        app.events(&ctx);
+        assert!(Instant::now() < deadline, "index timeout");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for tab in &app.tabs {
+        sources.push(Arc::downgrade(&tab.session.as_ref().unwrap().source));
+    }
+    assert_eq!(sources.len(), 50);
+    for minute in 0..=120 {
+        app.active = minute % app.tabs.len();
+        let tab = &mut app.tabs[app.active];
+        tab.set_zoom(Zoom::Scale(if (minute / 50) % 2 == 0 { 0.9 } else { 1.2 }));
+        tab.jump(minute % tab.pages.len());
+        let session = tab.session.as_mut().unwrap();
+        let mark = Annotation::new(
+            tab.page,
+            [10., 20., 60., 70.],
+            Kind::Rectangle,
+            Default::default(),
+        );
+        session.commit(vec![mark.clone()]).unwrap();
+        session.undo();
+        session.redo();
+        assert_eq!(session.annotations, [mark]);
+        session.undo();
+        assert!(session.annotations.is_empty());
+        let _ = ctx.run(
+            egui::RawInput {
+                time: Some((minute * 60) as f64),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 760.))),
+                ..Default::default()
+            },
+            |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+        );
+        assert!(
+            app.tabs
+                .iter()
+                .all(|t| t.render_errors.is_empty() && t.pending.len() <= 2)
+        );
+        assert!(Instant::now() < deadline, "navigation timeout");
+    }
+    let mut released = 0;
+    {
+        while app.tabs.iter().any(|t| !t.pending.is_empty()) {
+            app.events(&ctx);
+            assert!(Instant::now() < deadline, "render timeout");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ids: Vec<_> = app
+            .tabs
+            .iter()
+            .flat_map(|tab| {
+                assert!(tab.rasters.keys().any(|k| !k.thumbnail));
+                tab.rasters.values().map(|r| r.texture.id())
+            })
+            .collect();
+        while !app.tabs.is_empty() {
+            app.close(app.active);
+        }
+        app.trim_cache();
+        let delta = ctx.run(Default::default(), |_| {}).textures_delta;
+        let manager = ctx.tex_manager();
+        for id in ids {
+            assert!(manager.read().meta(id).is_none() && delta.free.contains(&id));
+            released += 1;
+        }
+        assert_eq!(app.editor.image_cache_bytes(), 0);
+    }
+    while sources.iter().any(|s| s.strong_count() > 0) {
+        assert!(Instant::now() < deadline, "source retained after close");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    println!(
+        "documents_closed=50 minutes_simulated=120 textures_released={released} sources_retained=0"
+    );
 }

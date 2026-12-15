@@ -187,7 +187,7 @@ api! {
     set_author(author:str), "\"Team\"", "Set or clear the author.", |d| d.metadata(1,author);
     set_subject(subject:str), "\"Review\"", "Set or clear the subject.", |d| d.metadata(2,subject);
     set_keywords(keywords:str), "\"PDF, review\"", "Set or clear keywords.", |d| d.metadata(3,keywords);
-    compress(quality:str), "\"balanced\"", "Keep the smaller result. Use high, balanced or small.", |d| d.compress(quality);
+    compress(quality:str), "\"balanced\"", "Keep the smaller result. Use high, balanced, small, smaller or minimum.", |d| d.compress(quality);
 }
 "Compare" {
     compare_text() -> i64, "", "Compare words against the reference PDF. Returns changed groups and logs a summary. OCR scans first.", |d| d.compare(false);

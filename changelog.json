@@ -2,6 +2,19 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.6.7",
+      "changes": [
+        "Open up to 32 tabs by default. Choose a limit from 1 to 64 in Settings → Appearance. A one-time tip at ten tabs explains how to group documents.",
+        "Optionally close inactive saved tabs after a number of days you choose. This is off by default and never deletes files.",
+        "Choose from five compression levels and see the resulting size and savings before applying Reduce File Size.",
+        "Read form fields in PDFs that include an invisible digital signature.",
+        "Switch quickly between documents using cached page previews. Full detail returns when you stop. Tabs with the same filename stay distinguishable after renaming or moving them.",
+        "Prioritize visible pages over sidebar thumbnails and skip queued pages you have scrolled past. Check large files for saving while the PDF opens.",
+        "Verify the contents of the temporary file before publishing a save or export. Keep the original if verification fails.",
+        "Reduce repeated work when trimming undo history in long editing sessions."
+      ]
+    },
+    {
       "version": "3.6.6",
       "changes": [
         "Reduce Windows drawing latency while typing, dragging and scrolling. Skip hidden background layers when Windows renders pages on the CPU.",

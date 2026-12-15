@@ -333,7 +333,7 @@ pub(super) enum Edit {
         rect: [f32; 4],
         layout: mypdf_milestone0::form_layout::Layout,
     },
-    ReduceSize(mypdf_milestone0::compress::Level),
+    ReduceSize(super::shrink::Prepared),
     Watermark(mypdf_milestone0::watermark::Watermark),
     RemoveWatermarks,
     RecognizeText(Arc<super::recognize::Progress>),
@@ -1507,7 +1507,7 @@ impl Viewer {
                     }
                     // The worker owns an Arc for the entire transaction. Borrow the
                     // original PDF until an edit actually needs a writable copy.
-                    let bytes = if revision == 0 {
+                    let bytes = if revision == 0 || matches!(edit, Edit::ReduceSize(_)) {
                         std::borrow::Cow::Borrowed(source.as_ref())
                     } else {
                         std::borrow::Cow::Owned(mypdf_milestone0::annotations::export(&source, &annotations)?)
@@ -1695,14 +1695,9 @@ impl Viewer {
                             progress.finish(r);
                             bytes
                         }
-                        Edit::ReduceSize(level) => {
-                            let (bytes, r) = mypdf_milestone0::compress::reduce(&bytes, level)?;
-                            note = Some(format!(
-                                "Reduced from {} to {} ({}% smaller) • Save to keep it",
-                                super::shrink::size(r.before),
-                                super::shrink::size(r.after),
-                                100 - r.after * 100 / r.before.max(1)
-                            ));
+                        Edit::ReduceSize(prepared) => {
+                            let (bytes, message) = prepared.apply((id, revision))?;
+                            note = Some(message);
                             bytes
                         }
                         Edit::InsertLayout { page, rect, layout } => {
@@ -2036,8 +2031,8 @@ impl Viewer {
         }
     }
     pub(super) fn new_blank(&mut self, ctx: &egui::Context) {
-        if self.tabs.len() >= 16 {
-            self.status = Some(("Close a tab before creating another PDF.".into(), true));
+        if !self.workspace.can_open(self.tabs.len()) {
+            self.status = Some((self.workspace.limit_message(), true));
             return;
         }
         match convert::blank(

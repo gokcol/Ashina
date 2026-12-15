@@ -97,15 +97,25 @@ pub enum Quality {
     High,
     Balanced,
     Small,
+    Smaller,
+    Minimum,
 }
 
 impl Quality {
-    pub const ALL: [Self; 3] = [Self::High, Self::Balanced, Self::Small];
+    pub const ALL: [Self; 5] = [
+        Self::High,
+        Self::Balanced,
+        Self::Small,
+        Self::Smaller,
+        Self::Minimum,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::High => "high",
             Self::Balanced => "balanced",
             Self::Small => "small",
+            Self::Smaller => "smaller",
+            Self::Minimum => "minimum",
         }
     }
     pub fn level(self) -> compress::Level {
@@ -113,6 +123,8 @@ impl Quality {
             Self::High => compress::Level::High,
             Self::Balanced => compress::Level::Medium,
             Self::Small => compress::Level::Small,
+            Self::Smaller => compress::Level::Smaller,
+            Self::Minimum => compress::Level::Minimum,
         }
     }
 }

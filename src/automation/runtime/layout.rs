@@ -212,7 +212,7 @@ impl Document {
         let quality = Quality::ALL
             .into_iter()
             .find(|q| q.name() == quality)
-            .context("Use high, balanced or small")?;
+            .context("Use high, balanced, small, smaller or minimum")?;
         if let Some((bytes, _)) = crate::compress::reduce_if_smaller(&self.bytes, quality.level())?
         {
             self.change("Compressed PDF", bytes)?;

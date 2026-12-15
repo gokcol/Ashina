@@ -1121,23 +1121,30 @@ impl Session {
     /// Evict the oldest undo / most distant redo states. The current document
     /// is never discarded, even when it alone exceeds the requested budget.
     pub fn trim_history_to_budget(&mut self, budget: usize) {
-        // Shared payloads can make old states effectively free. If the current
-        // document alone is too large, removing those states would not help.
-        self.retained_bytes = self.history_bytes();
-        if self.retained_bytes <= budget && self.past.len() + self.future.len() <= 100 {
-            return;
-        }
-        let budget = budget.max(self.current_retained_bytes());
-        while self.past.len() + self.future.len() > 100 || self.retained_bytes > budget {
-            if !self.past.is_empty() {
-                self.past.remove(0);
-            } else if !self.future.is_empty() {
-                self.future.remove(0);
-            } else {
-                break;
-            }
-            self.retained_bytes = self.history_bytes();
-        }
+        // Measure in retention order, sharing the PDF and blob sets across
+        // all snapshots. Recounting the remaining history after each eviction
+        // made a large trim quadratic. Keep the current state unconditionally,
+        // then the nearest redo steps, then the most recent undo steps.
+        let states = std::iter::once((&self.source, self.annotations.as_slice())).chain(
+            self.future
+                .iter()
+                .rev()
+                .chain(self.past.iter().rev())
+                .map(|s| (&s.source, s.annotations.as_slice())),
+        );
+        let (keep, bytes) = {
+            let mut costs = Self::cumulative_bytes(states);
+            let current = costs.next().expect("current document");
+            let limit = budget.max(current);
+            costs
+                .take(100)
+                .take_while(|&cost| cost <= limit)
+                .fold((0, current), |(n, _), cost| (n + 1, cost))
+        };
+        let redo = self.future.len().min(keep);
+        self.future.drain(..self.future.len() - redo);
+        self.past.drain(..self.past.len() - (keep - redo));
+        self.retained_bytes = bytes;
     }
     fn history_bytes(&self) -> usize {
         Self::buffer_bytes(
@@ -1152,10 +1159,17 @@ impl Session {
     fn buffer_bytes<'a>(
         states: impl IntoIterator<Item = (&'a Arc<[u8]>, &'a [Annotation])>,
     ) -> usize {
+        Self::cumulative_bytes(states.into_iter())
+            .last()
+            .unwrap_or(0)
+    }
+    fn cumulative_bytes<'a>(
+        states: impl Iterator<Item = (&'a Arc<[u8]>, &'a [Annotation])>,
+    ) -> impl Iterator<Item = usize> {
         let mut pdfs = std::collections::HashSet::new();
         let mut blobs = std::collections::HashSet::new();
         let mut total = 0usize;
-        for (source, annotations) in states {
+        states.map(move |(source, annotations)| {
             if pdfs.insert(source.as_ptr()) {
                 total = total.saturating_add(source.len());
             }
@@ -1190,8 +1204,8 @@ impl Session {
                     total = total.saturating_add(reply.text.len() + reply.author.len());
                 }
             }
-        }
-        total
+            total
+        })
     }
     pub fn undo(&mut self) {
         if let Some(previous) = self.past.pop() {
@@ -3467,6 +3481,43 @@ mod memory_tests {
         for _ in 0..6 {
             session.redo();
             assert_eq!(session.history_bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn one_pass_history_trim_matches_stepwise_eviction() {
+        let marks: Vec<_> = (0..6).map(image).collect();
+        for undone in [0, 1, 8, 20, 30] {
+            for budget in [0, 100, 5000, 10000, 32000, 100000] {
+                let mut session = Session::new(vec![0u8; 100].into(), vec![], true);
+                for i in 0..30 {
+                    let mut mark = marks[(i * 7) % marks.len()].clone();
+                    mark.rotation = i as f32;
+                    session.commit(vec![mark]).unwrap();
+                }
+                for _ in 0..undone {
+                    session.undo();
+                }
+                let current = session.revision();
+                let mut reference =
+                    Session::new(session.source.clone(), session.annotations.clone(), true);
+                reference.past = session.past.clone();
+                reference.future = session.future.clone();
+                let floor = reference.current_retained_bytes();
+                while reference.history_bytes() > budget.max(floor) {
+                    if !reference.past.is_empty() {
+                        reference.past.remove(0);
+                    } else {
+                        reference.future.remove(0);
+                    }
+                }
+                session.trim_history_to_budget(budget);
+                assert_eq!(session.revision(), current);
+                assert_eq!(session.past.len(), reference.past.len());
+                assert_eq!(session.future.len(), reference.future.len());
+                assert_eq!(session.retained_bytes(), reference.history_bytes());
+                assert_eq!(session.retained_bytes(), session.history_bytes());
+            }
         }
     }
 

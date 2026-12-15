@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::Path,
 };
 
@@ -39,7 +39,7 @@ pub fn existing(path: &Path) -> Result<Option<Fingerprint>> {
 /// for replacement). New paths keep the no-clobber guarantee of other exports.
 pub fn write(path: &Path, bytes: &[u8], expected: Option<Fingerprint>) -> Result<Fingerprint> {
     check_output_size(bytes.len() as u64)?;
-    publish(path, expected, bytes.len(), |file| file.write_all(bytes))?;
+    publish(path, expected, bytes, |file| file.write_all(bytes))?;
     Ok(fingerprint(bytes))
 }
 
@@ -57,7 +57,7 @@ fn check_output_size(length: u64) -> Result<()> {
 
 /// Stage a complete new output beside its destination. Never replace a collision.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    publish(path, None, bytes.len(), |file| file.write_all(bytes))
+    publish(path, None, bytes, |file| file.write_all(bytes))
 }
 
 fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Permissions> {
@@ -80,7 +80,7 @@ fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Pe
 fn publish(
     path: &Path,
     expected: Option<Fingerprint>,
-    length: usize,
+    bytes: &[u8],
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<()> {
     let parent = path
@@ -103,9 +103,25 @@ fn publish(
         .sync_all()
         .context("Cannot flush the temporary file")?;
     ensure!(
-        temporary.as_file().metadata()?.len() == length as u64,
+        temporary.as_file().metadata()?.len() == bytes.len() as u64,
         "The temporary file has an unexpected length. The output was not published"
     );
+    // A successful write and the right length cannot detect a corrupted
+    // block. Read back the synced file in bounded space, outside REPLACE.
+    let staged = temporary.as_file_mut();
+    staged
+        .rewind()
+        .context("Cannot rewind the temporary file")?;
+    let mut block = [0u8; 64 * 1024];
+    for chunk in bytes.chunks(block.len()) {
+        staged
+            .read_exact(&mut block[..chunk.len()])
+            .context("Cannot verify the temporary file")?;
+        ensure!(
+            &block[..chunk.len()] == chunk,
+            "The temporary file contents changed. The output was not published"
+        );
+    }
     if let Some(hash) = expected {
         // Serialize Ashina's final checks and replacements. External programs can
         // still write between the last filesystem check and rename.
@@ -149,7 +165,7 @@ mod tests {
             if expected.is_some() {
                 fs::write(&path, b"original").unwrap();
             }
-            let err = publish(&path, expected, 8, |file| {
+            let err = publish(&path, expected, b"complete", |file| {
                 file.write_all(b"complete")?;
                 file.set_len(4)
             })
@@ -164,6 +180,32 @@ mod tests {
     }
 
     #[test]
+    fn same_length_corruption_is_detected_even_in_the_final_partial_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("working.pdf");
+        let bytes = vec![42; 131_075];
+        for expected in [None, Some(fingerprint(b"original"))] {
+            if expected.is_some() {
+                fs::write(&path, b"original").unwrap();
+            }
+            for offset in [0, 65535, 65536, bytes.len() - 1] {
+                let mut corrupted = bytes.clone();
+                corrupted[offset] ^= 1;
+                let err =
+                    publish(&path, expected, &bytes, |f| f.write_all(&corrupted)).unwrap_err();
+                assert!(err.to_string().contains("contents changed"));
+                assert_eq!(existing(&path).unwrap(), expected);
+                assert_eq!(
+                    fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(expected.is_some())
+                );
+            }
+        }
+        write(&path, &bytes, existing(&path).unwrap()).unwrap();
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
     fn abrupt_exit_while_staging_keeps_the_original_and_recovery_copy() {
         const CHILD: &str = "ASHINA_STAGING_CHILD";
         if let Some(root) = std::env::var_os(CHILD) {
@@ -172,7 +214,7 @@ mod tests {
             let edited = crate::convert::blank(601., 800.).unwrap();
             let store = crate::recovery::Store::new(&dir.join("snapshots")).unwrap();
             store.write(1, path.clone(), 2, 0, &edited).unwrap();
-            let _ = publish(&path, existing(&path).unwrap(), edited.len(), |file| {
+            let _ = publish(&path, existing(&path).unwrap(), &edited, |file| {
                 file.write_all(&edited[..edited.len() / 2])?;
                 // Bypass Rust destructors, like a process killed while writing.
                 std::process::exit(73)
@@ -213,6 +255,8 @@ mod tests {
             ErrorKind::StorageFull,
             ErrorKind::WriteZero,
             ErrorKind::Interrupted,
+            ErrorKind::ConnectionReset,
+            ErrorKind::TimedOut,
         ] {
             for replace in [false, true] {
                 let tmp = tempfile::tempdir().unwrap();
@@ -222,7 +266,7 @@ mod tests {
                     fs::write(&path, &original).unwrap();
                 }
                 let baseline = existing(&path).unwrap();
-                let result = publish(&path, baseline, original.len(), |f| {
+                let result = publish(&path, baseline, &original, |f| {
                     f.write_all(b"%PDF-partial")?;
                     Err(error.into())
                 });
@@ -252,7 +296,7 @@ mod tests {
             if replace {
                 fs::write(&path, b"original").unwrap();
             }
-            let result = publish(&path, existing(&path).unwrap(), 4, |file| {
+            let result = publish(&path, existing(&path).unwrap(), b"mine", |file| {
                 file.write_all(b"mine")?;
                 fs::write(&path, b"external")
             });
@@ -267,7 +311,7 @@ mod tests {
         let path = dir.path().join("report.pdf");
         let renamed = dir.path().join("moved.pdf");
         let hash = write(&path, b"original", None).unwrap();
-        let result = publish(&path, Some(hash), 7, |file| {
+        let result = publish(&path, Some(hash), b"revised", |file| {
             file.write_all(b"revised")?;
             fs::rename(&path, &renamed)
         });
@@ -284,7 +328,7 @@ mod tests {
         let hash = write(&path, b"original", None).unwrap();
         let ready = Barrier::new(2);
         let save = |bytes: &[u8]| {
-            publish(&path, Some(hash), bytes.len(), |f| {
+            publish(&path, Some(hash), bytes, |f| {
                 f.write_all(bytes)?;
                 ready.wait();
                 Ok(())

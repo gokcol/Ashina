@@ -249,7 +249,7 @@ impl Viewer {
                         self.recovery.entries.push(entry.clone());
                     }
                     match result {
-                        Ok(restored) if self.tabs.len() < 16 => {
+                        Ok(restored) if self.workspace.can_open(self.tabs.len()) => {
                             let title = entry
                                 .metadata
                                 .original
@@ -274,10 +274,7 @@ impl Viewer {
                             // until the renderer confirms that the tab opened.
                             self.status = Some(("Opening recovery copy…".into(), false));
                         }
-                        Ok(_) => {
-                            self.recovery.error =
-                                Some("Close a tab before restoring another document.".into())
-                        }
+                        Ok(_) => self.recovery.error = Some(self.workspace.limit_message()),
                         Err(e) => {
                             self.recovery.error = Some(format!(
                                 "Could not restore: {e}. The recovery copy was retained; you can retry."

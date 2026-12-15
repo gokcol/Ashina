@@ -442,6 +442,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rapid_tab_changes_reuse_previews_then_restore_full_pixels_without_a_jump() {
+        use std::time::{Duration, Instant};
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let bytes = fixture();
+        for i in 0..8 {
+            app.open_memory(format!("preview-{i}.pdf").into(), bytes.clone(), &ctx);
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let drain = |app: &mut Viewer| {
+            while app
+                .tabs
+                .iter()
+                .any(|t| !t.index_done || !t.pending.is_empty())
+            {
+                app.events(&ctx);
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        drain(&mut app);
+        app.restore_reading_panels();
+        app.active = 0;
+        app.restore_reading_panels();
+        assert!(app.reading_memory.preview_until.is_none());
+        app.active = 1;
+        app.reading_memory.last_switch = Some(Instant::now());
+        app.restore_reading_panels();
+        assert!(app.reading_memory.preview_until.is_some());
+        // Make the timing deterministic even on a slow debug build.
+        app.reading_memory.preview_until = Some(deadline);
+        let viewport = vec2(1100., 800.);
+        let tab = &mut app.tabs[1];
+        tab.set_zoom(Zoom::Scale(3.));
+        tab.page_layout = PageLayout::Single;
+        tab.jump(0);
+        let size = tab.pages[0];
+        let full = viewer::raster_key(0, size, 3., false);
+        let small = tab_preview_key(full, size, 8);
+        assert!(small.scale < full.scale);
+        frame(&mut app, &ctx, viewport, vec![]);
+        drain(&mut app);
+        assert!(app.tabs[1].rasters.contains_key(&small));
+        let original = app.tabs[1].rasters[&small].texture.id();
+        frame(&mut app, &ctx, viewport, vec![]);
+        assert!(app.tabs[1].pending.is_empty());
+        assert!(!app.tabs[1].rasters.contains_key(&full));
+        assert_eq!(app.tabs[1].rasters[&small].texture.id(), original);
+        let position = app.tabs[1].document_view.unwrap().1;
+        app.reading_memory.preview_until = Some(Instant::now() - Duration::from_millis(1));
+        frame(&mut app, &ctx, viewport, vec![]);
+        drain(&mut app);
+        frame(&mut app, &ctx, viewport, vec![]);
+        let tab = &app.tabs[1];
+        assert!(tab.rasters.contains_key(&full));
+        assert_eq!(tab.document_view.unwrap().1, position);
+        assert!(tab.zoom == Zoom::Scale(3.));
+        assert_eq!(tab.page, 0);
+    }
+
+    #[test]
+    fn tab_previews_respect_the_shared_budget_and_never_upscale() {
+        for count in [2, 8, 16, 32, 64] {
+            for size in [
+                PageSize {
+                    width: 595.,
+                    height: 842.,
+                },
+                PageSize {
+                    width: 1200.,
+                    height: 480.,
+                },
+            ] {
+                for zoom in [0.25, 1., 3., 8.] {
+                    let full = viewer::raster_key(0, size, zoom, false);
+                    let preview = tab_preview_key(full, size, count);
+                    let scale = preview.scale as f32 / 100.;
+                    assert!(preview.scale <= full.scale);
+                    let pixels = (size.width * scale).ceil() * (size.height * scale).ceil();
+                    assert!(count * pixels as usize * 4 <= CACHE_BUDGET);
+                }
+            }
+        }
+    }
+
     fn fixture() -> Vec<u8> {
         let mut pdf = Document::with_version("1.7");
         let root = pdf.new_object_id();
@@ -1201,16 +1287,43 @@ mod tests {
 const READING_SAVE_QUIET: std::time::Duration = std::time::Duration::from_millis(600);
 pub(super) const READING_SAVE_CHECKPOINT: std::time::Duration = std::time::Duration::from_secs(10);
 const READING_SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+const RAPID_TAB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(180);
 
 #[derive(Default)]
 pub(super) struct Memory {
     active: Option<u64>,
+    last_switch: Option<std::time::Instant>,
+    preview_until: Option<std::time::Instant>,
     pub(super) pending: HashMap<PathBuf, mypdf_milestone0::home::ReadingState>,
     pending_since: Option<std::time::Instant>,
     changed: Option<std::time::Instant>,
     written: Option<std::time::Instant>,
 }
 impl Memory {
+    fn switched(&mut self, now: std::time::Instant) {
+        // Leave a single switch at full quality. During a burst, avoid
+        // repeatedly evicting the pages we are about to visit again.
+        self.preview_until = self
+            .last_switch
+            .filter(|&last| now.saturating_duration_since(last) < RAPID_TAB_INTERVAL)
+            .map(|_| now + RAPID_TAB_INTERVAL);
+        self.last_switch = Some(now);
+        // Keep atomic preference writes off the interactive frame. The
+        // existing checkpoint and exit flush still apply during long bursts.
+        self.changed = Some(now);
+    }
+
+    pub(super) fn switching(&self, ctx: &egui::Context) -> bool {
+        if let Some(delay) = self
+            .preview_until
+            .and_then(|end| end.checked_duration_since(std::time::Instant::now()))
+        {
+            ctx.request_repaint_after(delay);
+            return true;
+        }
+        false
+    }
+
     fn queue(
         &mut self,
         path: PathBuf,
@@ -1311,6 +1424,12 @@ impl Viewer {
     pub(super) fn restore_reading_panels(&mut self) {
         let active = self.tabs.get(self.active).map(|t| t.id);
         if self.reading_memory.active != active {
+            if self.reading_memory.active.is_some() && active.is_some() {
+                self.reading_memory.switched(std::time::Instant::now());
+            } else {
+                self.reading_memory.last_switch = None;
+                self.reading_memory.preview_until = None;
+            }
             self.reading_memory.active = active;
             if let Some(tab) = self.tabs.get(self.active) {
                 self.sidebar = tab.view_preferences.sidebar;
@@ -1405,6 +1524,30 @@ mod persistence_tests {
     use super::*;
     use mypdf_milestone0::home::ReadingState;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn switching_defers_preference_writes_without_delaying_the_checkpoint() {
+        let start = Instant::now();
+        let mut memory = Memory::default();
+        memory.queue("page.pdf".into(), ReadingState::default(), start);
+        let first = start + READING_SAVE_QUIET;
+        assert!(memory.save_delay(first).is_zero());
+        memory.switched(first);
+        assert_eq!(memory.save_delay(first), READING_SAVE_QUIET);
+        assert!(memory.preview_until.is_none());
+
+        let checkpoint = start + READING_SAVE_CHECKPOINT;
+        let mut next = first + RAPID_TAB_INTERVAL / 2;
+        while next < checkpoint {
+            memory.switched(next);
+            assert_eq!(memory.preview_until, Some(next + RAPID_TAB_INTERVAL));
+            next += RAPID_TAB_INTERVAL / 2;
+        }
+        assert!(memory.settling(checkpoint));
+        assert!(memory.save_delay(checkpoint).is_zero());
+        memory.switched(checkpoint + RAPID_TAB_INTERVAL);
+        assert!(memory.preview_until.is_none());
+    }
 
     #[test]
     fn moving_positions_wait_for_quiet_but_long_scrolls_checkpoint() {

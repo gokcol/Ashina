@@ -5393,6 +5393,13 @@ impl Viewer {
             self.editor.signature_placement = None;
         }
     }
+    pub(super) fn has_unfinished_shape(&self, id: u64) -> bool {
+        self.editor
+            .vertices
+            .as_ref()
+            .is_some_and(|v| v.tab == id && !v.points.is_empty())
+    }
+
     pub(super) fn unfinished_edit(&mut self, target: Option<u64>) -> bool {
         if self.pending_table(target) {
             return true;
