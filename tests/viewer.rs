@@ -302,6 +302,25 @@ fn scan_index_delivers_each_page_in_order_and_services_thumbnail_requests() {
 }
 
 #[test]
+fn large_disk_load_publishes_the_matching_baseline_before_the_first_event() {
+    use mypdf_milestone0::{convert, file_save};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.pdf");
+    let mut input = convert::blank(400., 600.).unwrap();
+    let offset = input.windows(9).rposition(|s| s == b"startxref").unwrap();
+    input.splice(offset..offset, std::iter::repeat_n(b' ', 4 * 1024 * 1024));
+    std::fs::write(&path, &input).unwrap();
+    let worker = Worker::open(path, || {});
+    let Event::Loaded { bytes, .. } = worker.events.recv_timeout(Duration::from_secs(15)).unwrap()
+    else {
+        panic!("expected a loaded PDF")
+    };
+    let baseline = worker.disk_fingerprint();
+    assert_eq!(baseline, Some(file_save::fingerprint(&input)));
+    assert_eq!(&*bytes, &input);
+}
+
+#[test]
 fn password_prompt_preserves_the_original_disk_version() {
     use mypdf_milestone0::{convert, file_save, security};
     let dir = tempfile::tempdir().unwrap();

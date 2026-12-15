@@ -91,11 +91,13 @@ fn quoted(text: &str) -> Option<String> {
 
 pub(in crate::desktop) fn content_step(edit: &Edit, bytes: &[u8]) -> Option<Step> {
     Some(match edit {
-        Edit::ReduceSize(level) => Step::Compress {
-            quality: match level {
+        Edit::ReduceSize(prepared) => Step::Compress {
+            quality: match prepared.level {
                 Level::High => Quality::High,
                 Level::Medium => Quality::Balanced,
                 Level::Small => Quality::Small,
+                Level::Smaller => Quality::Smaller,
+                Level::Minimum => Quality::Minimum,
             },
         },
         Edit::RecognizeText(progress) => match &progress.pages {

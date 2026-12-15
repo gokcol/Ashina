@@ -1,0 +1,322 @@
+{
+  "schema": 1,
+  "workload": "desktop_frames_p95",
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "counts": {
+      "scroll_ui_us": 64,
+      "scroll_gpu_done_us": 64,
+      "scroll_interval_us": 63,
+      "tabs_ui_us": 72,
+      "tabs_gpu_done_us": 72,
+      "tabs_interval_us": 71,
+      "typing_ui_us": 64,
+      "typing_gpu_done_us": 64,
+      "typing_interval_us": 63,
+      "drag_ui_us": 64,
+      "drag_gpu_done_us": 64,
+      "drag_interval_us": 63
+    },
+    "concurrent_work": "Signed PDF fidelity test on the same Mac.",
+    "mac_cpu_busy_pct": [
+      37,
+      41,
+      39,
+      40,
+      33,
+      38,
+      41,
+      38,
+      44,
+      35,
+      33,
+      34,
+      38,
+      36,
+      30,
+      33,
+      30,
+      55
+    ],
+    "cpu_method": "Whole-session Mac CPU busy percentage sampled by iostat every two seconds, excluding the first report."
+  },
+  "revisions": {
+    "base": {
+      "version": "3.6.6",
+      "bench_sha256": "2853538dee80d3bfab92d4f89755c7ea35a371de3d846c3327d6e216b5f34c3b"
+    },
+    "candidate": {
+      "version": "3.6.7 with rapid switch fix",
+      "bench_sha256": "c48553df0aa8fd0bfac2f65f1da7493b8ba18ac510b286af29f4250424b41c13"
+    }
+  },
+  "samples": [
+    {
+      "base": {
+        "drag_gpu_done_us": 11243,
+        "drag_interval_us": 8612,
+        "drag_ui_us": 282,
+        "scroll_gpu_done_us": 11858,
+        "scroll_interval_us": 10036,
+        "scroll_ui_us": 195,
+        "tabs_gpu_done_us": 16231,
+        "tabs_interval_us": 10336,
+        "tabs_ui_us": 248,
+        "typing_gpu_done_us": 11213,
+        "typing_interval_us": 9834,
+        "typing_ui_us": 416
+      },
+      "candidate": {
+        "drag_gpu_done_us": 11354,
+        "drag_interval_us": 9742,
+        "drag_ui_us": 277,
+        "scroll_gpu_done_us": 11548,
+        "scroll_interval_us": 9770,
+        "scroll_ui_us": 195,
+        "tabs_gpu_done_us": 11869,
+        "tabs_interval_us": 9988,
+        "tabs_ui_us": 231,
+        "typing_gpu_done_us": 11376,
+        "typing_interval_us": 9920,
+        "typing_ui_us": 385
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 11478,
+        "drag_interval_us": 9682,
+        "drag_ui_us": 264,
+        "scroll_gpu_done_us": 11118,
+        "scroll_interval_us": 9461,
+        "scroll_ui_us": 186,
+        "tabs_gpu_done_us": 11772,
+        "tabs_interval_us": 9823,
+        "tabs_ui_us": 219,
+        "typing_gpu_done_us": 11212,
+        "typing_interval_us": 9170,
+        "typing_ui_us": 381
+      },
+      "base": {
+        "drag_gpu_done_us": 10970,
+        "drag_interval_us": 8859,
+        "drag_ui_us": 302,
+        "scroll_gpu_done_us": 11907,
+        "scroll_interval_us": 10147,
+        "scroll_ui_us": 193,
+        "tabs_gpu_done_us": 15200,
+        "tabs_interval_us": 10287,
+        "tabs_ui_us": 219,
+        "typing_gpu_done_us": 11914,
+        "typing_interval_us": 10339,
+        "typing_ui_us": 420
+      }
+    },
+    {
+      "base": {
+        "drag_gpu_done_us": 11330,
+        "drag_interval_us": 9567,
+        "drag_ui_us": 280,
+        "scroll_gpu_done_us": 12791,
+        "scroll_interval_us": 10846,
+        "scroll_ui_us": 202,
+        "tabs_gpu_done_us": 15187,
+        "tabs_interval_us": 10036,
+        "tabs_ui_us": 217,
+        "typing_gpu_done_us": 11433,
+        "typing_interval_us": 10063,
+        "typing_ui_us": 439
+      },
+      "candidate": {
+        "drag_gpu_done_us": 11306,
+        "drag_interval_us": 9765,
+        "drag_ui_us": 278,
+        "scroll_gpu_done_us": 12324,
+        "scroll_interval_us": 10486,
+        "scroll_ui_us": 201,
+        "tabs_gpu_done_us": 11706,
+        "tabs_interval_us": 9868,
+        "tabs_ui_us": 241,
+        "typing_gpu_done_us": 11852,
+        "typing_interval_us": 10406,
+        "typing_ui_us": 388
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 11272,
+        "drag_interval_us": 9716,
+        "drag_ui_us": 268,
+        "scroll_gpu_done_us": 12160,
+        "scroll_interval_us": 10439,
+        "scroll_ui_us": 192,
+        "tabs_gpu_done_us": 11546,
+        "tabs_interval_us": 9605,
+        "tabs_ui_us": 226,
+        "typing_gpu_done_us": 13475,
+        "typing_interval_us": 12038,
+        "typing_ui_us": 375
+      },
+      "base": {
+        "drag_gpu_done_us": 11499,
+        "drag_interval_us": 9870,
+        "drag_ui_us": 285,
+        "scroll_gpu_done_us": 11866,
+        "scroll_interval_us": 10248,
+        "scroll_ui_us": 194,
+        "tabs_gpu_done_us": 15307,
+        "tabs_interval_us": 10095,
+        "tabs_ui_us": 219,
+        "typing_gpu_done_us": 11062,
+        "typing_interval_us": 8608,
+        "typing_ui_us": 362
+      }
+    },
+    {
+      "base": {
+        "drag_gpu_done_us": 11013,
+        "drag_interval_us": 9744,
+        "drag_ui_us": 294,
+        "scroll_gpu_done_us": 11644,
+        "scroll_interval_us": 9951,
+        "scroll_ui_us": 194,
+        "tabs_gpu_done_us": 14670,
+        "tabs_interval_us": 9129,
+        "tabs_ui_us": 262,
+        "typing_gpu_done_us": 11393,
+        "typing_interval_us": 8658,
+        "typing_ui_us": 379
+      },
+      "candidate": {
+        "drag_gpu_done_us": 11499,
+        "drag_interval_us": 10491,
+        "drag_ui_us": 262,
+        "scroll_gpu_done_us": 11800,
+        "scroll_interval_us": 10022,
+        "scroll_ui_us": 197,
+        "tabs_gpu_done_us": 11856,
+        "tabs_interval_us": 9573,
+        "tabs_ui_us": 218,
+        "typing_gpu_done_us": 11596,
+        "typing_interval_us": 9598,
+        "typing_ui_us": 368
+      }
+    },
+    {
+      "candidate": {
+        "drag_gpu_done_us": 11721,
+        "drag_interval_us": 9977,
+        "drag_ui_us": 266,
+        "scroll_gpu_done_us": 11628,
+        "scroll_interval_us": 9905,
+        "scroll_ui_us": 190,
+        "tabs_gpu_done_us": 12101,
+        "tabs_interval_us": 10061,
+        "tabs_ui_us": 211,
+        "typing_gpu_done_us": 11243,
+        "typing_interval_us": 9240,
+        "typing_ui_us": 364
+      },
+      "base": {
+        "drag_gpu_done_us": 11676,
+        "drag_interval_us": 10059,
+        "drag_ui_us": 290,
+        "scroll_gpu_done_us": 11629,
+        "scroll_interval_us": 9991,
+        "scroll_ui_us": 209,
+        "tabs_gpu_done_us": 15230,
+        "tabs_interval_us": 10136,
+        "tabs_ui_us": 234,
+        "typing_gpu_done_us": 11210,
+        "typing_interval_us": 8864,
+        "typing_ui_us": 400
+      }
+    }
+  ],
+  "summary": {
+    "drag_gpu_done_us": {
+      "base": 11286.5,
+      "candidate": 11416.0,
+      "change_pct": 1.15,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "drag_interval_us": {
+      "base": 9655.5,
+      "candidate": 9753.5,
+      "change_pct": 1.01,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "drag_ui_us": {
+      "base": 287.5,
+      "candidate": 267.0,
+      "change_pct": -7.13,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_gpu_done_us": {
+      "base": 11862.0,
+      "candidate": 11714.0,
+      "change_pct": -1.25,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_interval_us": {
+      "base": 10091.5,
+      "candidate": 9963.5,
+      "change_pct": -1.27,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "scroll_ui_us": {
+      "base": 194.5,
+      "candidate": 193.5,
+      "change_pct": -0.51,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_gpu_done_us": {
+      "base": 15215.0,
+      "candidate": 11814.0,
+      "change_pct": -22.35,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_interval_us": {
+      "base": 10115.5,
+      "candidate": 9845.5,
+      "change_pct": -2.67,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "tabs_ui_us": {
+      "base": 226.5,
+      "candidate": 222.5,
+      "change_pct": -1.77,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "typing_gpu_done_us": {
+      "base": 11303.0,
+      "candidate": 11486.0,
+      "change_pct": 1.62,
+      "slower_pairs": 1,
+      "status": "ok"
+    },
+    "typing_interval_us": {
+      "base": 9349.0,
+      "candidate": 9759.0,
+      "change_pct": 4.39,
+      "slower_pairs": 2,
+      "status": "ok"
+    },
+    "typing_ui_us": {
+      "base": 408.0,
+      "candidate": 378.0,
+      "change_pct": -7.35,
+      "slower_pairs": 0,
+      "status": "ok"
+    }
+  }
+}

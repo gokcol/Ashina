@@ -294,7 +294,7 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
     // Reopen from disk each time. Alternate real edits so the final rendering
     // must match the first reviewed copy even after multiple rewrites.
     let mut object_counts = [None; 2];
-    for cycle in 0..10 {
+    for cycle in 0..50 {
         let current = fs::read(&repeated)?;
         let layers = annotations::load(&Document::load_mem(&current)?);
         assert_eq!(layers.len(), 1);
@@ -332,6 +332,79 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
         let noop = dir.join("noop.pdf");
         file_save::write(&noop, &untouched, None)?;
         check_pixels(&source, &noop, &saved, &repeated)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_signed_review_preserves_original_signature_and_multilingual_thread() -> Result<()>
+{
+    use annotations::{Annotation, Kind};
+    use mypdf_milestone0::{identity, review, signature_edit, signing};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("review.pdf");
+    let identity = identity::create("Review fixture", "fixture-password", true)?;
+    let signer = identity::FileSigner::load(&identity.pkcs12, "fixture-password", None)?;
+    let signed = signing::sign(&original()?, &signer, "ReviewSignature", false).await?;
+    file_save::write(&path, &signed, None)?;
+    let fields = forms::fields(&signed)?;
+    let invisible = fields.iter().find(|f| f.name == "ReviewSignature").unwrap();
+    assert!(matches!(
+        invisible.kind,
+        forms::FieldKind::Signature { signed: true }
+    ));
+    assert!(invisible.widgets.is_empty() && invisible.signable_widget().is_none());
+    signature_edit::unlock(&signed)?;
+    let content = "İstanbul, ığüşöç · Grüße aus Köln · 漢字 日本語 한글 · مرحبا بالعالم · שלום";
+    let mut note = Annotation::new(
+        0,
+        [20., 35., 52., 67.],
+        Kind::Note {
+            text: content.into(),
+        },
+        Default::default(),
+    );
+    note.object.review = review::Review {
+        author: "İpek Şahin".into(),
+        created: 1_700_000_000,
+        replies: vec![review::Reply {
+            author: "李 明".into(),
+            created: 1_700_000_001,
+            text: content.into(),
+        }],
+        ..Default::default()
+    };
+    for n in 0..50 {
+        let current = fs::read(&path)?;
+        let mut marks = annotations::load(&Document::load_mem(&current)?);
+        if n == 0 {
+            assert!(marks.is_empty());
+            marks.push(note.clone());
+        } else {
+            assert_eq!(marks, [note.clone()]);
+        }
+        note.object.review.resolved = n % 2 == 0;
+        marks[0].object.review.resolved = note.object.review.resolved;
+        let edited = annotations::export(&current, &marks)?;
+        let update = signature_edit::incremental_update(&current, &edited)?;
+        file_save::write(&path, &update, Some(file_save::fingerprint(&current)))?;
+        let saved = fs::read(&path)?;
+        assert!(saved.starts_with(&current), "revision {n} was rewritten");
+        let reports = signing::verify(&saved, None)?;
+        assert_eq!(reports.len(), 1);
+        let sig = &reports[0];
+        assert!(sig.crypto_valid && sig.digest_matches && sig.byte_range_valid);
+        assert!(
+            !sig.covers_current_file,
+            "post-signing changes must remain visible"
+        );
+        assert_eq!(annotations::load(&Document::load_mem(&saved)?), marks);
+        assert_eq!(navigation::outline(&saved)?[0].title, "Appendix");
+        assert!(
+            forms::fields(&saved)?
+                .iter()
+                .any(|f| f.name == "Code" && f.value == "AB-123")
+        );
     }
     Ok(())
 }

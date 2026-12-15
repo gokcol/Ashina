@@ -1706,6 +1706,10 @@ impl Viewer {
                         }
                         ui::appearance_settings(ui);
                         ui.add_space(8.);
+                        ui::settings_group(ui, Icon::Group, "Document tabs", |ui| {
+                            self.workspace.tab_settings(ui, self.tabs.len());
+                        });
+                        ui.add_space(8.);
                         ui::settings_group(ui, Icon::Reload, "App updates", |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(format!("Ashina {}", env!("CARGO_PKG_VERSION"))).color(theme::muted()));
@@ -5050,6 +5054,14 @@ mod tests {
                 .iter()
                 .any(|(_, n)| n.label() == Some("Ink signatures"))
         );
+        for expected in ["Maximum open tabs", "Close inactive saved tabs after"] {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(expected) || n.value() == Some(expected)),
+                "missing {expected}"
+            );
+        }
         let original_style = theme::style();
         for style in theme::Style::ALL {
             click(&mut app, style.name());

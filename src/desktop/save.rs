@@ -137,6 +137,7 @@ impl Viewer {
         let path = saved.path.canonicalize().unwrap_or(saved.path);
         self.home.remember(&path);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == saved.id) {
+            tab.last_used = workspace::timestamp();
             tab.protection = saved.protection;
             tab.path = path;
             tab.has_destination = true;

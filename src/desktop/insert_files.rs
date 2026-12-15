@@ -108,11 +108,8 @@ impl Viewer {
                     self.organizer.busy = false;
                     match result {
                         Ok((name, bytes)) => {
-                            if self.tabs.len() >= 16 {
-                                self.status = Some((
-                                    "Close a tab, then insert again (16-tab limit).".into(),
-                                    true,
-                                ));
+                            if !self.workspace.can_open(self.tabs.len()) {
+                                self.status = Some((self.workspace.limit_message(), true));
                             } else {
                                 let mut unique = name.clone();
                                 let mut suffix = 1;

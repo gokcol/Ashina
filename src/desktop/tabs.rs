@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) struct State {
+    labels: Labels,
     query: String,
     offset: f32,
     drag: Option<TabDrag>,
@@ -99,6 +100,56 @@ mod tests {
                 },
             ],
         );
+    }
+
+    #[test]
+    fn tenth_tab_shows_grouping_advice_without_replacing_other_messages() {
+        let (mut app, ctx) = fixture(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.active_document_ready() {
+            app.events(&ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let has_tip = |app: &mut Viewer| {
+            frame(app, &ctx, vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| {
+                    n.label()
+                        .or_else(|| n.value())
+                        .is_some_and(|s| s.contains("Organize your tabs"))
+                })
+        };
+        app.status = Some(("Save failed".into(), true));
+        assert!(!has_tip(&mut app));
+        app.status = None;
+        assert!(has_tip(&mut app));
+    }
+
+    #[test]
+    fn cached_labels_follow_renames_reordering_and_closing_a_duplicate() {
+        let (mut app, ctx) = fixture(2);
+        app.tabs[0].path = "A/test.pdf".into();
+        app.tabs[1].path = "B/test.pdf".into();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.tab_controls.labels.items[0].accessible, "test.pdf · A");
+        app.tabs.swap(0, 1);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.tab_controls.labels.items[0].accessible, "test.pdf · B");
+        app.tabs[0].path = "renamed.pdf".into();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.tab_controls.labels.items[0].accessible, "renamed.pdf");
+        assert_eq!(app.tab_controls.labels.items[1].accessible, "test.pdf");
+        app.tabs[0].path = "B/test.pdf".into();
+        frame(&mut app, &ctx, vec![]);
+        app.close(1);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.tab_controls.labels.items.len(), 1);
+        assert_eq!(app.tab_controls.labels.items[0].accessible, "test.pdf");
     }
 
     #[test]
@@ -470,6 +521,7 @@ pub(super) struct Group {
 impl Default for State {
     fn default() -> Self {
         Self {
+            labels: Labels::default(),
             query: String::new(),
             offset: 0.,
             drag: None,
@@ -495,13 +547,77 @@ struct TabDrag {
     moved: bool,
 }
 
+// Only cache path-derived data. Selection, dirty indicators and available
+// space can change on every frame, even while the labels stay identical.
+#[derive(Default)]
+struct Labels {
+    scale: f32,
+    comfortable: bool,
+    items: Vec<TabLabel>,
+    natural: Vec<f32>,
+}
+
+struct TabLabel {
+    path: PathBuf,
+    accessible: String,
+    caption: String,
+    suffix: String,
+}
+
+impl Labels {
+    fn refresh(&mut self, ui: &egui::Ui, tabs: &[&Tab]) {
+        let scale = ui.ctx().pixels_per_point();
+        let comfortable = theme::comfortable();
+        if self.scale == scale
+            && self.comfortable == comfortable
+            && self.items.len() == tabs.len()
+            && self
+                .items
+                .iter()
+                .zip(tabs)
+                .all(|(label, tab)| label.path.as_os_str() == tab.path.as_os_str())
+        {
+            return;
+        }
+        let paths: Vec<_> = tabs.iter().map(|tab| tab.path.as_path()).collect();
+        self.scale = scale;
+        self.comfortable = comfortable;
+        self.items.clear();
+        self.natural.clear();
+        let color = theme::ink();
+        ui.fonts_mut(|fonts| {
+            for (tab, hint) in tabs.iter().zip(duplicate_folder_hints(&paths)) {
+                let name = tab.name();
+                let caption = tab_caption(&name);
+                let suffix = hint.map_or_else(String::new, |s| format!(" · {s}"));
+                let width = fonts
+                    .layout_no_wrap(
+                        format!("{caption}{suffix}"),
+                        FontId::proportional(13.),
+                        color,
+                    )
+                    .size()
+                    .x;
+                self.natural
+                    .push(width + if comfortable { 72. } else { 48. });
+                self.items.push(TabLabel {
+                    path: tab.path.clone(),
+                    accessible: format!("{name}{suffix}"),
+                    caption,
+                    suffix,
+                });
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 struct TabContext<'a> {
     unsaved: bool,
     groups: &'a [Group],
     current_group: u64,
     dragging: Option<u64>,
-    folder_hint: Option<&'a str>,
+    label: &'a TabLabel,
 }
 
 impl State {
@@ -717,16 +833,17 @@ fn tab_chip(
     context: TabContext<'_>,
 ) -> Option<Action> {
     let mut action = None;
-    let name = tab.name();
     let (rect, response) = ui.allocate_exact_size(
         vec2(width, ui::target_size(30.)),
         egui::Sense::click_and_drag(),
     );
-    let accessible_name = context
-        .folder_hint
-        .map_or_else(|| name.clone(), |folder| format!("{name} · {folder}"));
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, &accessible_name)
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Button,
+            true,
+            active,
+            &context.label.accessible,
+        )
     });
     if reveal {
         response.scroll_to_me(Some(egui::Align::Center));
@@ -738,78 +855,80 @@ fn tab_chip(
     let close_rect = close_target(rect);
     let close = ui.interact(close_rect, ui.id().with("close"), egui::Sense::click());
     close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close tab"));
-    let painter = ui.painter();
-    if active {
-        painter.rect_filled(rect, theme::style().radius(), theme::raised());
-        painter.line_segment(
-            [
-                pos2(rect.left() + 10., rect.bottom()),
-                pos2(rect.right() - 10., rect.bottom()),
-            ],
-            Stroke::new(2., theme::accent()),
-        );
-    } else if response.hovered() || close.hovered() {
-        painter.rect_filled(rect, theme::style().radius(), theme::hover());
-    }
-    if insertion_marker {
-        let x = if after { rect.right() } else { rect.left() };
-        painter.line_segment(
-            [pos2(x, rect.top()), pos2(x, rect.bottom())],
-            Stroke::new(2., theme::accent()),
-        );
-    }
-    let color = if active { theme::ink() } else { theme::muted() };
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        tab_caption(&name),
-        FontId::proportional(13.),
-        color,
-    );
-    let text_width = (close_rect.left() - rect.left() - 20.).max(10.);
-    let folder = context.folder_hint.map(|hint| {
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            format!(" · {hint}"),
-            FontId::proportional(11.),
-            theme::muted(),
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((text_width * 0.45).max(10.));
-        ui.fonts_mut(|f| f.layout_job(job))
-    });
-    job.wrap = egui::text::TextWrapping::truncate_at_width(
-        (text_width - folder.as_ref().map_or(0., |g| g.size().x)).max(10.),
-    );
-    let text = ui.fonts_mut(|f| f.layout_job(job));
-    if let Some(folder) = folder {
-        painter.galley(
-            pos2(
-                close_rect.left() - 10. - folder.size().x,
-                rect.center().y - folder.size().y / 2.,
-            ),
-            folder,
-            theme::muted(),
-        );
-    }
-    painter.galley(
-        pos2(rect.left() + 10., rect.center().y - text.size().y / 2.),
-        text,
-        color,
-    );
-    if context.unsaved {
-        painter.circle_filled(
-            pos2(close_rect.left() - 5., rect.center().y),
-            2.5,
-            theme::accent(),
-        );
-    }
-    if theme::comfortable() || active || response.hovered() || close.hovered() {
-        if close.hovered() {
-            painter.rect_filled(close_rect, 4, theme::pressed());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if active {
+            painter.rect_filled(rect, theme::style().radius(), theme::raised());
+            painter.line_segment(
+                [
+                    pos2(rect.left() + 10., rect.bottom()),
+                    pos2(rect.right() - 10., rect.bottom()),
+                ],
+                Stroke::new(2., theme::accent()),
+            );
+        } else if response.hovered() || close.hovered() {
+            painter.rect_filled(rect, theme::style().radius(), theme::hover());
         }
-        ui::draw_icon(
-            painter,
-            Rect::from_center_size(close_rect.center(), vec2(12., 12.)),
-            Icon::Close,
-            theme::muted(),
+        if insertion_marker {
+            let x = if after { rect.right() } else { rect.left() };
+            painter.line_segment(
+                [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                Stroke::new(2., theme::accent()),
+            );
+        }
+        let color = if active { theme::ink() } else { theme::muted() };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            context.label.caption.clone(),
+            FontId::proportional(13.),
+            color,
         );
+        let text_width = (close_rect.left() - rect.left() - 20.).max(10.);
+        let folder = (!context.label.suffix.is_empty()).then(|| {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                context.label.suffix.clone(),
+                FontId::proportional(11.),
+                theme::muted(),
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width((text_width * 0.45).max(10.));
+            ui.fonts_mut(|f| f.layout_job(job))
+        });
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (text_width - folder.as_ref().map_or(0., |g| g.size().x)).max(10.),
+        );
+        let text = ui.fonts_mut(|f| f.layout_job(job));
+        if let Some(folder) = folder {
+            painter.galley(
+                pos2(
+                    close_rect.left() - 10. - folder.size().x,
+                    rect.center().y - folder.size().y / 2.,
+                ),
+                folder,
+                theme::muted(),
+            );
+        }
+        painter.galley(
+            pos2(rect.left() + 10., rect.center().y - text.size().y / 2.),
+            text,
+            color,
+        );
+        if context.unsaved {
+            painter.circle_filled(
+                pos2(close_rect.left() - 5., rect.center().y),
+                2.5,
+                theme::accent(),
+            );
+        }
+        if theme::comfortable() || active || response.hovered() || close.hovered() {
+            if close.hovered() {
+                painter.rect_filled(close_rect, 4, theme::pressed());
+            }
+            ui::draw_icon(
+                painter,
+                Rect::from_center_size(close_rect.center(), vec2(12., 12.)),
+                Icon::Close,
+                theme::muted(),
+            );
+        }
     }
     if close.on_hover_text("Close tab").clicked() {
         action = Some(Action::Close(tab.id));
@@ -891,7 +1010,9 @@ fn tab_chip(
             ui.close();
         }
     });
-    response.on_hover_text(format!("{}\n{}", name, tab.path.display()));
+    response.on_hover_ui(|ui| {
+        ui.label(format!("{}\n{}", tab.name(), tab.path.display()));
+    });
     action
 }
 
@@ -1495,36 +1616,9 @@ impl Viewer {
         let selected = (!self.home.visible)
             .then(|| self.tabs.get(self.active).map(|t| t.id))
             .flatten();
-        let folder_hints = duplicate_folder_hints(
-            &visible
-                .iter()
-                .map(|tab| tab.path.as_path())
-                .collect::<Vec<_>>(),
-        );
-        let natural: Vec<_> = visible
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| {
-                ui.fonts_mut(|f| {
-                    f.layout_no_wrap(
-                        format!(
-                            "{}{}",
-                            tab_caption(&tab.name()),
-                            folder_hints[index]
-                                .as_ref()
-                                .map_or(String::new(), |folder| format!(" · {folder}"))
-                        ),
-                        FontId::proportional(13.),
-                        theme::ink(),
-                    )
-                    .size()
-                    .x + 48.
-                        + if theme::comfortable() { 24. } else { 0. }
-                })
-            })
-            .collect();
+        self.tab_controls.labels.refresh(ui, &visible);
         let tab_widths = widths(
-            &natural,
+            &self.tab_controls.labels.natural,
             visible.iter().position(|t| Some(t.id) == selected),
             available,
         );
@@ -1582,7 +1676,7 @@ impl Viewer {
                                         ),
                                         TabContext {
                                             unsaved: unsaved[i],
-                                            folder_hint: folder_hints[i].as_deref(),
+                                            label: &self.tab_controls.labels.items[i],
                                             groups: &self.tab_controls.groups,
                                             current_group: self.tab_controls.current_group,
                                             dragging: self

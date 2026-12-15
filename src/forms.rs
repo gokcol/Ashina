@@ -182,6 +182,8 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
         } else {
             kids
         };
+        let field_type = inherited(doc, id, b"FT");
+        let field_type = field_type.as_ref().and_then(|o| o.as_name().ok());
         let mut widgets = vec![];
         let mut reason = None;
         let mut visible = false;
@@ -189,6 +191,15 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
             let wd = doc.get_dictionary(wid)?;
             if let Some(&page) = pages.get(&wid) {
                 let r = rect(wd)?;
+                // Invisible signatures use a zero-area widget. Keep the field
+                // and its signed state, but never offer a hit target for it.
+                if field_type == Some(b"Sig")
+                    && r.iter().all(|v| v.is_finite())
+                    && r[0] == r[2]
+                    && r[1] == r[3]
+                {
+                    continue;
+                }
                 ensure!(
                     r.iter().all(|v| v.is_finite())
                         && (r[2] - r[0]).abs() >= 1.
@@ -227,10 +238,7 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
         if widgets.is_empty() {
             reason = Some("This field has no visible page widget".into());
         }
-        let kind = match inherited(doc, id, b"FT")
-            .and_then(|o| o.as_name().ok().map(<[u8]>::to_vec))
-            .as_deref()
-        {
+        let kind = match field_type {
             Some(b"Tx") => {
                 if flags & ((1 << 13) | (1 << 20) | (1 << 24) | (1 << 25)) != 0 {
                     reason = Some(

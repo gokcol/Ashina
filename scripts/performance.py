@@ -166,11 +166,46 @@ def frame_p95(output):
     return result
 
 
-def compare(pairs, *, frames=False):
+SCAN_WORKLOAD = "thousand_distinct_scans"
+FRAME_WORKLOAD = "desktop_frames_p95"
+SCAN_FIELDS = {"loaded_ms", "first_raster_ms", "closed_ms"}
+
+
+def scan_pairs(programs, count):
+    pairs = []
+    for i in range(count + 1):
+        pair = {}
+        for key in (("base", "candidate") if i % 2 else ("candidate", "base")):
+            output = subprocess.check_output(
+                [str(programs[key]), SCAN_WORKLOAD, "--ignored", "--nocapture"],
+                text=True, timeout=180)
+            check_result(SCAN_WORKLOAD, output)
+            values = re.findall(
+                r"pages=1000 input_bytes=\d+ loaded_ms=(\d+)\s+first_raster_ms=(\d+)"
+                r"\s+indexed=1000 rendered=40 closed_ms=(\d+)", output)
+            if len(values) != 1:
+                raise ValueError("Incomplete or duplicate scan benchmark")
+            loaded, first, closed = map(int, values[0])
+            if not 0 < loaded <= first <= closed:
+                raise ValueError("Invalid scan timings")
+            pair[key] = dict(loaded_ms=loaded, first_raster_ms=first, closed_ms=closed)
+        if i:  # Discard the warmup pair.
+            pairs.append(pair)
+    return pairs
+
+
+def compare(pairs, *, workload="cpu"):
     if len(pairs) < 5 or any(set(pair) != {"base", "candidate"} for pair in pairs):
         raise ValueError("Need at least five complete pairs")
     fields = pairs[0]["base"].keys()
-    expected = FRAME_COUNTS.keys() if frames else {key for group in CASES.values() for key in group}
+    if workload == FRAME_WORKLOAD:
+        expected = FRAME_COUNTS.keys()
+    elif workload == SCAN_WORKLOAD:
+        expected = SCAN_FIELDS
+    elif workload == "cpu":
+        expected = {key for group in CASES.values() for key in group}
+    else:
+        raise ValueError(f"Unknown workload {workload}")
     if not expected <= fields or any(d.keys() != fields for pair in pairs for d in pair.values()):
         raise ValueError("Unmatched metrics")
     summary = {}
@@ -190,10 +225,10 @@ def compare(pairs, *, frames=False):
     return summary
 
 
-def report(output, host, revisions, pairs, *, frames=False):
-    summary = compare(pairs, frames=frames)
+def report(output, host, revisions, pairs, *, workload="cpu"):
+    summary = compare(pairs, workload=workload)
     with output.open("x", encoding="utf-8") as f:
-        json.dump(dict(schema=1, workload="desktop_frames_p95" if frames else "cpu",
+        json.dump(dict(schema=1, workload=workload,
                        host=host, revisions=revisions, samples=pairs,
                        summary=summary), f, indent=2)
         f.write("\n")
@@ -250,6 +285,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--windowed", action="store_true",
                       help="Compare two prebuilt desktop_frames executables on a visible desktop")
+    mode.add_argument("--scans", action="store_true",
+                      help="Compare two prebuilt scan_workload test executables")
     mode.add_argument("--windows-graphics", choices=["queue", "combined"],
                       help="Compare Windows graphics settings with one desktop_frames executable")
     args = parser.parse_args()
@@ -264,18 +301,24 @@ def main():
         samples = window_pairs(dict(base=probe, candidate=probe), args.pairs,
                                graphics=args.windows_graphics, host=host)
         return report(args.output, host, dict(base="default", candidate=args.windows_graphics),
-                      samples, frames=True)
+                      samples, workload=FRAME_WORKLOAD)
     if not args.base:
         parser.error("Supply both the previous and candidate paths")
     roots = dict(base=args.base.resolve(), candidate=args.candidate.resolve())
     if roots["base"] == roots["candidate"]:
         parser.error("Use different checkouts or executables")
+    if args.scans:
+        if not all(path.is_file() for path in roots.values()):
+            parser.error("Supply two scan_workload executables for --scans")
+        host = dict(os=platform.system(), arch=platform.machine())
+        return report(args.output, host, {k: v.name for k, v in roots.items()},
+                      scan_pairs(roots, args.pairs), workload=SCAN_WORKLOAD)
     if args.windowed:
         if not all(path.is_file() for path in roots.values()):
             parser.error("Supply two desktop_frames executables for --windowed")
         host = dict(os=platform.system(), arch=platform.machine(), counts=FRAME_COUNTS)
         return report(args.output, host, {k: v.name for k, v in roots.items()},
-                      window_pairs(roots, args.pairs), frames=True)
+                      window_pairs(roots, args.pairs), workload=FRAME_WORKLOAD)
     for path in ("src/desktop/edit_benchmark.rs", "tests/support/load_pdf.rs", "tests/automation_load.rs"):
         if (roots["base"]/path).read_bytes() != (roots["candidate"]/path).read_bytes():
             parser.error(f"Different workloads in {path}. Apply the same test harness to both trees.")

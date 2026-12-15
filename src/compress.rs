@@ -11,23 +11,38 @@ pub enum Level {
     High,
     /// About 150 dpi: good on screen and for email.
     Medium,
-    /// About 100 dpi: the smallest file.
+    /// About 100 dpi for compact copies.
     Small,
+    /// About 80 dpi for smaller attachments.
+    Smaller,
+    /// About 60 dpi for previews where fine detail is less important.
+    Minimum,
 }
 impl Level {
-    pub const ALL: [Level; 3] = [Level::High, Level::Medium, Level::Small];
+    // Quick Batch stores the index. Keep the original three slots stable.
+    pub const ALL: [Level; 5] = [
+        Self::High,
+        Self::Medium,
+        Self::Small,
+        Self::Smaller,
+        Self::Minimum,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Level::High => "High quality",
             Level::Medium => "Balanced",
-            Level::Small => "Smallest file",
+            Level::Small => "Compact",
+            Level::Smaller => "Extra compact",
+            Level::Minimum => "Smallest file",
         }
     }
     pub fn detail(self) -> &'static str {
         match self {
-            Level::High => "Good for printing · pictures at about 200 dpi",
-            Level::Medium => "Good for screens and email · about 150 dpi",
-            Level::Small => "Good for quick sharing · about 100 dpi",
+            Level::High => "Printing · about 200 dpi",
+            Level::Medium => "Screens and email · about 150 dpi",
+            Level::Small => "Quick sharing · about 100 dpi",
+            Level::Smaller => "Small attachments · about 80 dpi",
+            Level::Minimum => "Fine scan detail may blur · about 60 dpi",
         }
     }
     /// The longest side, in pixels, a picture filling an A4 page keeps.
@@ -36,6 +51,8 @@ impl Level {
             Level::High => 2340,
             Level::Medium => 1755,
             Level::Small => 1170,
+            Level::Smaller => 936,
+            Level::Minimum => 702,
         }
     }
     fn quality(self) -> u8 {
@@ -43,6 +60,8 @@ impl Level {
             Level::High => 85,
             Level::Medium => 72,
             Level::Small => 55,
+            Level::Smaller => 42,
+            Level::Minimum => 30,
         }
     }
 }
@@ -159,6 +178,17 @@ pub fn reduce(bytes: &[u8], level: Level) -> Result<(Vec<u8>, Report)> {
 }
 
 pub(crate) fn reduce_if_smaller(bytes: &[u8], level: Level) -> Result<Option<(Vec<u8>, Report)>> {
+    reduce_with_cancel(bytes, level, || false)
+}
+
+/// Check for cancellation between images. A cancelled preview never returns
+/// partially rewritten bytes. A completed run without savings returns None.
+pub fn reduce_with_cancel(
+    bytes: &[u8],
+    level: Level,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<(Vec<u8>, Report)>> {
+    anyhow::ensure!(!cancelled(), "Compression cancelled");
     let mut doc = crate::content::editable(bytes)?;
     // Transparency masks keep their own sharpness.
     let masks: HashSet<ObjectId> = doc
@@ -176,6 +206,7 @@ pub(crate) fn reduce_if_smaller(bytes: &[u8], level: Level) -> Result<Option<(Ve
         .collect();
     let mut images = 0;
     for id in ids {
+        anyhow::ensure!(!cancelled(), "Compression cancelled");
         if let Some((jpeg, w, h)) = smaller(&doc, id, level) {
             let stream = doc.get_object_mut(id)?.as_stream_mut()?;
             stream.dict.set("Filter", "DCTDecode");
@@ -195,6 +226,7 @@ pub(crate) fn reduce_if_smaller(bytes: &[u8], level: Level) -> Result<Option<(Ve
     for page in doc.get_pages().into_values().collect::<Vec<_>>() {
         doc.get_dictionary_mut(page)?.remove(b"Thumb");
     }
+    anyhow::ensure!(!cancelled(), "Compression cancelled");
     let out = crate::content::serialize(&mut doc)?;
     let after = out.len();
     Ok((after < bytes.len()).then_some((

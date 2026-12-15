@@ -515,7 +515,7 @@ impl Viewer {
         if panel == Panel::Automations {
             if let Some(bytes) = self
                 .productivity
-                .automation_window(ctx, self.tabs.len() < 16)
+                .automation_window(ctx, self.workspace.can_open(self.tabs.len()))
             {
                 let name = (self.next_id + 1..)
                     .map(|n| PathBuf::from(format!("Automation preview {n}.pdf")))

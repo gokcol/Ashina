@@ -122,6 +122,7 @@ struct Raster {
     used: u64,
 }
 struct Tab {
+    last_used: u64,
     document_group: u64,
     placement_guides: Option<(u64, usize, mypdf_milestone0::form_detect::PageGuides)>,
     id: u64,
@@ -195,8 +196,28 @@ struct Tab {
     /// The next document change only edits page content, so old images may stand in.
     keep_stale: bool,
     pending: HashSet<RasterKey>,
+    frame_rasters: Vec<(RasterPriority, RasterKey)>,
     render_errors: HashMap<usize, String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RasterPriority {
+    Visible,
+    Thumbnail,
+    Nearby,
+}
+
+// Reserve half the shared cache for full-size pages, thumbnails and the
+// eventual full-resolution replacement. Only the texture changes, never
+// the page layout, hit testing, zoom or the underlying PDF.
+fn tab_preview_key(key: RasterKey, size: PageSize, tabs: usize) -> RasterKey {
+    let pixels = CACHE_BUDGET / 2 / tabs.max(1) / std::mem::size_of::<Color32>();
+    let scale = (pixels as f32 / (size.width * size.height)).sqrt();
+    RasterKey {
+        scale: key.scale.min((scale * 100.).floor().max(1.) as u16),
+        ..key
+    }
+}
+
 impl Tab {
     fn name(&self) -> String {
         self.path
@@ -226,6 +247,33 @@ impl Tab {
         self.page = found.page;
         self.page_input = (self.page + 1).to_string();
         self.jump = Some((self.page, y));
+    }
+    // The sidebar lays out before the document. Wait until both have
+    // supplied their visible pages so thumbnails cannot fill the worker
+    // queue before the page under the cursor gets a chance to render.
+    fn want_raster(&mut self, key: RasterKey, priority: RasterPriority) {
+        if !self.rasters.contains_key(&key) && !self.render_errors.contains_key(&key.page) {
+            self.frame_rasters.push((priority, key));
+        }
+    }
+
+    fn submit_rasters(&mut self) {
+        // Match the two result slots. Rebuild unsubmitted work from the
+        // next viewport rather than rendering pages skipped on a fast scroll.
+        let mut wanted = std::mem::take(&mut self.frame_rasters);
+        wanted.sort_by_key(|&(priority, _)| priority);
+        for &(priority, key) in &wanted {
+            if self.pending.len() >= 2 {
+                break;
+            }
+            // Keep one slot available for a new document view.
+            if priority != RasterPriority::Visible && self.pending.iter().any(|p| p.thumbnail) {
+                continue;
+            }
+            self.request(key);
+        }
+        wanted.clear();
+        self.frame_rasters = wanted;
     }
     fn request(&mut self, key: RasterKey) {
         // While zooming, let one raster finish and request the latest
@@ -346,8 +394,7 @@ pub struct Viewer {
     link_confirm: Option<String>,
     protect: Option<protect::ProtectDraft>,
     unprotect: bool,
-    /// Reduce File Size is open, with this quality chosen.
-    shrink: Option<mypdf_milestone0::compress::Level>,
+    shrink: Option<shrink::Dialog>,
     sharing: sharing::State,
     share_delivery: sharing::Delivery,
     watermark: Option<watermark::Draft>,
@@ -506,11 +553,8 @@ impl Viewer {
             }
             return;
         }
-        if self.tabs.len() >= 16 {
-            self.status = Some((
-                "Close a tab before opening another PDF (16-tab limit).".into(),
-                true,
-            ));
+        if !self.workspace.can_open(self.tabs.len()) {
+            self.status = Some((self.workspace.limit_message(), true));
             return;
         }
         self.next_id += 1;
@@ -532,6 +576,7 @@ impl Viewer {
         let restore_view = saved_view.is_some();
         let view_preferences = saved_view.unwrap_or_default();
         self.tabs.push(Tab {
+            last_used: workspace::timestamp(),
             document_group: self.tab_controls.current_group,
             placement_guides: None,
             id: self.next_id,
@@ -595,6 +640,7 @@ impl Viewer {
             protection: None,
             keep_stale: false,
             pending: HashSet::new(),
+            frame_rasters: Vec::new(),
             render_errors: HashMap::new(),
         });
         self.active = self.tabs.len() - 1;
@@ -812,15 +858,23 @@ impl Viewer {
         });
     }
     fn close(&mut self, index: usize) {
+        let remember = self
+            .tabs
+            .get(index)
+            .is_some_and(|t| t.has_destination && t.path.is_absolute() && t.path.is_file());
+        self.remove_tab(index, remember);
+    }
+    fn remove_tab(&mut self, index: usize, remember: bool) {
         if index < self.tabs.len() {
             let t = &self.tabs[index];
-            if t.path.is_absolute() && t.path.is_file() {
+            if remember {
                 self.workspace.closed.push(workspace::SavedTab {
+                    last_used: workspace::timestamp(),
                     document_group: t.document_group,
                     path: t.path.clone(),
                     view: t.view_preferences.clone(),
                 });
-                if self.workspace.closed.len() > 16 {
+                if self.workspace.closed.len() > workspace::MAX_TAB_LIMIT {
                     self.workspace.closed.remove(0);
                 }
             }
@@ -2120,11 +2174,14 @@ impl Viewer {
                             self.recovery.open = true;
                         }
                     } else if ui.available_width() > 220. {
-                        let message =
-                            self.status
-                                .as_ref()
-                                .map(|(s, _)| s.clone())
-                                .unwrap_or_else(|| self.tool_guidance().into());
+                        let message = if let Some((status, _)) = &self.status {
+                            status.clone()
+                        } else if self.active_document_ready() && self.workspace.show_group_tip(self.tabs.len(), ctx.input(|i| i.time)) {
+                            ctx.request_repaint_after(std::time::Duration::from_secs(12));
+                            "Organize your tabs by right-clicking a tab and choosing New Group…".into()
+                        } else {
+                            self.tool_guidance().into()
+                        };
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(
                                 egui::Label::new(RichText::new(&message).size(11.5).color(theme::muted()))
@@ -2263,7 +2320,7 @@ impl Viewer {
                 ui.label(RichText::new(pages_label(tab.pages.len())).color(theme::muted()).size(11.5)).on_hover_text("⌘/Ctrl-click to select pages · Shift-click for a range · right-click for page actions");
                 self.organizer.thumbnail_area(tab.id, ui.available_rect_before_wrap().intersect(ui.clip_rect()));
                 thumbnails::scroll_area(ui, tab, &mut self.organizer).show_rows(ui, thumbnails::ROW_HEIGHT, tab.pages.len(), |ui, range| {
-                    for page in range { let size = tab.pages[page]; let factor = (132.0 / size.width).min(146.0 / size.height); let display = vec2(size.width * factor, size.height * factor); let key = viewer::raster_key(page, size, factor * ctx.pixels_per_point(), true); tab.request(key);
+                    for page in range { let size = tab.pages[page]; let factor = (132.0 / size.width).min(146.0 / size.height); let display = vec2(size.width * factor, size.height * factor); let key = viewer::raster_key(page, size, factor * ctx.pixels_per_point(), true); tab.want_raster(key, RasterPriority::Thumbnail);
                         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), thumbnails::ROW_HEIGHT), egui::Sense::click());
                         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.organizer.selected.contains(&page), format!("Go to page {}", page + 1)));
                         let image = Rect::from_center_size(pos2(rect.center().x, rect.top() + 77.0), display);
@@ -2301,6 +2358,8 @@ impl Viewer {
         }
     }
     fn document(&mut self, ctx: &egui::Context) {
+        let switching = self.reading_memory.switching(ctx);
+        let tab_count = self.tabs.len();
         let preview = self.live_signature_preview(ctx);
         let preview_region = preview
             .as_ref()
@@ -2504,7 +2563,7 @@ impl Viewer {
                         && view.contains(pos) && ctx.layer_id_at(pos)==Some(ui.layer_id()){
                         enlarge=layout.rects.iter().position(|r|r.contains(pos-canvas.min.to_vec2()));
                     }
-                    let nearby=viewport.expand(if grouped {0.}else{300.});
+                    let nearby=viewport.expand(if grouped || switching {0.}else{300.});
                     for (page, rect) in layout.intersecting(nearby) {
                         let size = tab.pages[page];
                         let scale = layout.scale;
@@ -2518,7 +2577,13 @@ impl Viewer {
                             .min_by_key(|k| k.scale.abs_diff(key.scale))
                             .copied() };
                         let settling=tab.last_pinch.is_some_and(|t|t.elapsed()<std::time::Duration::from_millis(120));
-                        if !settling || (fallback.is_none() && !tab.pending.iter().any(|k|k.page==page && !k.thumbnail)) { tab.request(key); }
+                        if switching {
+                            if fallback.is_none() && rect.intersects(viewport) {
+                                tab.want_raster(tab_preview_key(key, size, tab_count), RasterPriority::Visible);
+                            }
+                        } else if !settling || (fallback.is_none() && !tab.pending.iter().any(|k|k.page==page && !k.thumbnail)) {
+                            tab.want_raster(key, if rect.intersects(viewport) { RasterPriority::Visible } else { RasterPriority::Nearby });
+                        }
                         if settling { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
                         // Use the nearest scale, or the previous page while an edit renders.
                         let raster = fallback.and_then(|key| tab.rasters.get_mut(&key))
@@ -2927,6 +2992,11 @@ impl eframe::App for Viewer {
             }
             self.document(ctx);
         }
+        for tab in &mut self.tabs {
+            if !tab.frame_rasters.is_empty() {
+                tab.submit_rasters();
+            }
+        }
         panels::apply_minimize(ctx, self);
         self.finish_new_text(ctx);
         if let Some(text) = content::context::take_translation_text(ctx) {
@@ -3013,6 +3083,7 @@ impl eframe::App for Viewer {
                 });
         }
         self.remember_reading(ctx, self.exit_approved);
+        self.update_tab_activity(ctx);
         self.remember_workspace(ctx);
         self.publish_shell_menu();
         self.workspace_window(ctx);

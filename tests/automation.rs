@@ -19,6 +19,27 @@ fn blank() -> Vec<u8> {
 }
 
 #[test]
+fn all_five_quality_choices_match_batch_indices_and_script_names() -> anyhow::Result<()> {
+    assert_eq!(
+        Quality::ALL.map(Quality::name),
+        ["high", "balanced", "small", "smaller", "minimum"]
+    );
+    assert_eq!(
+        Quality::ALL.map(Quality::level),
+        mypdf_milestone0::compress::Level::ALL
+    );
+    for quality in Quality::ALL {
+        let recipe = Flow {
+            steps: vec![Step::Compress { quality }],
+            ..Flow::default()
+        };
+        assert_eq!(Flow::decode(&recipe.encode()?)?, recipe);
+        recipe.run(blank(), Arc::default())?;
+    }
+    Ok(())
+}
+
+#[test]
 fn visual_and_script_steps_share_state_and_are_repeatable() -> anyhow::Result<()> {
     let mut flow = Flow::default();
     flow.steps.insert(
