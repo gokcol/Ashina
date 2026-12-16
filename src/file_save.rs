@@ -75,6 +75,39 @@ fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Pe
     Ok(meta.permissions())
 }
 
+/// Verify the synced bytes before replacing either a document or its last
+/// recovery copy. Separate slices let recovery include its header without
+/// allocating another document-sized buffer.
+pub(crate) fn verify_stage(staged: &mut std::fs::File, parts: &[&[u8]]) -> Result<()> {
+    staged
+        .sync_all()
+        .context("Cannot flush the temporary file")?;
+    ensure!(
+        staged.metadata()?.len() == parts.iter().map(|p| p.len() as u64).sum::<u64>(),
+        "The temporary file has an unexpected length. The output was not published"
+    );
+    staged
+        .rewind()
+        .context("Cannot rewind the temporary file")?;
+    let mut block = [0u8; 64 * 1024];
+    for part in parts {
+        for chunk in part.chunks(block.len()) {
+            staged
+                .read_exact(&mut block[..chunk.len()])
+                .context("Cannot verify the temporary file")?;
+            ensure!(
+                &block[..chunk.len()] == chunk,
+                "The temporary file contents changed. The output was not published"
+            );
+        }
+    }
+    ensure!(
+        staged.read(&mut block[..1])? == 0,
+        "The temporary file grew during verification. The output was not published"
+    );
+    Ok(())
+}
+
 // All fallible staging work happens before the destination is touched. Keep
 // the writer injectable so partial writes exercise the real publication path.
 fn publish(
@@ -98,30 +131,7 @@ fn publish(
     if let Some(mode) = &permissions {
         temporary.as_file().set_permissions(mode.clone())?;
     }
-    temporary
-        .as_file()
-        .sync_all()
-        .context("Cannot flush the temporary file")?;
-    ensure!(
-        temporary.as_file().metadata()?.len() == bytes.len() as u64,
-        "The temporary file has an unexpected length. The output was not published"
-    );
-    // A successful write and the right length cannot detect a corrupted
-    // block. Read back the synced file in bounded space, outside REPLACE.
-    let staged = temporary.as_file_mut();
-    staged
-        .rewind()
-        .context("Cannot rewind the temporary file")?;
-    let mut block = [0u8; 64 * 1024];
-    for chunk in bytes.chunks(block.len()) {
-        staged
-            .read_exact(&mut block[..chunk.len()])
-            .context("Cannot verify the temporary file")?;
-        ensure!(
-            &block[..chunk.len()] == chunk,
-            "The temporary file contents changed. The output was not published"
-        );
-    }
+    verify_stage(temporary.as_file_mut(), &[bytes])?;
     if let Some(hash) = expected {
         // Serialize Ashina's final checks and replacements. External programs can
         // still write between the last filesystem check and rename.

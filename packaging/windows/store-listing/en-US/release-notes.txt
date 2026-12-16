@@ -1,10 +1,6 @@
-Ashina 3.6.7
+Ashina 3.6.8
 
-• Open up to 32 tabs by default. Choose a limit from 1 to 64 in Settings → Appearance. A one-time tip at ten tabs explains how to group documents.
-• Optionally close inactive saved tabs after a number of days you choose. This is off by default and never deletes files.
-• Choose from five compression levels and see the resulting size and savings before applying Reduce File Size.
-• Read form fields in PDFs that include an invisible digital signature.
-• Switch quickly between documents using cached page previews. Full detail returns when you stop. Tabs with the same filename stay distinguishable after renaming or moving them.
-• Prioritize visible pages over sidebar thumbnails and skip queued pages you have scrolled past. Check large files for saving while the PDF opens.
-• Verify the contents of the temporary file before publishing a save or export. Keep the original if verification fails.
-• Reduce repeated work when trimming undo history in long editing sessions.
+• Keep indentation when editing the start of a line. Keep words together across font and color changes and improve matching for missing PDF fonts.
+• Preview Arabic, Hebrew and East Asian text across multiple lines using the same shaping and wrapping as PDF output.
+• Reduce repeated work when scrolling long documents, navigating between pages and switching tabs.
+• Verify each autosave before replacing the previous recovery copy.

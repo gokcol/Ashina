@@ -16,7 +16,7 @@ mod image_effects;
 #[path = "image_region.rs"]
 mod region;
 #[path = "script_preview.rs"]
-mod script_preview;
+pub(super) mod script_preview;
 pub(super) use context::{page_menu, smart_select};
 
 type Key = (u64, u64, usize);
@@ -32,6 +32,7 @@ struct TextFit {
     spans: Vec<mypdf_milestone0::rich_text::Span>,
     width: f32,
     height: f32,
+    origins: Vec<mypdf_milestone0::rich_text::LineLayout>,
     // Only block editing also measures the unscaled egui layout.
     layout: Option<(f32, Alignment, f32)>,
 }
@@ -175,6 +176,7 @@ impl InlineText {
                 spans: block.spans.clone(),
                 width,
                 height,
+                origins: vec![],
                 layout: Some(layout),
             });
             preview = Some(a);
@@ -621,6 +623,7 @@ impl ContentState {
             &self.new_text,
             &self.new_spans,
             self.new_rect[2],
+            &[],
         );
         let required = text_layout_height(galley, scale, self.new_size).max(pdf_height);
         self.new_rect[3] = required.min((page_height - self.new_rect[1]).max(0.));
@@ -655,37 +658,7 @@ impl ContentState {
         else {
             return false;
         };
-        let name = run
-            .base_font
-            .split('+')
-            .next_back()
-            .unwrap_or(&run.base_font)
-            .to_lowercase()
-            .replace([' ', '-'], "");
-        let bold = name.contains("bold");
-        let italic = name.contains("italic") || name.contains("oblique");
-        let family = if name.contains("helvetica") {
-            "arial"
-        } else if name.contains("times") {
-            "timesnewroman"
-        } else if name.contains("courier") {
-            "couriernew"
-        } else {
-            name.as_str()
-        };
-        if let Some(index) = text_style::fonts()
-            .iter()
-            .position(|f| {
-                family.contains(&f.family.to_lowercase().replace(' ', ""))
-                    && f.bold == bold
-                    && f.italic == italic
-            })
-            .or_else(|| {
-                text_style::fonts()
-                    .iter()
-                    .position(|f| f.bold == bold && f.italic == italic)
-            })
-        {
+        if let Some(index) = text_style::pdf_face_index(&run.base_font) {
             self.new_font = index;
         }
         self.new_size = run.size.clamp(6., 144.);
@@ -3188,26 +3161,8 @@ impl Viewer {
 }
 
 fn pdf_preview_font(name: &str) -> egui::FontFamily {
-    let name = name.to_ascii_lowercase().replace([' ', '-'], "");
-    let bold = name.contains("bold");
-    let italic = name.contains("italic") || name.contains("oblique");
-    text_style::fonts()
-        .iter()
-        .find(|f| {
-            let family = f.family.to_ascii_lowercase().replace(' ', "");
-            (name.contains(&family)
-                || (name.contains("helvetica") && family == "arial")
-                || (name.contains("courier") && family == "couriernew")
-                || (name.contains("times") && family == "timesnewroman"))
-                && f.bold == bold
-                && f.italic == italic
-        })
-        .or_else(|| {
-            text_style::fonts()
-                .iter()
-                .find(|f| f.bold == bold && f.italic == italic)
-        })
-        .or_else(|| text_style::fonts().first())
+    text_style::pdf_face_index(name)
+        .and_then(|i| text_style::fonts().get(i))
         .map(|f| egui::FontFamily::Name(f.ui_name().into()))
         .unwrap_or(egui::FontFamily::Proportional)
 }
@@ -3454,11 +3409,8 @@ fn selected_block(
                 text.push(' ');
             }
             let start = byte_offset + text.len();
-            let family = pdf_preview_font(&item.font);
-            let font = text_style::fonts()
-                .iter()
-                .find(|f| family == egui::FontFamily::Name(f.ui_name().into()))
-                .map(|f| f.path.clone());
+            let font =
+                text_style::pdf_face_index(&item.font).map(|i| text_style::fonts()[i].path.clone());
             // Spaces between fragments inherit the preceding face.
             if let Some(previous) = spans.last_mut() {
                 let previous: &mut mypdf_milestone0::rich_text::Span = previous;
@@ -3536,11 +3488,7 @@ fn selected_block(
         paragraphs.push(text);
     }
     let text = paragraphs.join("\n");
-    let family = pdf_preview_font(&first.font);
-    let font = text_style::fonts()
-        .iter()
-        .position(|f| family == egui::FontFamily::Name(f.ui_name().into()))
-        .unwrap_or(0);
+    let font = text_style::pdf_face_index(&first.font).unwrap_or(0);
     let size = first.size.clamp(4., 144.);
     let x = masks
         .iter()
@@ -3791,15 +3739,24 @@ fn cached_text_height(
     text: &str,
     spans: &[mypdf_milestone0::rich_text::Span],
     width: f32,
+    origins: &[mypdf_milestone0::rich_text::LineLayout],
 ) -> f32 {
     if cache.as_ref().is_none_or(|fit| {
-        fit.text != text || fit.spans != spans || (fit.width - width).abs() > 0.001
+        fit.layout.is_some()
+            || fit.origins != origins
+            || fit.text != text
+            || fit.spans != spans
+            || (fit.width - width).abs() > 0.001
     }) {
         *cache = Some(TextFit {
             text: text.into(),
             spans: spans.to_vec(),
             width,
-            height: mypdf_milestone0::rich_text::required_height(text, width, spans).unwrap_or(0.),
+            origins: origins.to_vec(),
+            height: mypdf_milestone0::rich_text::required_positioned_height(
+                text, width, spans, origins,
+            )
+            .unwrap_or(0.),
             layout: None,
         });
     }
@@ -4862,15 +4819,18 @@ fn existing_overlay(
                 &mut state.show_text_inspector,
                 &mut state.context,
             );
-            if let Some(preview) = preview {
-                if output.response.changed() {
-                    if let Some(updated) = script_preview::build(ui.ctx(), draft, rect, scale) {
-                        updated.paint(&painter, &output);
-                    } else {
-                        ui.ctx().request_repaint();
-                    }
+            let mut shaped_height = 0.;
+            if preview.is_some() {
+                let current = if output.response.changed() {
+                    script_preview::build(ui.ctx(), draft, rect, scale)
                 } else {
-                    preview.paint(&painter, &output);
+                    preview
+                };
+                if let Some(current) = current {
+                    shaped_height = current.height();
+                    current.paint(&painter, &output);
+                } else {
+                    ui.ctx().request_repaint();
                 }
             }
             if let InlineTarget::Block(b) = &mut draft.target {
@@ -4893,6 +4853,7 @@ fn existing_overlay(
             if let InlineTarget::Block(b) = &mut draft.target
                 && b.preserve_layout
                 && (response.changed()
+                    || draft.text != draft.original
                     || resizing
                     || b.fit.is_some()
                     || b.spans != b.initial_spans
@@ -4902,16 +4863,21 @@ fn existing_overlay(
                         > 0.001)
             {
                 // Retained paragraph gaps and indentation also contribute to height.
+                let pdf_height = if shaped_height > 0. {
+                    shaped_height
+                } else {
+                    cached_text_height(
+                        &mut b.fit,
+                        &draft.text,
+                        &b.spans,
+                        draft.rect[2] - draft.rect[0],
+                        &b.layout,
+                    )
+                };
                 let height = text_layout_height(&output.galley, scale, draft.size)
-                    .max(output.galley.size().y / scale + draft.size * 0.3);
+                    .max(output.galley.size().y / scale + draft.size * 0.3)
+                    .max(pdf_height);
                 draft.rect[3] = draft.rect[1] + height;
-                b.fit = Some(TextFit {
-                    text: draft.text.clone(),
-                    spans: b.spans.clone(),
-                    width: draft.rect[2] - draft.rect[0],
-                    height,
-                    layout: None,
-                });
             } else {
                 draft.fit_transformed_text(ui.ctx());
             }
@@ -5223,6 +5189,12 @@ pub(super) fn overlay(
                 );
                 let text_id = egui::Id::new((tab.id, page, "inline_new_text"));
                 let retained_selection = context::secondary_selection(ui.ctx(), text_id);
+                let preview = script_preview::new_text(ui.ctx(), state, r, scale);
+                let mut child = preview.as_ref().map(|_| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                    child.set_opacity(0.);
+                    child
+                });
                 let mut edit = egui::TextEdit::multiline(&mut state.new_text)
                     .interactive(
                         !resizing
@@ -5239,7 +5211,13 @@ pub(super) fn overlay(
                     .char_limit(32768)
                     .hint_text("Type here")
                     .layouter(&mut layouter)
-                    .show(ui);
+                    .show(child.as_mut().unwrap_or(ui));
+                if let Some(preview) = &preview
+                    && !resizing
+                    && body_move.is_none()
+                {
+                    preview.interact(ui, &mut edit);
+                }
                 #[cfg(test)]
                 if let Some(row) = edit.galley.rows.first() {
                     ui.ctx().data_mut(|data| {
@@ -5280,6 +5258,18 @@ pub(super) fn overlay(
                 {
                     edit.response.request_focus();
                     state.focus_new_text = false;
+                }
+                if preview.is_some() {
+                    let current = if edit.response.changed() {
+                        script_preview::new_text(ui.ctx(), state, r, scale)
+                    } else {
+                        preview
+                    };
+                    if let Some(current) = current {
+                        current.paint(&painter, &edit);
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
                 }
                 state.fit_new_text_height(&edit.galley, scale, p.height);
             });

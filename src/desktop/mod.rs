@@ -184,6 +184,9 @@ struct Tab {
     search_limited: bool,
     search_dirty: bool,
     rasters: HashMap<RasterKey, Raster>,
+    // Invalidate only when texture membership changes. Scrolling and tab
+    // switches update usage timestamps but do not change the memory total.
+    raster_bytes: Option<usize>,
     page_cache_changes: Vec<organize::PageCacheChange>,
     /// The previous version's page images, shown until the edited pages are drawn.
     stale: HashMap<usize, Raster>,
@@ -255,6 +258,16 @@ impl Tab {
         if !self.rasters.contains_key(&key) && !self.render_errors.contains_key(&key.page) {
             self.frame_rasters.push((priority, key));
         }
+    }
+
+    fn raster_storage(&mut self) -> usize {
+        *self.raster_bytes.get_or_insert_with(|| {
+            self.rasters
+                .values()
+                .chain(self.stale.values())
+                .map(|r| r.bytes)
+                .sum()
+        })
     }
 
     fn submit_rasters(&mut self) {
@@ -633,6 +646,7 @@ impl Viewer {
             search_limited: false,
             search_dirty: false,
             rasters: HashMap::new(),
+            raster_bytes: None,
             page_cache_changes: vec![],
             stale: HashMap::new(),
             nav: None,
@@ -1310,6 +1324,7 @@ impl Viewer {
                         tab.search_limited = limited;
                     }
                     Event::Raster { key, image } => {
+                        tab.raster_bytes = None;
                         tab.pending.remove(&key);
                         if !key.thumbnail {
                             tab.stale.remove(&key.page);
@@ -2561,7 +2576,7 @@ impl Viewer {
                     if read && tab.page_layout==reading::PageLayout::Grid &&
                         let Some(pos)=ctx.input(|i|i.pointer.button_double_clicked(egui::PointerButton::Primary).then(||i.pointer.interact_pos()).flatten())
                         && view.contains(pos) && ctx.layer_id_at(pos)==Some(ui.layer_id()){
-                        enlarge=layout.rects.iter().position(|r|r.contains(pos-canvas.min.to_vec2()));
+                        enlarge=layout.shown.clone().find(|&page|layout.rects[page].contains(pos-canvas.min.to_vec2()));
                     }
                     let nearby=viewport.expand(if grouped || switching {0.}else{300.});
                     for (page, rect) in layout.intersecting(nearby) {
@@ -2773,12 +2788,7 @@ impl Viewer {
         } else {
             64 * 1024 * 1024
         });
-        let mut total: usize = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.rasters.values().chain(t.stale.values()))
-            .map(|r| r.bytes)
-            .sum();
+        let mut total: usize = self.tabs.iter_mut().map(Tab::raster_storage).sum();
         if total > CACHE_BUDGET {
             let mut candidates: Vec<_> = self
                 .tabs
@@ -2800,6 +2810,7 @@ impl Viewer {
                 if total <= CACHE_BUDGET {
                     break;
                 }
+                self.tabs[tab].raster_bytes = None;
                 if let Some(key) = key {
                     self.tabs[tab].rasters.remove(&key);
                 } else {

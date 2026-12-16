@@ -382,6 +382,8 @@ fn existing_text_input_commits_then_undo_and_redo_restore_exact_bytes() -> Resul
     for (source, old, new) in [
         (printed("رقم 123 ABC")?, "رقم 123 ABC", "رقم 456 ABC"),
         (printed("שלום עולם")?, "שלום עולם", "שלום חבר"),
+        #[cfg(target_os = "macos")]
+        (printed("東京支店")?, "東京支店", "大阪支店"),
         (
             cid_page("HeiseiMin-W3", "Japan1", "UniJIS-UCS2-V", "東京支店")?,
             "東京支店",
