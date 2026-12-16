@@ -269,6 +269,8 @@ fn rapid_zoom_coalesces_pending_renders_but_keeps_thumbnail_and_final_scale() {
     });
     let tab = &mut app.tabs[0];
     tab.rasters.clear();
+    tab.raster_bytes = None;
+    assert_eq!(tab.raster_storage(), 0);
     let key = |scale, thumbnail| RasterKey {
         page: 0,
         scale,
@@ -280,11 +282,19 @@ fn rapid_zoom_coalesces_pending_renders_but_keeps_thumbnail_and_final_scale() {
     tab.request(key(20, true));
     assert_eq!(tab.pending, HashSet::from([key(30, false), key(20, true)]));
     until(&mut app, &ctx, |a| a.tabs[0].pending.is_empty());
+    let initial = app.tabs[0].raster_storage();
+    assert!(initial > 0);
     app.tabs[0].request(key(140, false));
     until(&mut app, &ctx, |a| {
         a.tabs[0].rasters.contains_key(&key(140, false))
     });
-    assert!(app.tabs[0].rasters.contains_key(&key(20, true)));
+    let tab = &mut app.tabs[0];
+    assert!(tab.rasters.contains_key(&key(20, true)));
+    assert!(tab.raster_storage() > initial);
+    assert_eq!(
+        tab.raster_storage(),
+        tab.rasters.values().map(|r| r.bytes).sum::<usize>()
+    );
 }
 
 /// Exercise a user-selected 50-tab limit in a single viewer. Only the

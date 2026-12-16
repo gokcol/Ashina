@@ -78,6 +78,9 @@ pub(super) fn paint_text(
     else {
         return;
     };
+    if super::content::script_preview::paint_layer(ctx, painter, a, &text, page_rect, scale) {
+        return;
+    }
     let ink = editing::color(text_color.unwrap_or(a.style.color), a.style.opacity);
     let resolution = text_resolution(scale);
     let galley = if a.object.text.is_some() {

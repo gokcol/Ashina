@@ -194,31 +194,51 @@ pub(super) fn arrange(
 }
 
 impl Layout {
+    /// For uniform pages the first bottom is also the stride. Check the
+    /// estimate against real edges so mixed sizes, exact boundary hits and
+    /// accumulated floating-point rounding always use the same answer.
+    fn first_continuous(&self, top: f32) -> usize {
+        let Some(first) = self.rects.first() else {
+            return 0;
+        };
+        if first.bottom() >= top {
+            return 0;
+        }
+        let page = (top / first.bottom()) as usize;
+        if page > 0
+            && page < self.rects.len()
+            && self.rects[page - 1].bottom() < top
+            && self.rects[page].bottom() >= top
+        {
+            return page;
+        }
+        self.rects.partition_point(|r| r.bottom() < top)
+    }
+
     /// Narrow a long strip by its monotone leading edges. Facing pages share
     /// a top but not necessarily a height, so retain the entire preceding row.
     pub(in crate::desktop) fn intersecting(
         &self,
         view: Rect,
     ) -> impl Iterator<Item = (usize, &Rect)> {
-        let range = match self.mode {
-            PageLayout::Continuous | PageLayout::Facing => {
-                let first = self.rects.partition_point(|r| r.top() < view.top());
-                let end = self.rects.partition_point(|r| r.top() <= view.bottom());
-                let row = if self.mode == PageLayout::Facing {
-                    2
-                } else {
-                    1
-                };
-                first.saturating_sub(row)..end
-            }
-            PageLayout::Horizontal => {
-                self.rects.partition_point(|r| r.right() < view.left())
-                    ..self.rects.partition_point(|r| r.left() <= view.right())
-            }
-            _ => self.shown.clone(),
+        // A typical viewport covers one or two pages. Find its leading
+        // edge once and walk only the visible rows, even in a long strip.
+        let first = match self.mode {
+            PageLayout::Continuous => self.first_continuous(view.top()),
+            PageLayout::Facing => self
+                .rects
+                .partition_point(|r| r.top() < view.top())
+                .saturating_sub(2),
+            PageLayout::Horizontal => self.rects.partition_point(|r| r.right() < view.left()),
+            _ => self.shown.start,
         };
-        range
+        (first..self.shown.end)
             .map(|p| (p, &self.rects[p]))
+            .take_while(move |(_, r)| match self.mode {
+                PageLayout::Continuous | PageLayout::Facing => r.top() <= view.bottom(),
+                PageLayout::Horizontal => r.left() <= view.right(),
+                _ => true,
+            })
             .filter(move |(_, r)| r.is_positive() && r.intersects(view))
     }
 
@@ -228,6 +248,16 @@ impl Layout {
         current: usize,
         mode: PageLayout,
     ) -> usize {
+        // Small scrolls in the middle of a page and revisiting a tab
+        // usually leave the whole viewport within the same page height.
+        if mode == PageLayout::Continuous
+            && let Some(r) = self.rects.get(current)
+            && r.top() <= view.top()
+            && r.bottom() >= view.bottom()
+            && r.intersects(view)
+        {
+            return current;
+        }
         if matches!(
             mode,
             PageLayout::Book | PageLayout::Grid | PageLayout::Facing

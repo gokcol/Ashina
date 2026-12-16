@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "workload": "thousand_distinct_scans",
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "cpu": "arm"
+  },
+  "revisions": {
+    "base": "3.6.7",
+    "candidate": "3.6.8"
+  },
+  "samples": [
+    {
+      "base": {
+        "loaded_ms": 64,
+        "first_raster_ms": 93,
+        "closed_ms": 916
+      },
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 832
+      }
+    },
+    {
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 836
+      },
+      "base": {
+        "loaded_ms": 50,
+        "first_raster_ms": 71,
+        "closed_ms": 857
+      }
+    },
+    {
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 845
+      },
+      "candidate": {
+        "loaded_ms": 48,
+        "first_raster_ms": 69,
+        "closed_ms": 837
+      }
+    },
+    {
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 843
+      },
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 894
+      }
+    },
+    {
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 877
+      },
+      "candidate": {
+        "loaded_ms": 48,
+        "first_raster_ms": 69,
+        "closed_ms": 824
+      }
+    },
+    {
+      "candidate": {
+        "loaded_ms": 48,
+        "first_raster_ms": 72,
+        "closed_ms": 832
+      },
+      "base": {
+        "loaded_ms": 48,
+        "first_raster_ms": 69,
+        "closed_ms": 848
+      }
+    },
+    {
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 864
+      },
+      "candidate": {
+        "loaded_ms": 48,
+        "first_raster_ms": 69,
+        "closed_ms": 833
+      }
+    }
+  ],
+  "summary": {
+    "closed_ms": {
+      "base": 864,
+      "candidate": 833,
+      "change_pct": -3.59,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "first_raster_ms": {
+      "base": 71,
+      "candidate": 70,
+      "change_pct": -1.41,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "loaded_ms": {
+      "base": 49,
+      "candidate": 48,
+      "change_pct": -2.04,
+      "slower_pairs": 0,
+      "status": "ok"
+    }
+  }
+}

@@ -251,6 +251,7 @@ impl Tab {
         self.restore_view = false;
         self.restore_scroll = source.document_view.is_some();
         self.jump = source.jump;
+        self.raster_bytes = None;
         self.stale = source.stale.clone();
         for (key, raster) in &source.rasters {
             if !key.thumbnail

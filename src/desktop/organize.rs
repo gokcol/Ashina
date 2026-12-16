@@ -417,6 +417,7 @@ impl Tab {
         self.worker = Worker::from_bytes(source.clone(), move || wake.request_repaint());
         self.bytes = Some(source);
         // After a content edit, each page keeps its sharpest old image until redrawn.
+        self.raster_bytes = None;
         let keep_stale = std::mem::take(&mut self.keep_stale);
         if !keep_stale {
             self.stale.clear();

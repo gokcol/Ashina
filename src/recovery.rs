@@ -204,10 +204,6 @@ impl Store {
             .filter_map(|e| e.metadata().ok())
             .map(|m| m.len())
             .sum();
-        ensure!(
-            used + bytes.len() as u64 <= BUDGET,
-            "Recovery storage limit reached (2 GB). Save a copy of your work."
-        );
         let metadata = Metadata {
             original,
             revision,
@@ -219,13 +215,27 @@ impl Store {
         };
         let header = serde_json::to_vec(&metadata)?;
         ensure!(header.len() <= 64 * 1024, "Recovery metadata too large");
+        let length = (header.len() as u32).to_le_bytes();
+        let parts: &[&[u8]] = &[MAGIC, &length, &header, bytes];
+        ensure!(
+            used + parts.iter().map(|p| p.len() as u64).sum::<u64>() <= BUDGET,
+            "Recovery storage limit reached (2 GB). Save a copy of your work."
+        );
         let mut tmp = tempfile::NamedTempFile::new_in(&self.own)?;
-        tmp.write_all(MAGIC)?;
-        tmp.write_all(&(header.len() as u32).to_le_bytes())?;
-        tmp.write_all(&header)?;
-        tmp.write_all(bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(&path)?;
+        for part in parts {
+            tmp.write_all(part)?;
+        }
+        self.publish_snapshot(tmp, &path, parts)
+    }
+
+    fn publish_snapshot(
+        &self,
+        mut tmp: tempfile::NamedTempFile,
+        path: &Path,
+        parts: &[&[u8]],
+    ) -> Result<()> {
+        crate::file_save::verify_stage(tmp.as_file_mut(), parts)?;
+        tmp.persist(path)?;
         #[cfg(unix)]
         File::open(&self.own)?.sync_all()?;
         Ok(())
@@ -271,5 +281,42 @@ impl Drop for Store {
             // on Unix. Release our claim before the next session scans.
             let _ = lock.unlock();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom};
+
+    #[test]
+    fn damaged_staged_header_or_payload_never_replaces_the_last_valid_snapshot() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path())?;
+        let original = crate::convert::blank(300., 400.)?;
+        store.write(9, "work.pdf".into(), 5, 0, &original)?;
+        let path = store.own.join("9.recovery");
+        let before = fs::read(&path)?;
+        let data = vec![42; 131_075];
+        let parts: &[&[u8]] = &[MAGIC, b"size", b"metadata", &data];
+        for offset in [0, 8, 12, 20, 20 + 65_536, 20 + 131_074] {
+            let mut tmp = tempfile::NamedTempFile::new_in(&store.own)?;
+            for part in parts {
+                tmp.write_all(part)?;
+            }
+            tmp.seek(SeekFrom::Start(offset))?;
+            tmp.write_all(&[0])?;
+            let err = store.publish_snapshot(tmp, &path, parts).unwrap_err();
+            assert!(err.to_string().contains("contents changed"));
+            assert_eq!(fs::read(&path)?, before);
+            assert_eq!(fs::read_dir(&store.own)?.count(), 2);
+        }
+        drop(store);
+        let mut next = Store::new(root.path())?;
+        let (copies, errors) = next.scan()?;
+        assert!(errors.is_empty());
+        assert_eq!(copies.len(), 1);
+        assert_eq!(next.read(&copies[0])?, original);
+        Ok(())
     }
 }

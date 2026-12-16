@@ -788,7 +788,7 @@ impl Writer {
 
     /// Content operations that show `line` from the current text position.
     /// `names` are the page resource names of the embedded fonts, `word_gap`
-    /// widens spaces for justified text (points), and `rise` is the current text
+    /// adjusts spaces for wrapping and justification (points), and `rise` is the current text
     /// rise, which is restored afterwards.
     pub fn operations(
         &self,
@@ -863,7 +863,7 @@ impl Writer {
                 // advance against the font's default width, and undo the offset.
                 let mut adjust =
                     used.widths.get(&g.gid).copied().unwrap_or(0.) + g.x_offset - g.advance;
-                if g.space && word_gap > 0. {
+                if g.space && word_gap != 0. {
                     adjust -= word_gap * 1000. / size;
                 }
                 if adjust.abs() > 0.01 {

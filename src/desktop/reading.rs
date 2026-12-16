@@ -278,22 +278,31 @@ impl Layout {
     }
 
     pub fn page_at(&self, point: egui::Vec2) -> usize {
-        // A pointer over a page is the usual case. In gutters keep the
-        // Euclidean search so mixed page widths and distance ties still work.
-        if let Some((page, _)) = self
-            .intersecting(Rect::from_center_size(point.to_pos2(), egui::Vec2::ZERO))
-            .next()
-        {
-            return page;
+        if self.shown.is_empty() {
+            return 0;
         }
-        self.shown
-            .clone()
-            .map(|p| (p, &self.rects[p]))
-            .min_by(|(_, a), (_, b)| {
-                a.distance_sq_to_pos(point.to_pos2())
-                    .total_cmp(&b.distance_sq_to_pos(point.to_pos2()))
-            })
-            .map_or(0, |(p, _)| p)
+        let p = point.to_pos2();
+        // One nearby page bounds the nearest possible distance, including
+        // in gutters and beside narrow pages. Exclude distant rows but visit
+        // all possible ties in document order.
+        let seed = match self.mode {
+            PageLayout::Continuous | PageLayout::Facing => self
+                .rects
+                .partition_point(|r| r.top() <= p.y)
+                .saturating_sub(1),
+            PageLayout::Horizontal => self
+                .rects
+                .partition_point(|r| r.left() <= p.x)
+                .saturating_sub(1),
+            _ => self.shown.start,
+        };
+        if self.rects[seed].contains(p) {
+            return seed;
+        }
+        let radius = self.rects[seed].distance_sq_to_pos(p).sqrt() + 1.;
+        self.intersecting(Rect::from_center_size(p, egui::Vec2::splat(2. * radius)))
+            .min_by(|(_, a), (_, b)| a.distance_sq_to_pos(p).total_cmp(&b.distance_sq_to_pos(p)))
+            .map_or(seed, |(page, _)| page)
     }
 
     /// Keep the same PDF point under the pointer, including when leaving
@@ -400,6 +409,35 @@ mod tests {
     use lopdf::{Document, Object, Stream, dictionary};
 
     #[test]
+    fn continuous_lookup_checks_estimates_at_exact_edges_and_after_accumulated_rounding() {
+        let pages = vec![
+            PageSize {
+                width: 595.,
+                height: 842.
+            };
+            10_000
+        ];
+        for scale in [1., 0.713] {
+            let layout = Layout::new(&pages, Zoom::Scale(scale), vec2(1366., 768.));
+            for i in [0, 1, 200, 8999, 9999] {
+                let r = layout.rects[i];
+                let visible =
+                    |view, current| layout.visible_page(view, current, PageLayout::Continuous);
+                assert_eq!(visible(r, 55), i);
+                assert_eq!(visible(r.shrink(5.), i), i);
+                let boundary = Rect::from_min_size(r.left_bottom(), vec2(2., 0.));
+                assert_eq!(layout.intersecting(boundary).next().unwrap().0, i);
+                assert!(
+                    layout
+                        .intersecting(boundary.translate(vec2(0., 2.)))
+                        .next()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn viewport_lookup_matches_exhaustive_mixed_page_intersections() {
         let pages: Vec<_> = (0..1001)
             .map(|i| PageSize {
@@ -421,6 +459,20 @@ mod tests {
                 for page in layout.shown.clone().step_by(17) {
                     let r = layout.rects[page];
                     for pos in [r.min, r.center(), r.max, r.right_bottom() + vec2(10., 10.)] {
+                        let closest = layout
+                            .shown
+                            .clone()
+                            .min_by(|&a, &b| {
+                                layout.rects[a]
+                                    .distance_sq_to_pos(pos)
+                                    .total_cmp(&layout.rects[b].distance_sq_to_pos(pos))
+                            })
+                            .unwrap();
+                        assert_eq!(
+                            layout.page_at(pos.to_vec2()),
+                            closest,
+                            "{mode:?} at {pos:?}"
+                        );
                         for size in [egui::Vec2::ZERO, vec2(719., 1010.)] {
                             let view = Rect::from_min_size(pos, size);
                             let expected: Vec<_> = layout

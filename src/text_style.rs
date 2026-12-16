@@ -76,6 +76,67 @@ pub fn fonts() -> &'static [FontFace] {
         out
     })
 }
+/// Pick a catalogue face for PDF text, including subset and PostScript names.
+/// The eyedropper and existing-text editor must agree on substitutions.
+pub fn pdf_face_index(base: &str) -> Option<usize> {
+    let name = base
+        .rsplit('+')
+        .next()?
+        .to_ascii_lowercase()
+        .replace([' ', '-', '_', ','], "");
+    let bold = ["bold", "demi", "black", "heavy"]
+        .iter()
+        .any(|w| name.contains(w));
+    let italic = name.contains("italic") || name.contains("oblique") || name.ends_with("it");
+    // Match canonical family prefixes before falling back to similar faces.
+    let family = if name.starts_with("georgia") && fonts().iter().any(|f| f.family == "Georgia") {
+        "Georgia"
+    } else if name.starts_with("verdana") && fonts().iter().any(|f| f.family == "Verdana") {
+        "Verdana"
+    } else if [
+        "courier",
+        "consolas",
+        "menlo",
+        "monaco",
+        "lucidaconsole",
+        "mono",
+    ]
+    .iter()
+    .any(|w| name.contains(w))
+    {
+        "Courier New"
+    } else if [
+        "times",
+        "cambria",
+        "garamond",
+        "palatino",
+        "baskerville",
+        "bookantiqua",
+        "georgia",
+    ]
+    .iter()
+    .any(|w| name.contains(w))
+        || name.contains("serif") && !name.contains("sans")
+    {
+        "Times New Roman"
+    } else {
+        "Arial"
+    };
+    fonts()
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, f)| {
+            let equivalent = match f.family.as_str() {
+                "DejaVuSans" => "Arial",
+                "DejaVuSerif" => "Times New Roman",
+                "DejaVuSansMono" => "Courier New",
+                family => family,
+            };
+            (equivalent != family, f.bold != bold, f.italic != italic)
+        })
+        .map(|(index, _)| index)
+}
+
 /// Portable annotation font identity; never trusts a filesystem path from a PDF.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AnnotationFont {

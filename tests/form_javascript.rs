@@ -588,3 +588,84 @@ fn saved_invoice_matches_independently_filled_reference_at_two_zooms() -> anyhow
     }
     Ok(())
 }
+
+/// One document crosses form calculation, signing, review, recovery, and
+/// subsequent incremental saves. All signing material is temporary test data.
+#[tokio::test]
+async fn calculated_invoice_keeps_appearances_and_signature_through_recovery_and_review()
+-> anyhow::Result<()> {
+    use mypdf_milestone0::{
+        annotations::{self, Annotation, Kind},
+        file_save, identity, recovery, signature_edit, signing,
+    };
+    let (mut doc, ids) = fields(&["Units", "Price", "Amount"]);
+    let [qty, price, amount] = ids[..] else {
+        unreachable!()
+    };
+    doc.get_dictionary_mut(qty)?.set(
+        "AA",
+        dictionary! {"V"=>action("AFRange_Validate(true,1,true,999);")},
+    );
+    doc.get_dictionary_mut(amount)?.set("AA",dictionary!{
+        "C"=>action("event.value = this.getField('Units').value * this.getField('Price').value;"),
+        "F"=>action("AFNumber_Format(2,0,0,0,'$',true);")
+    });
+    order(&mut doc, &[amount]);
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("signed-invoice.pdf");
+    let source = content::serialize(&mut doc)?;
+    let filled = forms::fill(&forms::fill(&source, qty, "3")?, price, "1250")?;
+    let original_appearance = appearance(&filled, amount);
+    let id = identity::create("Invoice QA", "test-invoice-only", true)?;
+    let signer = identity::FileSigner::load(&id.pkcs12, "test-invoice-only", None)?;
+    let signed = signing::sign(&filled, &signer, "InvoiceReview", true).await?;
+    let signed_path = tmp.path().join("original.pdf");
+    file_save::write(&signed_path, &signed, None)?;
+    let root = tmp.path().join("recovery");
+    let store = recovery::Store::new(&root)?;
+    store.write(7, signed_path.clone(), 1, 0, &signed)?;
+    drop(store);
+    let mut store = recovery::Store::new(&root)?;
+    let (entries, warnings) = store.scan()?;
+    assert!(warnings.is_empty());
+    assert_eq!(entries.len(), 1);
+    let recovered = store.read(&entries[0])?;
+    assert_eq!(recovered, signed);
+    let mut baseline = file_save::write(&path, &recovered, None)?;
+    signature_edit::unlock(&recovered)?;
+    let mut note = Annotation::new(
+        0,
+        [390., 320., 414., 344.],
+        Kind::Note {
+            text: "Review · 修正 · مراجعة".into(),
+        },
+        Default::default(),
+    );
+    note.object.review.author = "İpek Şahin".into();
+    for i in 0..5 {
+        let current = std::fs::read(&path)?;
+        assert!(forms::fill(&current, qty, "0").is_err());
+        let next = forms::fill(&current, qty, &(4 + i).to_string())?;
+        let expected = appearance(&next, amount);
+        assert_ne!(expected, original_appearance);
+        note.object.review.resolved = i % 2 == 1;
+        let edited = annotations::export(&next, std::slice::from_ref(&note))?;
+        let update = signature_edit::incremental_update(&current, &edited)?;
+        baseline = file_save::write(&path, &update, Some(baseline))?;
+        let reopened = std::fs::read(&path)?;
+        assert!(reopened.starts_with(&current));
+        assert_eq!(value(&reopened, "Amount"), ((4 + i) * 1250).to_string());
+        assert_eq!(appearance(&reopened, amount), expected);
+        assert_eq!(
+            annotations::load(&Document::load_mem(&reopened)?),
+            [note.clone()]
+        );
+        let reports = signing::verify(&reopened, None)?;
+        assert_eq!(reports.len(), 1);
+        let sig = &reports[0];
+        assert!(sig.crypto_valid && sig.digest_matches && sig.byte_range_valid);
+        assert!(!sig.covers_current_file);
+    }
+    assert_eq!(std::fs::read(signed_path)?, signed);
+    Ok(())
+}

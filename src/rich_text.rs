@@ -69,15 +69,16 @@ pub fn edited_layout(
     let breaks = |text: &str| text.bytes().filter(|b| *b == b'\n').count() as f32;
     let shift = (breaks(&after[prefix..end]) - breaks(&before[prefix..cut])) * line_height;
     let original_at = |offset| {
-        *layout
-            .iter()
-            .rev()
-            .find(|line| line.start <= offset)
-            .unwrap_or(&layout[0])
+        let n = layout.partition_point(|line| line.start <= offset);
+        layout[n.saturating_sub(1)]
     };
     let mut out: Vec<LineLayout> = Vec::new();
     for start in line_starts(after) {
-        let mut line = if start < prefix {
+        // An edit at the start of an existing line retains that line's
+        // origin. Inserting a complete line *before* it leaves the original
+        // in the suffix, with the new line inheriting the previous indent.
+        let replacing_start = start == prefix && start < end && !after[prefix..end].ends_with('\n');
+        let mut line = if start < prefix || replacing_start {
             original_at(start)
         } else if start >= end {
             let mut line = original_at(cut + start - end);
@@ -219,9 +220,14 @@ struct Piece {
 struct WrappedRows {
     styles: Vec<Span>,
     writers: Vec<Writer>,
-    rows: Vec<Vec<Piece>>,
-    row_layout: Vec<Option<LineLayout>>,
-    paragraph_ends: std::collections::HashSet<usize>,
+    rows: Vec<WrappedRow>,
+}
+struct WrappedRow {
+    pieces: Vec<Piece>,
+    indent: f32,
+    baseline: f32,
+    height: f32,
+    hard_break: bool,
 }
 
 fn validate_spans(text: &str, spans: &[Span]) -> Result<()> {
@@ -282,6 +288,7 @@ fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Resul
     let mut logical_line = 0;
     let mut paragraph_ends = std::collections::HashSet::new();
     let mut used = 0.;
+    let mut ids = Vec::with_capacity(spans.len());
     for span in spans {
         let style = if let Some(i) = styles.iter().position(|s| s.same_style(span)) {
             i
@@ -294,87 +301,161 @@ fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Resul
             styles.push(span.clone());
             styles.len() - 1
         };
-        let writer = &mut writers[style];
-        // Preserve explicit line breaks. Wrap by words, falling back to the
-        // script-aware writer for tokens that cannot fit on one line.
-        for token in text[span.range.clone()].split_inclusive([' ', '\n', '\t']) {
-            let available = w - layout.get(logical_line).map_or(0., |line| line.left);
-            let newline = token.ends_with('\n');
-            let token = token.trim_end_matches('\n');
-            let token = if token.contains('\t') {
-                std::borrow::Cow::Owned(token.replace('\t', "    "))
-            } else {
-                std::borrow::Cow::Borrowed(token)
-            };
-            let token_width = writer.measure(&token, span.size)?;
-            let pieces = if token_width > available {
-                writer
-                    .wrap(&token, span.size, available)?
-                    .into_iter()
-                    .map(|(piece, _)| {
-                        let width = writer.measure(&piece, span.size)?;
-                        Ok((piece, width))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            } else {
-                vec![(token.into_owned(), token_width)]
-            };
-            for (n, (piece, width)) in pieces.into_iter().enumerate() {
-                if (used + width > available + 0.01 || n > 0) && !rows.last().unwrap().is_empty() {
-                    rows.push(vec![]);
-                    row_layout.push(None);
-                    used = 0.;
+        ids.push(style);
+    }
+    // A font/color boundary is not a word break. Measure all fragments of
+    // a token before deciding whether to move the word to the next row.
+    let mut at = 0;
+    let mut index = 0;
+    let mut fragments = Vec::new();
+    for token in text.split_inclusive([' ', '\n', '\t']) {
+        let available = w - layout.get(logical_line).map_or(0., |line| line.left);
+        let newline = token.ends_with('\n');
+        let end = at + token.len() - usize::from(newline);
+        let mut token_width = 0.;
+        while at < end {
+            while spans[index].range.end <= at {
+                index += 1;
+            }
+            let next = spans[index].range.end.min(end);
+            let style = ids[index];
+            let mut part = text[at..next].to_owned();
+            if part.ends_with('\t') {
+                part.pop();
+                part.push_str("    ");
+            }
+            let width = writers[style].measure(&part, styles[style].size)?;
+            fragments.push(Piece {
+                text: part,
+                style,
+                width,
+            });
+            token_width += width;
+            at = next;
+        }
+        let mut new_row = |rows: &mut Vec<Vec<Piece>>, used: &mut f32| {
+            if !rows.last().unwrap().is_empty() {
+                rows.push(vec![]);
+                row_layout.push(None);
+                *used = 0.;
+            }
+        };
+        if used + token_width > available + 0.01 {
+            new_row(&mut rows, &mut used);
+        }
+        for piece in fragments.drain(..) {
+            if used + piece.width > available + 0.01 {
+                new_row(&mut rows, &mut used);
+            }
+            if piece.width <= available + 0.01 {
+                used += piece.width;
+                rows.last_mut().unwrap().push(piece);
+                continue;
+            }
+            let style = piece.style;
+            let writer = &mut writers[style];
+            let size = styles[style].size;
+            for (n, (part, _)) in writer
+                .wrap(&piece.text, size, available)?
+                .into_iter()
+                .enumerate()
+            {
+                if n > 0 {
+                    new_row(&mut rows, &mut used);
                 }
+                let width = writer.measure(&part, size)?;
                 ensure!(
-                    width <= available + 0.01,
+                    width <= available + 0.01
+                        || part.ends_with(' ')
+                            && writer.measure(part.trim_end_matches(' '), size)?
+                                <= available + 0.01,
                     "A character is too wide. Enlarge the block."
                 );
-                if !piece.is_empty() {
-                    rows.last_mut().unwrap().push(Piece {
-                        text: piece,
-                        style,
-                        width,
-                    });
-                    used += width;
-                }
-            }
-            if newline {
-                paragraph_ends.insert(rows.len() - 1);
-                rows.push(vec![]);
-                logical_line += 1;
-                row_layout.push(layout.get(logical_line).copied());
-                used = 0.;
+                used += width;
+                rows.last_mut().unwrap().push(Piece {
+                    text: part,
+                    style,
+                    width,
+                });
             }
         }
+        if newline {
+            at += 1;
+            paragraph_ends.insert(rows.len() - 1);
+            rows.push(vec![]);
+            logical_line += 1;
+            row_layout.push(layout.get(logical_line).copied());
+            used = 0.;
+        }
     }
+    // Resolve local baselines once. Auto-height, preview and export must
+    // all account for soft wraps above a retained paragraph gap.
+    let mut baseline = 0.;
+    let mut indent = 0.;
+    let mut previous_height = spans[0].size;
+    let mut shift = 0.;
+    paragraph_ends.insert(rows.len() - 1);
+    let rows = rows
+        .into_iter()
+        .zip(row_layout)
+        .enumerate()
+        .map(|(index, (pieces, line))| {
+            let height = pieces
+                .iter()
+                .map(|p| styles[p.style].size)
+                .fold(if layout.is_empty() { spans[0].size } else { 0. }, f32::max);
+            let height = if height > 0. { height } else { spans[0].size };
+            if layout.is_empty() {
+                baseline = shift + height;
+                shift += height * 1.3;
+            } else if let Some(line) = line {
+                indent = line.left;
+                baseline = line.baseline + shift;
+            } else {
+                let advance = previous_height.max(height) * 1.3;
+                baseline += advance;
+                shift += advance;
+            }
+            previous_height = height;
+            WrappedRow {
+                pieces,
+                indent,
+                baseline,
+                height,
+                hard_break: paragraph_ends.contains(&index),
+            }
+        })
+        .collect();
     Ok(WrappedRows {
         styles,
         writers,
         rows,
-        row_layout,
-        paragraph_ends,
     })
 }
 
 /// Use precisely the same font measurement and wrapping as PDF export.
 /// The UI can reserve enough vertical space before committing an auto-height block.
 pub fn required_height(text: &str, width: f32, spans: &[Span]) -> Result<f32> {
+    required_positioned_height(text, width, spans, &[])
+}
+
+pub fn required_positioned_height(
+    text: &str,
+    width: f32,
+    spans: &[Span],
+    layout: &[LineLayout],
+) -> Result<f32> {
     validate_spans(text, spans)?;
     ensure!(
         width.is_finite() && width >= 10.,
         "Invalid text block width"
     );
-    let wrapped = wrap_rows(text, width, spans, &[])?;
+    let wrapped = wrap_rows(text, width, spans, layout)?;
     Ok(wrapped
         .rows
         .iter()
-        .map(|row| {
-            row.iter()
-                .map(|p| wrapped.styles[p.style].size)
-                .fold(spans[0].size, f32::max)
-                * 1.3
-        })
-        .sum())
+        .map(|row| row.baseline + row.height * 0.3)
+        .fold(0., f32::max))
 }
 
 pub fn add(bytes: &[u8], page: u32, text: &str, rect: [f32; 4], spans: &[Span]) -> Result<Vec<u8>> {
@@ -420,6 +501,141 @@ pub fn add_positioned(
     )
 }
 
+pub(crate) struct ShapedRun {
+    pub style: usize,
+    pub line: crate::unicode_text::Line,
+    pub left: f32,
+    pub rtl: bool,
+}
+pub(crate) struct ShapedRow {
+    pub logical: String,
+    pub runs: Vec<ShapedRun>,
+    pub origin: f32,
+    pub baseline: f32,
+    pub gap: f32,
+    pub height: f32,
+    pub hard_break: bool,
+}
+pub(crate) struct ShapedBlock {
+    pub styles: Vec<Span>,
+    pub writers: Vec<Writer>,
+    pub rows: Vec<ShapedRow>,
+}
+
+/// One layout for both the live preview and the final PDF. Only embedding
+/// needs to collect a mapping for every glyph.
+pub(crate) fn shape_rows(
+    text: &str,
+    spans: &[Span],
+    rect: [f32; 4],
+    alignment: crate::text_style::Alignment,
+    layout: &[LineLayout],
+    record: bool,
+) -> Result<ShapedBlock> {
+    use crate::text_style::Alignment;
+    let [x, y, w, h] = rect;
+    validate_spans(text, spans)?;
+    let WrappedRows {
+        styles,
+        mut writers,
+        rows,
+    } = wrap_rows(text, w, spans, layout)?;
+    let mut shaped = Vec::with_capacity(rows.len());
+    for WrappedRow {
+        pieces,
+        indent,
+        baseline,
+        height,
+        hard_break,
+    } in rows
+    {
+        // Original positioned text may already reach the edge of its box.
+        let bottom = if layout.is_empty() {
+            baseline + height * 0.3
+        } else {
+            baseline
+        };
+        ensure!(
+            bottom <= h + 0.1,
+            "Text does not fit. Enlarge the block or use a smaller font."
+        );
+        let baseline = y + baseline;
+        // Merge adjacent pieces of a face before shaping to preserve kerning.
+        let mut merged: Vec<Piece> = vec![];
+        for p in pieces {
+            if let Some(last) = merged.last_mut()
+                && last.style == p.style
+            {
+                last.text.push_str(&p.text);
+                last.width += p.width;
+            } else {
+                merged.push(p);
+            }
+        }
+        let mut logical = String::new();
+        let mut ranges = Vec::new();
+        for p in merged {
+            let start = logical.len();
+            logical.push_str(&p.text);
+            ranges.push((start..logical.len(), p.style));
+        }
+        let mut lines = Vec::new();
+        for (part, style, rtl) in directed_spans(&logical, &ranges) {
+            let spaces = logical[part.clone()].chars().filter(|c| *c == ' ').count();
+            let line = writers[style].shape_segment(&logical, part, rtl, record)?;
+            let width = line.width(styles[style].size);
+            lines.push((style, line, width, spaces, rtl));
+        }
+        let width = lines.iter().map(|p| p.2).sum::<f32>();
+        let spaces = lines.iter().map(|p| p.3).sum::<usize>();
+        let available = w - indent;
+        let mut left = x
+            + indent
+            + match alignment {
+                Alignment::Center => (available - width).max(0.) / 2.,
+                Alignment::Right => (available - width).max(0.),
+                _ => 0.,
+            };
+        // A word can fit exactly while its following space does not. Keep
+        // the space for extraction and caret offsets, trimming only its advance.
+        let gap = if width > available
+            && spaces > 0
+            && logical.trim_end_matches(' ').len() + spaces == logical.len()
+        {
+            (available - width) / spaces as f32
+        } else if alignment == Alignment::Justified && !hard_break && spaces > 0 {
+            (available - width).max(0.) / spaces as f32
+        } else {
+            0.
+        };
+        let mut row = vec![];
+        let origin = left;
+        for (style, line, width, spaces, rtl) in lines {
+            row.push(ShapedRun {
+                style,
+                line,
+                left,
+                rtl,
+            });
+            left += width + gap * spaces as f32;
+        }
+        shaped.push(ShapedRow {
+            logical,
+            runs: row,
+            origin,
+            baseline,
+            gap,
+            height,
+            hard_break,
+        });
+    }
+    Ok(ShapedBlock {
+        styles,
+        writers,
+        rows: shaped,
+    })
+}
+
 fn add_with_layout(
     bytes: &[u8],
     page: u32,
@@ -429,8 +645,6 @@ fn add_with_layout(
     alignment: crate::text_style::Alignment,
     layout: &[LineLayout],
 ) -> Result<Vec<u8>> {
-    use crate::text_style::Alignment;
-    validate_spans(text, spans)?;
     let mut doc = crate::content::editable(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
     let geometry = crate::annotations::page_geometry(bytes)?;
@@ -466,100 +680,11 @@ fn add_with_layout(
             "Invalid preserved line layout"
         );
     }
-    let WrappedRows {
+    let ShapedBlock {
         styles,
         mut writers,
-        rows,
-        row_layout,
-        mut paragraph_ends,
-    } = wrap_rows(text, w, spans, layout)?;
-    let mut shaped = vec![];
-    let mut top = y;
-    let mut preserved_left = 0.;
-    let mut preserved_baseline = 0.;
-    let mut previous_height = spans[0].size;
-    let mut wrap_shift = 0.;
-    paragraph_ends.insert(rows.len() - 1);
-    for (row_index, row) in rows.into_iter().enumerate() {
-        let height = row
-            .iter()
-            .map(|p| styles[p.style].size)
-            .fold(if layout.is_empty() { spans[0].size } else { 0. }, f32::max);
-        let height = if height > 0. { height } else { spans[0].size };
-        let (baseline, indent) = if layout.is_empty() {
-            ensure!(
-                top - y + height * 1.3 <= h + 0.1,
-                "Text does not fit. Enlarge the block or use a smaller font."
-            );
-            (top + height, 0.)
-        } else {
-            if let Some(line) = row_layout[row_index] {
-                preserved_left = line.left;
-                preserved_baseline = line.baseline + wrap_shift;
-            } else {
-                let advance = previous_height.max(height) * 1.3;
-                preserved_baseline += advance;
-                wrap_shift += advance;
-            }
-            ensure!(
-                preserved_baseline <= h + 0.1,
-                "Text does not fit. Enlarge the block or use a smaller font."
-            );
-            (y + preserved_baseline, preserved_left)
-        };
-        previous_height = height;
-        // Merge adjacent pieces of a face before shaping to preserve kerning.
-        let mut merged: Vec<Piece> = vec![];
-        for p in row {
-            if let Some(last) = merged.last_mut()
-                && last.style == p.style
-            {
-                last.text.push_str(&p.text);
-                last.width += p.width;
-            } else {
-                merged.push(p);
-            }
-        }
-        let mut logical = String::new();
-        let mut ranges = Vec::new();
-        for p in merged {
-            let start = logical.len();
-            logical.push_str(&p.text);
-            ranges.push((start..logical.len(), p.style));
-        }
-        let mut lines = Vec::new();
-        for (part, style, rtl) in directed_spans(&logical, &ranges) {
-            let spaces = logical[part.clone()].chars().filter(|c| *c == ' ').count();
-            let line = writers[style].shape_segment(&logical, part, rtl, true)?;
-            let width = line.width(styles[style].size);
-            lines.push((style, line, width, spaces));
-        }
-        let width = lines.iter().map(|p| p.2).sum::<f32>();
-        let spaces = lines.iter().map(|p| p.3).sum::<usize>();
-        let available = w - indent;
-        let mut left = x
-            + indent
-            + match alignment {
-                Alignment::Center => (available - width).max(0.) / 2.,
-                Alignment::Right => (available - width).max(0.),
-                _ => 0.,
-            };
-        let gap = if alignment == Alignment::Justified
-            && !paragraph_ends.contains(&row_index)
-            && spaces > 0
-        {
-            (available - width).max(0.) / spaces as f32
-        } else {
-            0.
-        };
-        let mut row = vec![];
-        for (style, line, width, spaces) in lines {
-            row.push((style, line, left, baseline, gap));
-            left += width + gap * spaces as f32;
-        }
-        shaped.push((logical, row));
-        top += height * 1.3;
-    }
+        rows: shaped,
+    } = shape_rows(text, spans, rect, alignment, layout, true)?;
     let mut resources = crate::content::resources(&doc, id)?;
     let mut fonts = resources
         .get(b"Font")
@@ -624,12 +749,25 @@ fn add_with_layout(
     let start = ops.len();
     let mut expected = String::new();
     let verify = crate::unicode_text::has_rtl(text);
-    for (logical, row) in shaped {
+    for ShapedRow {
+        logical,
+        runs,
+        baseline: y,
+        gap,
+        ..
+    } in shaped
+    {
         let actual = crate::unicode_text::complex(&logical);
         if actual {
             ops.push(crate::unicode_text::actual_text(&logical));
         }
-        for (style, line, x, y, gap) in row {
+        for ShapedRun {
+            style,
+            line,
+            left: x,
+            ..
+        } in runs
+        {
             if verify {
                 expected.push_str(&line.painted());
             }

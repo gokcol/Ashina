@@ -57,6 +57,7 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
     }
     ensure!(end == text.len() && size <= 1024.);
     let mut parts = Vec::new();
+    let mut writers = vec![];
     let mut width = 0.;
     for (range, i, rtl) in directed_spans(text, &ranges) {
         let span = &spans[i];
@@ -68,8 +69,139 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
         let mut writer = Writer::new(&preferred)?;
         let line = writer.shape_segment(text, range, rtl, false)?;
         width += line.width(span.size * pixels);
-        parts.push((writer, line, span, rtl));
+        writers.push(writer);
+        parts.push((line, span, rtl));
     }
+    rasterize(
+        text,
+        vertical,
+        pixels,
+        size,
+        width,
+        0.,
+        writers
+            .iter()
+            .zip(parts)
+            .map(|(writer, (line, span, rtl))| (writer, line, span, rtl)),
+    )
+}
+
+/// Geometry is in PDF points, cell advances are in pixels within this row.
+pub struct PreviewRow {
+    pub left: f32,
+    pub baseline: f32,
+    pub em: f32,
+    pub start: usize,
+    pub preview: Option<Preview>,
+}
+
+pub fn block(
+    text: &str,
+    spans: &[Span],
+    width: f32,
+    alignment: crate::text_style::Alignment,
+    layout: &[crate::rich_text::LineLayout],
+    pixels: f32,
+) -> Result<Vec<PreviewRow>> {
+    ensure!(
+        !text.is_empty()
+            && text.len() <= 8192
+            && !text.contains(['\r', '\t'])
+            && pixels.is_finite()
+            && pixels > 0.
+            && width.is_finite()
+            && width >= 10.
+    );
+    ensure!(
+        layout.is_empty()
+            || layout
+                .iter()
+                .map(|l| l.start)
+                .eq(std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)))
+                && layout
+                    .iter()
+                    .all(|l| l.left.is_finite() && l.left < width && l.baseline.is_finite())
+    );
+    let block = crate::rich_text::shape_rows(
+        text,
+        spans,
+        [0., 0., width, f32::MAX],
+        alignment,
+        layout,
+        false,
+    )?;
+    ensure!(block.rows.len() <= 256);
+    let mut offset = 0;
+    let mut remaining = text;
+    let mut budget = 4_000_000usize;
+    let mut output = Vec::with_capacity(block.rows.len());
+    for row in block.rows {
+        // Never show a caret against a different string from the native editor.
+        remaining = remaining
+            .strip_prefix(&row.logical)
+            .context("Text layout mismatch")?;
+        let start = offset;
+        offset += row.logical.chars().count();
+        if row.hard_break && !remaining.is_empty() {
+            remaining = remaining
+                .strip_prefix('\n')
+                .context("Line break mismatch")?;
+            offset += 1;
+        }
+        let preview = if row.runs.is_empty() {
+            None
+        } else {
+            let size = row.height * pixels;
+            let length = (row
+                .runs
+                .iter()
+                .map(|r| r.line.width(block.styles[r.style].size))
+                .sum::<f32>()
+                + row.gap * row.logical.matches(' ').count() as f32)
+                * pixels;
+            ensure!(size <= 1024. && length <= width * pixels + 1.);
+            let image = rasterize(
+                &row.logical,
+                false,
+                pixels,
+                size,
+                length,
+                row.gap * pixels,
+                row.runs.into_iter().map(|run| {
+                    (
+                        &block.writers[run.style],
+                        run.line,
+                        &block.styles[run.style],
+                        run.rtl,
+                    )
+                }),
+            )?;
+            budget = budget
+                .checked_sub(image.image.data().len() / 4)
+                .context("Preview too large")?;
+            Some(image)
+        };
+        output.push(PreviewRow {
+            left: row.origin,
+            baseline: row.baseline,
+            em: row.height,
+            start,
+            preview,
+        });
+    }
+    ensure!(remaining.is_empty());
+    Ok(output)
+}
+
+fn rasterize<'a>(
+    text: &str,
+    vertical: bool,
+    pixels: f32,
+    size: f32,
+    width: f32,
+    gap: f32,
+    parts: impl Iterator<Item = (&'a Writer, super::Line, &'a Span, bool)>,
+) -> Result<Preview> {
     // The shaper exposes byte offsets, egui uses scalar indices and the
     // pointer should target whole graphemes. Marks can have their own glyph,
     // and one ligature can cover several selectable graphemes.
@@ -112,7 +244,7 @@ pub fn line(text: &str, spans: &[Span], vertical: bool, pixels: f32) -> Result<P
                 let to = offsets.partition_point(|(i, _)| *i < glyph.source.end);
                 let count = to - from;
                 ensure!(count > 0, "Empty glyph cluster");
-                let advance = glyph.advance * em / 1000.;
+                let advance = glyph.advance * em / 1000. + if glyph.space { gap } else { 0. };
                 let (x, y, step) = if vertical {
                     (
                         (w - advance) / 2.,

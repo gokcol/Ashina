@@ -2,6 +2,15 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.6.8",
+      "changes": [
+        "Keep indentation when editing the start of a line. Keep words together across font and color changes and improve matching for missing PDF fonts.",
+        "Preview Arabic, Hebrew and East Asian text across multiple lines using the same shaping and wrapping as PDF output.",
+        "Reduce repeated work when scrolling long documents, navigating between pages and switching tabs.",
+        "Verify each autosave before replacing the previous recovery copy."
+      ]
+    },
+    {
       "version": "3.6.7",
       "changes": [
         "Open up to 32 tabs by default. Choose a limit from 1 to 64 in Settings → Appearance. A one-time tip at ten tabs explains how to group documents.",
