@@ -6,7 +6,7 @@ use mypdf_milestone0::annotations::{Annotation, Kind, Markup};
 #[derive(Default)]
 pub(in crate::desktop) struct State {
     menu: Option<Menu>,
-    touch_anchor: Option<Rect>,
+    popup_anchor: Option<Rect>,
     command: Option<(&'static str, Menu)>,
     pub(in crate::desktop) clear_selection: Option<u64>,
     pub cancel_text: bool,
@@ -1244,7 +1244,7 @@ pub(in crate::desktop) fn page_menu(
                 target = Target::SelectedText(word);
             }
             state.context.highlight_draft = None;
-            state.context.touch_anchor = hold.map(|p| Rect::from_center_size(p, vec2(40., 40.)));
+            state.context.popup_anchor = hold.map(|p| Rect::from_center_size(p, vec2(40., 40.)));
             state.context.menu = Some(Menu {
                 key,
                 point: [p.x, p.y],
@@ -1263,18 +1263,18 @@ pub(in crate::desktop) fn page_menu(
         if let Some(selected) = editor
             .text_selection
             .filter(|s| s.tab == tab.id && s.page == page)
-            && state.context.touch_anchor.is_some()
             && state
                 .context
                 .menu
                 .as_ref()
                 .is_some_and(|m| m.key == key && matches!(m.target, Target::SelectedText(_)))
-            && (open.is_some() || editor.touch_handles.is_some())
+            && (open.is_some() || editor.selection_handles.is_some())
         {
-            editor.touch_handles = text_selection::Handles::paint(ui, tab, selected, rect, scale);
+            editor.selection_handles =
+                text_selection::Handles::paint(ui, tab, selected, rect, scale);
             if open.is_some() {
-                // Anchor clear of both grab points. Never rely on pointer
-                // hover position, which disappears on a touch release.
+                // A right-click and a long press share the same grid and
+                // placement, clear of both handles even after release.
                 let bands = selected.rects(tab);
                 let mut bounds = Rect::NOTHING;
                 for [l, t, r, b] in bands {
@@ -1283,7 +1283,7 @@ pub(in crate::desktop) fn page_menu(
                         rect.min + vec2(r, b) * scale,
                     ));
                 }
-                state.context.touch_anchor = Some(bounds.expand(24.).intersect(ctx.content_rect()));
+                state.context.popup_anchor = Some(bounds.expand(24.).intersect(ctx.content_rect()));
             }
         }
         if (touch.resizing_selection && open.is_none())
@@ -1333,12 +1333,12 @@ fn show_page_popup(
 ) {
     let ctx = ui.ctx();
     let selected = matches!(menu.target, Target::SelectedText(_));
-    let touch = state.touch_anchor;
+    let anchor = state.popup_anchor;
     let frame = egui::Frame::popup(ui.style()).fill(theme::paper());
     let available =
         (ctx.content_rect().size() - frame.total_margin().sum() - vec2(8., 8.)).max(vec2(80., 80.));
     let grid = selected
-        && (touch.is_some() || theme::comfortable() || available.y < 29. * entries.len() as f32);
+        && (anchor.is_some() || theme::comfortable() || available.y < 29. * entries.len() as f32);
     let row_height = ui::target_size(44.).min(((available.y - 8.) / 5.).floor().max(32.));
     let width = if grid {
         (ui::target_size(44.) * 6.).min(available.x)
@@ -1361,13 +1361,13 @@ fn show_page_popup(
     let popup = egui::Popup::new(
         id,
         ctx.clone(),
-        touch.unwrap_or(Rect::NOTHING),
+        anchor.unwrap_or(Rect::NOTHING),
         ui.layer_id(),
     )
     .kind(egui::PopupKind::Menu)
     // The synthetic click on lift belongs to the long press or handle,
     // not an outside click intended to dismiss the newly opened menu.
-    .close_behavior(if touch_release && touch.is_some() {
+    .close_behavior(if touch_release && anchor.is_some() {
         egui::PopupCloseBehavior::IgnoreClicks
     } else {
         egui::PopupCloseBehavior::CloseOnClickOutside
@@ -1376,7 +1376,7 @@ fn show_page_popup(
     .style(egui::containers::menu::menu_style)
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
     .open_memory(open);
-    let popup = if touch.is_some() {
+    let popup = if anchor.is_some() {
         popup.align(egui::RectAlign::TOP).gap(8.)
     } else if selected {
         popup.at_pointer_fixed().gap(10.)
@@ -4089,10 +4089,15 @@ mod tests {
                 assert!(popup.contains_rect(bounds[&format!("{name} highlight")]));
             }
             assert!(popup.contains_rect(bounds["Custom highlight color…"]));
-            if size.y >= 400. {
-                assert!(popup.width() < 280.);
-                assert!(bounds["Pink highlight"].width() <= 21.);
-            }
+            assert_eq!(app.editor.text_selection, Some(selected));
+            assert_eq!(app.editor.selection_handles.unwrap().selection, selected);
+            assert_eq!(
+                bounds["Copy selected text"].top(),
+                bounds["Translate selected text…"].top()
+            );
+            assert_eq!(bounds["Highlight"].top(), bounds["Strikethrough"].top());
+            assert!(bounds["Pink highlight"].width() >= 44.);
+            assert!(bounds["Custom highlight color…"].top() > bounds["Highlight"].bottom());
             let pos = bounds["Select all page text"].center();
             for pressed in [true, false] {
                 sized_frame(
@@ -4119,40 +4124,43 @@ mod tests {
 
     #[test]
     fn selected_text_menu_presets_apply_and_custom_picker_waits_for_apply() {
-        let (mut app, ctx) = fixture();
-        app.editor.mode = editing::Mode::Annotate;
-        passage(&mut app);
-        frame(&mut app, &ctx, vec![]);
-        click(
-            &mut app,
-            &ctx,
-            pos2(98., 126.),
-            egui::PointerButton::Secondary,
-        );
-        menu_click(&mut app, &ctx, "Pink highlight");
-        let mark = &app.tabs[0].session.as_ref().unwrap().annotations[0];
-        assert_eq!(mark.style.color, HIGHLIGHT_COLORS[1].1);
-        assert_eq!(app.editor.mode, editing::Mode::Annotate);
-        app.tabs[0].session.as_mut().unwrap().undo();
-        selection::set(&mut app.tabs[0], &mut app.editor, vec![]);
-        passage(&mut app);
-        click(
-            &mut app,
-            &ctx,
-            pos2(98., 126.),
-            egui::PointerButton::Secondary,
-        );
-        menu_click(&mut app, &ctx, "Custom highlight color…");
-        assert!(egui::Popup::is_any_open(&ctx));
-        menu_click(&mut app, &ctx, "Blue preset");
-        assert!(
-            app.tabs[0].session.as_ref().unwrap().annotations.is_empty(),
-            "color adjustments must not commit midway"
-        );
-        assert!(egui::Popup::is_any_open(&ctx));
-        menu_click(&mut app, &ctx, "Apply highlight");
-        assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations.len(), 1);
-        assert!(!egui::Popup::is_any_open(&ctx));
+        for mode in [editing::Mode::Read, editing::Mode::Annotate] {
+            let (mut app, ctx) = fixture();
+            app.editor.mode = mode;
+            passage(&mut app);
+            frame(&mut app, &ctx, vec![]);
+            click(
+                &mut app,
+                &ctx,
+                pos2(98., 126.),
+                egui::PointerButton::Secondary,
+            );
+            menu_click(&mut app, &ctx, "Pink highlight");
+            let mark = &app.tabs[0].session.as_ref().unwrap().annotations[0];
+            assert_eq!(mark.style.color, HIGHLIGHT_COLORS[1].1);
+            assert_eq!(app.editor.mode, mode);
+            app.tabs[0].session.as_mut().unwrap().undo();
+            selection::set(&mut app.tabs[0], &mut app.editor, vec![]);
+            app.editor.mode = mode;
+            passage(&mut app);
+            click(
+                &mut app,
+                &ctx,
+                pos2(98., 126.),
+                egui::PointerButton::Secondary,
+            );
+            menu_click(&mut app, &ctx, "Custom highlight color…");
+            assert!(egui::Popup::is_any_open(&ctx));
+            menu_click(&mut app, &ctx, "Blue preset");
+            assert!(
+                app.tabs[0].session.as_ref().unwrap().annotations.is_empty(),
+                "color adjustments must not commit midway"
+            );
+            assert!(egui::Popup::is_any_open(&ctx));
+            menu_click(&mut app, &ctx, "Apply highlight");
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations.len(), 1);
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
     }
 
     #[test]

@@ -94,7 +94,7 @@ impl State {
                     if self.contacts.is_empty() {
                         self.read = read;
                         self.dragging = false;
-                        self.handle_drag = self.handles.and_then(|h| h.grab(*pos));
+                        self.handle_drag = self.handles.and_then(|h| h.grab(*pos, 22.));
                         self.holding = self.handle_drag.is_some();
                         self.pinched = false;
                     }
@@ -299,15 +299,15 @@ pub(super) fn update(
         finger_navigation || matches!(mode, editing::Mode::Read | editing::Mode::Edit);
     if reset
         || mode != editing::Mode::Read
-        || editor.touch_handles.is_some_and(|h| {
+        || editor.selection_handles.is_some_and(|h| {
             h.selection.tab != document
                 || Some(h.selection) != editor.text_selection
                 || h.frame + 1 < frame_nr
         })
     {
-        editor.touch_handles = None;
+        editor.selection_handles = None;
     }
-    state.handles = editor.touch_handles;
+    state.handles = editor.selection_handles;
     let (mut frame, cancelled) = state.update(
         document,
         mode == editing::Mode::Read || finger_navigation,
@@ -316,18 +316,52 @@ pub(super) fn update(
         dt,
         |pos| view.contains(pos) && ctx.layer_id_at(pos) == Some(layer),
     );
-    // The finger belongs to the same handle through lift, even outside the
-    // page. A pinch or OS cancellation abandons the adjustment.
+    // Touch also produces pointer events. Claim a mouse press only if
+    // there is no direct touch and it lands on a visible handle.
+    let mut position = frame.center;
+    let mut released = state.contacts.is_empty();
+    let mut cancel_drag = cancelled || state.pinched;
+    if !frame.tracking && (state.handles.is_some() || state.handle_drag.is_some()) {
+        let (pos, pressed, down, up, escape) = ctx.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let page_pos = pos.filter(|p| view.contains(*p) && ctx.layer_id_at(*p) == Some(layer));
+        let hit = page_pos.and_then(|p| state.handles?.grab(p, 9.));
+        if pressed && page_pos.is_some() {
+            state.handle_drag = hit;
+            if hit.is_none() {
+                editor.selection_handles = None;
+            }
+        }
+        if state.handle_drag.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            frame.navigating = true;
+            frame.tracking = true;
+            position = pos;
+            released = up;
+            cancel_drag = cancelled || escape || (!down && !up);
+        } else if hit.is_some() && !down {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+    // Keep ownership until release, including outside the page. Reopen the
+    // menu with the adjusted range, never the old right-click target.
     if let Some(drag) = state.handle_drag {
         frame.resizing_selection = true;
-        if cancelled || state.pinched {
+        if cancel_drag {
             editor.text_selection = Some(drag.original);
             state.handle_drag = None;
-        } else if let Some(pos) = frame.center {
-            if let Some(selection) = drag.moved(tab, pos) {
+        } else {
+            if let Some(selection) = position.and_then(|p| drag.moved(tab, p)) {
                 editor.text_selection = Some(selection);
             }
-            if state.contacts.is_empty() {
+            if released {
                 frame.show_selection = editor.text_selection;
                 state.handle_drag = None;
             }
@@ -1302,7 +1336,7 @@ mod tests {
             document_frame(&mut app, &ctx, &mut time, native_touch(1, phase, end));
             assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(text));
         }
-        let handle = app.editor.touch_handles.unwrap().centers[1];
+        let handle = app.editor.selection_handles.unwrap().centers[1];
         document_frame(
             &mut app,
             &ctx,
@@ -1328,40 +1362,78 @@ mod tests {
 
     #[test]
     fn read_hold_drag_both_handles_then_tap_highlight_without_panning() {
+        check_read_selection(true);
+    }
+
+    #[test]
+    fn read_right_click_drag_both_handles_then_click_highlight_without_panning() {
+        check_read_selection(false);
+    }
+
+    fn check_read_selection(touch: bool) {
         let (mut app, ctx, mut time) = document_fixture();
         ctx.enable_accesskit();
         document_frame(&mut app, &ctx, &mut time, vec![]);
         let origin = page_origin(&app, &ctx);
         let word = origin + vec2(55., 108.);
-        document_frame(
-            &mut app,
-            &ctx,
-            &mut time,
-            native_touch(1, TouchPhase::Start, word),
-        );
-        time += 0.6;
-        document_frame(&mut app, &ctx, &mut time, vec![]);
-        document_frame(
-            &mut app,
-            &ctx,
-            &mut time,
-            native_touch(1, TouchPhase::End, word),
-        );
+        if touch {
+            document_frame(
+                &mut app,
+                &ctx,
+                &mut time,
+                native_touch(1, TouchPhase::Start, word),
+            );
+            time += 0.6;
+            document_frame(&mut app, &ctx, &mut time, vec![]);
+            document_frame(
+                &mut app,
+                &ctx,
+                &mut time,
+                native_touch(1, TouchPhase::End, word),
+            );
+        } else {
+            for pressed in [true, false] {
+                document_frame(
+                    &mut app,
+                    &ctx,
+                    &mut time,
+                    vec![
+                        InputEvent::PointerMoved(word),
+                        InputEvent::PointerButton {
+                            pos: word,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        let gesture = |id, phase, pos| {
+            if touch {
+                return native_touch(id, phase, pos);
+            }
+            let mut events = vec![InputEvent::PointerMoved(pos)];
+            if phase != TouchPhase::Move {
+                events.push(pointer(pos, phase == TouchPhase::Start));
+            }
+            events
+        };
+        assert_eq!(app.page_text_selection(&ctx).as_deref(), Some("abcd"));
         let id = egui::Id::new((app.tabs[0].id, 0_usize, "contextual_page_menu"));
         assert!(egui::Popup::is_id_open(&ctx, id));
+        document_frame(&mut app, &ctx, &mut time, vec![]);
         for (finger, index, delta, expected) in [(2, 1, -20., "abc"), (3, 0, 20., "bc")] {
-            let handles = app.editor.touch_handles.unwrap();
+            let handles = app.editor.selection_handles.unwrap();
             let start = handles.centers[index] + vec2(3., 1.);
             let end = start + vec2(delta, 0.);
+            let popup = ctx.read_response(id).unwrap().rect;
             assert!(
-                !ctx.read_response(id)
-                    .unwrap()
-                    .rect
-                    .expand(10.)
-                    .contains(start)
+                !popup.expand(10.).contains(start),
+                "popup {popup:?}, handle {start:?}, index {index}"
             );
             for (phase, pos) in [(TouchPhase::Start, start), (TouchPhase::Move, end)] {
-                document_frame(&mut app, &ctx, &mut time, native_touch(finger, phase, pos));
+                document_frame(&mut app, &ctx, &mut time, gesture(finger, phase, pos));
                 assert!(!egui::Popup::is_id_open(&ctx, id));
             }
             assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(expected));
@@ -1369,7 +1441,7 @@ mod tests {
                 &mut app,
                 &ctx,
                 &mut time,
-                native_touch(finger, TouchPhase::End, end),
+                gesture(finger, TouchPhase::End, end),
             );
             assert!(egui::Popup::is_id_open(&ctx, id));
             assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(expected));
@@ -1414,12 +1486,13 @@ mod tests {
         }
         let blue = bounds("Blue highlight").center();
         for phase in [TouchPhase::Start, TouchPhase::End] {
-            document_frame(&mut app, &ctx, &mut time, native_touch(4, phase, blue));
+            document_frame(&mut app, &ctx, &mut time, gesture(4, phase, blue));
             app.context_commands(&ctx);
         }
         let marks = &app.tabs[0].session.as_ref().unwrap().annotations;
         assert_eq!(marks.len(), 1);
         assert_eq!(marks[0].style.color, [0.35, 0.68, 1.]);
+        assert_eq!(marks[0].rect, [70., 100., 105., 115.]);
         assert!(!egui::Popup::is_id_open(&ctx, id));
     }
 
