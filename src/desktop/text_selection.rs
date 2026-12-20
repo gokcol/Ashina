@@ -70,7 +70,32 @@ impl TextSelection {
         if !over_text(text, p) {
             return None;
         }
-        let i = nearest(text, p)?;
+        Self::word_at_index(tab, page, nearest(text, p)?)
+    }
+
+    /// Fingers often land in the gap above a short glyph or between letters.
+    /// Only use this fallback if the regular hit test found blank paper.
+    pub(super) fn nearby_word(tab: &Tab, page: usize, p: [f32; 2], scale: f32) -> Option<Self> {
+        let text = tab.text.get(page)?.as_ref()?;
+        let pos = pos2(p[0], p[1]);
+        let index = text
+            .glyphs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, g)| {
+                let [l, t, r, b] = g.rect;
+                let distance =
+                    Rect::from_min_max(pos2(l, t), pos2(r, b)).distance_to_pos(pos) * scale;
+                (distance <= 8. && !text.text.get(g.range.clone())?.trim().is_empty())
+                    .then_some((index, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?
+            .0;
+        Self::word_at_index(tab, page, index)
+    }
+
+    fn word_at_index(tab: &Tab, page: usize, i: usize) -> Option<Self> {
+        let text = tab.text.get(page)?.as_ref()?;
         let word = |i: usize| {
             text.text
                 .get(text.glyphs[i].range.clone())
@@ -84,7 +109,15 @@ impl TextSelection {
         let same_line = |i: usize, j: usize| {
             let a = text.glyphs[i].rect;
             let b = text.glyphs[j].rect;
-            a[1] < b[3] && a[3] > b[1] && (a[0] - b[2]).abs().min((b[0] - a[2]).abs()) < 12.
+            // Some extractors emit a space in the text but no glyph for it.
+            let gap = text.glyphs[i.min(j)].range.end..text.glyphs[i.max(j)].range.start;
+            a[1] < b[3]
+                && a[3] > b[1]
+                && (a[0] - b[2]).abs().min((b[0] - a[2]).abs()) < 12.
+                && !text
+                    .text
+                    .get(gap)
+                    .is_some_and(|s| s.contains(char::is_whitespace))
         };
         while lo > 0 && word(lo - 1) && same_line(lo, lo - 1) {
             lo -= 1;
@@ -107,6 +140,131 @@ impl TextSelection {
             page,
             anchor: 0,
             focus: text.glyphs.len() - 1,
+        })
+    }
+}
+
+/// Only a touch selection has handles. Keep their hit geometry in screen
+/// points, independent of the page zoom, with a larger invisible touch area.
+#[derive(Clone, Copy)]
+pub(super) struct Handles {
+    pub selection: TextSelection,
+    pub centers: [egui::Pos2; 2],
+    glyphs: [Rect; 2],
+    page_origin: egui::Pos2,
+    scale: f32,
+    pub frame: u64,
+}
+
+impl Handles {
+    pub fn paint(
+        ui: &egui::Ui,
+        tab: &Tab,
+        selection: TextSelection,
+        page: Rect,
+        scale: f32,
+    ) -> Option<Self> {
+        let text = tab.text.get(selection.page)?.as_ref()?;
+        let (lo, hi) = selection.span();
+        let glyph = |i: usize| {
+            let [l, t, r, b] = text.glyphs.get(i)?.rect;
+            Some(Rect::from_min_max(
+                page.min + vec2(l, t) * scale,
+                page.min + vec2(r, b) * scale,
+            ))
+        };
+        let glyphs = [glyph(lo)?, glyph(hi)?];
+        let mut centers = [egui::Pos2::ZERO; 2];
+        let painter = ui.painter();
+        for (index, g) in glyphs.iter().enumerate() {
+            let first = index == 0;
+            let neighbor = if first {
+                lo.saturating_add(1)
+            } else {
+                hi.saturating_sub(1)
+            };
+            let rtl = glyph(neighbor).is_some_and(|other| {
+                other.y_range().intersects(g.y_range())
+                    && if first {
+                        other.center().x < g.center().x
+                    } else {
+                        other.center().x > g.center().x
+                    }
+            });
+            let x = if first != rtl { g.left() } else { g.right() };
+            let y = if first {
+                g.top() - 10.
+            } else {
+                g.bottom() + 10.
+            };
+            let edge = pos2(x, if first { g.bottom() } else { g.top() });
+            let center = pos2(x, y);
+            painter.line_segment([edge, center], Stroke::new(2., theme::accent()));
+            painter.circle(center, 7., theme::accent(), Stroke::new(1., Color32::WHITE));
+            centers[index] = center;
+        }
+        Some(Self {
+            selection,
+            centers,
+            glyphs,
+            page_origin: page.min,
+            scale,
+            frame: ui.ctx().cumulative_frame_nr(),
+        })
+    }
+
+    pub fn extend(&self) -> HandleDrag {
+        HandleDrag {
+            original: self.selection,
+            fixed: None,
+            offset: -self.page_origin.to_vec2(),
+            scale: self.scale,
+        }
+    }
+
+    pub fn grab(&self, pos: egui::Pos2) -> Option<HandleDrag> {
+        let [a, b] = self.centers.map(|c| c.distance(pos));
+        if a.min(b) > 22. || self.glyphs.iter().any(|r| r.contains(pos)) {
+            return None;
+        }
+        let index = usize::from(b < a);
+        let (lo, hi) = self.selection.span();
+        Some(HandleDrag {
+            original: self.selection,
+            fixed: Some(if index == 0 { hi } else { lo }),
+            // Keep the grab offset so a finger landing slightly off center
+            // never moves the selection to another line on touch-down.
+            offset: self.glyphs[index].center() - pos - self.page_origin.to_vec2(),
+            scale: self.scale,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HandleDrag {
+    pub original: TextSelection,
+    fixed: Option<usize>,
+    offset: egui::Vec2,
+    scale: f32,
+}
+impl HandleDrag {
+    pub fn moved(self, tab: &Tab, pos: egui::Pos2) -> Option<TextSelection> {
+        let text = tab.text.get(self.original.page)?.as_ref()?;
+        let p = (pos.to_vec2() + self.offset) / self.scale;
+        let focus = nearest(text, [p.x, p.y])?;
+        let (lo, hi) = self.original.span();
+        // A continuous long-press drag extends the whole initial word in
+        // either direction. Grabbing a handle instead fixes the other end.
+        let anchor = match self.fixed {
+            Some(fixed) => fixed,
+            None if focus < lo => hi,
+            None if focus > hi => lo,
+            None => return Some(self.original),
+        };
+        Some(TextSelection {
+            anchor,
+            focus,
+            ..self.original
         })
     }
 }
