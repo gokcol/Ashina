@@ -144,8 +144,8 @@ impl TextSelection {
     }
 }
 
-/// Only a touch selection has handles. Keep their hit geometry in screen
-/// points, independent of the page zoom, with a larger invisible touch area.
+/// A Read selection opened from the context menu has adjustable endpoints.
+/// Keep their hit geometry in screen points, independent of page zoom.
 #[derive(Clone, Copy)]
 pub(super) struct Handles {
     pub selection: TextSelection,
@@ -222,9 +222,9 @@ impl Handles {
         }
     }
 
-    pub fn grab(&self, pos: egui::Pos2) -> Option<HandleDrag> {
+    pub fn grab(&self, pos: egui::Pos2, radius: f32) -> Option<HandleDrag> {
         let [a, b] = self.centers.map(|c| c.distance(pos));
-        if a.min(b) > 22. || self.glyphs.iter().any(|r| r.contains(pos)) {
+        if a.min(b) > radius || self.glyphs.iter().any(|r| r.contains(pos)) {
             return None;
         }
         let index = usize::from(b < a);
