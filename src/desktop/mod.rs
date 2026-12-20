@@ -2468,7 +2468,7 @@ impl Viewer {
                 let zoom = kept_view.map_or(tab.zoom, |kept| Zoom::Scale(kept.scale));
                 let (mut layout_key, mut layout) = tab.layout_for(available, zoom);
                 let touch = touch_navigation::update(
-                    ctx, tab.id, self.editor.mode,
+                    ctx, tab, &mut self.editor,
                     tab.document_view.map_or(ui.available_rect_before_wrap(), |(view, _, _)| view), ui.layer_id(), tab.jump.is_some(),
                 );
                 let read = self.editor.mode == editing::Mode::Read;

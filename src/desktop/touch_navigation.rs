@@ -9,6 +9,8 @@ pub(super) struct Frame {
     pub navigating: bool,
     pub swipe: Option<Vec2>,
     pub context_menu: Option<egui::Pos2>,
+    pub resizing_selection: bool,
+    pub show_selection: Option<text_selection::TextSelection>,
     /// Disable egui's pointer drag scrolling to avoid applying the pan twice.
     pub tracking: bool,
     pub delta: Vec2,
@@ -36,6 +38,8 @@ struct State {
     allow_hold: bool,
     hold_delay: f64,
     holding: bool,
+    handles: Option<text_selection::Handles>,
+    handle_drag: Option<text_selection::HandleDrag>,
     pinched: bool,
     finger_drawing: Option<bool>,
     dragging: bool,
@@ -90,7 +94,8 @@ impl State {
                     if self.contacts.is_empty() {
                         self.read = read;
                         self.dragging = false;
-                        self.holding = false;
+                        self.handle_drag = self.handles.and_then(|h| h.grab(*pos));
+                        self.holding = self.handle_drag.is_some();
                         self.pinched = false;
                     }
                     self.velocity = Vec2::ZERO;
@@ -113,6 +118,7 @@ impl State {
                     frame.tracking = true;
                     if self.contacts.len() > 1 {
                         self.pinched = true;
+                        self.holding = false;
                         self.dragging = true;
                     }
                 }
@@ -134,6 +140,9 @@ impl State {
                             contact.pos = *pos;
                             contact.moved |= contact.origin.distance(*pos) > 6.;
                             if self.read && contact.moved {
+                                if self.holding && self.handle_drag.is_none() {
+                                    self.handle_drag = self.handles.map(|h| h.extend());
+                                }
                                 self.dragging = true;
                             }
                         }
@@ -252,12 +261,14 @@ fn state_id() -> egui::Id {
 /// outside its viewport. Repeated layout passes keep ownership but consume no motion.
 pub(super) fn update(
     ctx: &egui::Context,
-    document: u64,
-    mode: editing::Mode,
+    tab: &Tab,
+    editor: &mut editing::EditorState,
     view: Rect,
     layer: egui::LayerId,
     interrupt: bool,
 ) -> Frame {
+    let document = tab.id;
+    let mode = editor.mode;
     let mut state = ctx.data_mut(|d| d.get_temp::<State>(state_id()).unwrap_or_default());
     let frame_nr = ctx.cumulative_frame_nr();
     if state.last_frame == Some(frame_nr) && state.document == Some(document) {
@@ -286,6 +297,17 @@ pub(super) fn update(
         || super::touch_tools::mouse_only(ctx) && mode == editing::Mode::Annotate;
     state.allow_hold =
         finger_navigation || matches!(mode, editing::Mode::Read | editing::Mode::Edit);
+    if reset
+        || mode != editing::Mode::Read
+        || editor.touch_handles.is_some_and(|h| {
+            h.selection.tab != document
+                || Some(h.selection) != editor.text_selection
+                || h.frame + 1 < frame_nr
+        })
+    {
+        editor.touch_handles = None;
+    }
+    state.handles = editor.touch_handles;
     let (mut frame, cancelled) = state.update(
         document,
         mode == editing::Mode::Read || finger_navigation,
@@ -294,6 +316,23 @@ pub(super) fn update(
         dt,
         |pos| view.contains(pos) && ctx.layer_id_at(pos) == Some(layer),
     );
+    // The finger belongs to the same handle through lift, even outside the
+    // page. A pinch or OS cancellation abandons the adjustment.
+    if let Some(drag) = state.handle_drag {
+        frame.resizing_selection = true;
+        if cancelled || state.pinched {
+            editor.text_selection = Some(drag.original);
+            state.handle_drag = None;
+        } else if let Some(pos) = frame.center {
+            if let Some(selection) = drag.moved(tab, pos) {
+                editor.text_selection = Some(selection);
+            }
+            if state.contacts.is_empty() {
+                frame.show_selection = editor.text_selection;
+                state.handle_drag = None;
+            }
+        }
+    }
     // Suppress even a stationary touch and its release when finger ink is off.
     frame.navigating |= finger_navigation && frame.tracking;
     if state.allow_hold
@@ -328,22 +367,16 @@ pub(super) fn update(
 }
 
 pub(super) fn navigating(ctx: &egui::Context, document: u64) -> bool {
-    let frame_nr = ctx.cumulative_frame_nr();
-    ctx.data(|d| {
-        d.get_temp::<State>(state_id()).is_some_and(|state| {
-            state.document == Some(document)
-                && state.last_frame == Some(frame_nr)
-                && state.frame.navigating
-        })
-    })
+    current_frame(ctx, document).navigating
 }
 
-pub(super) fn context_press(ctx: &egui::Context, document: u64) -> Option<egui::Pos2> {
+pub(super) fn current_frame(ctx: &egui::Context, document: u64) -> Frame {
     let frame_nr = ctx.cumulative_frame_nr();
     ctx.data(|d| {
         d.get_temp::<State>(state_id())
             .filter(|s| s.document == Some(document) && s.last_frame == Some(frame_nr))
-            .and_then(|s| s.frame.context_menu)
+            .map(|s| s.frame)
+            .unwrap_or_default()
     })
 }
 
@@ -1231,6 +1264,163 @@ mod tests {
             native_touch(1, TouchPhase::End, word),
         );
         assert_eq!(app.page_text_selection(&ctx).as_deref(), Some("abcd"));
+    }
+
+    #[test]
+    fn read_hold_near_text_extends_across_lines_and_cancel_restores_the_range() {
+        let (mut app, ctx, mut time) = document_fixture();
+        let origin = page_origin(&app, &ctx);
+        let text = "ab cd\nef";
+        app.tabs[0].text[0] = Some(Arc::new(PageText {
+            text: text.into(),
+            glyphs: text
+                .char_indices()
+                .filter(|(_, c)| !c.is_whitespace())
+                .map(|(i, _)| {
+                    let x = 50. + (i % 6) as f32 * 10.;
+                    let y = 100. + (i / 6) as f32 * 22.;
+                    viewer::GlyphBox {
+                        range: i..i + 1,
+                        rect: [x, y, x + 9., y + 10.],
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        }));
+        let start = origin + vec2(55., 95.);
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(1, TouchPhase::Start, start),
+        );
+        time += 0.6;
+        document_frame(&mut app, &ctx, &mut time, vec![]);
+        assert_eq!(app.page_text_selection(&ctx).as_deref(), Some("ab"));
+        let end = origin + vec2(64., 127.);
+        for phase in [TouchPhase::Move, TouchPhase::End] {
+            document_frame(&mut app, &ctx, &mut time, native_touch(1, phase, end));
+            assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(text));
+        }
+        let handle = app.editor.touch_handles.unwrap().centers[1];
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(2, TouchPhase::Start, handle),
+        );
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(2, TouchPhase::Move, handle - vec2(0., 22.)),
+        );
+        assert_eq!(app.page_text_selection(&ctx).as_deref(), Some("ab"));
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(2, TouchPhase::Cancel, handle),
+        );
+        assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(text));
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+
+    #[test]
+    fn read_hold_drag_both_handles_then_tap_highlight_without_panning() {
+        let (mut app, ctx, mut time) = document_fixture();
+        ctx.enable_accesskit();
+        document_frame(&mut app, &ctx, &mut time, vec![]);
+        let origin = page_origin(&app, &ctx);
+        let word = origin + vec2(55., 108.);
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(1, TouchPhase::Start, word),
+        );
+        time += 0.6;
+        document_frame(&mut app, &ctx, &mut time, vec![]);
+        document_frame(
+            &mut app,
+            &ctx,
+            &mut time,
+            native_touch(1, TouchPhase::End, word),
+        );
+        let id = egui::Id::new((app.tabs[0].id, 0_usize, "contextual_page_menu"));
+        assert!(egui::Popup::is_id_open(&ctx, id));
+        for (finger, index, delta, expected) in [(2, 1, -20., "abc"), (3, 0, 20., "bc")] {
+            let handles = app.editor.touch_handles.unwrap();
+            let start = handles.centers[index] + vec2(3., 1.);
+            let end = start + vec2(delta, 0.);
+            assert!(
+                !ctx.read_response(id)
+                    .unwrap()
+                    .rect
+                    .expand(10.)
+                    .contains(start)
+            );
+            for (phase, pos) in [(TouchPhase::Start, start), (TouchPhase::Move, end)] {
+                document_frame(&mut app, &ctx, &mut time, native_touch(finger, phase, pos));
+                assert!(!egui::Popup::is_id_open(&ctx, id));
+            }
+            assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(expected));
+            document_frame(
+                &mut app,
+                &ctx,
+                &mut time,
+                native_touch(finger, TouchPhase::End, end),
+            );
+            assert!(egui::Popup::is_id_open(&ctx, id));
+            assert_eq!(app.page_text_selection(&ctx).as_deref(), Some(expected));
+            document_frame(&mut app, &ctx, &mut time, vec![]);
+            assert_eq!(page_origin(&app, &ctx), origin);
+        }
+        let output = document_frame(&mut app, &ctx, &mut time, vec![]);
+        let popup = ctx.read_response(id).unwrap().rect;
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let bounds = |label: &str| {
+            let b = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap();
+            Rect::from_min_max(
+                pos2(b.x0 as f32, b.y0 as f32),
+                pos2(b.x1 as f32, b.y1 as f32),
+            )
+        };
+        for label in [
+            "Copy selected text",
+            "Translate selected text…",
+            "Note on selection…",
+            "Suggest replacement…",
+            "Select all page text",
+            "Bookmark selection…",
+            "Highlight",
+            "Underline",
+            "Squiggly underline",
+            "Strikethrough",
+            "Blue highlight",
+            "Custom highlight color…",
+        ] {
+            let r = bounds(label);
+            assert!(
+                r.width() >= 44. && r.height() >= 44. && popup.contains_rect(r),
+                "{label}: {r:?} outside {popup:?}"
+            );
+        }
+        let blue = bounds("Blue highlight").center();
+        for phase in [TouchPhase::Start, TouchPhase::End] {
+            document_frame(&mut app, &ctx, &mut time, native_touch(4, phase, blue));
+            app.context_commands(&ctx);
+        }
+        let marks = &app.tabs[0].session.as_ref().unwrap().annotations;
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].style.color, [0.35, 0.68, 1.]);
+        assert!(!egui::Popup::is_id_open(&ctx, id));
     }
 
     #[test]

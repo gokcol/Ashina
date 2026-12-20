@@ -610,6 +610,7 @@ pub(super) struct EditorState {
     pub(super) marquee: Option<selection::Marquee>,
     pub(super) group_gesture: Option<selection::GroupGesture>,
     pub(super) text_selection: Option<text_selection::TextSelection>,
+    pub(super) touch_handles: Option<text_selection::Handles>,
     pub(super) marks_clip: Option<clipboard::MarksClip>,
     /// Tab and last revision of a continuous group property edit or nudge.
     pub(super) group_edit: Option<(u64, u64)>,
@@ -764,6 +765,7 @@ impl EditorState {
             marquee: None,
             group_gesture: None,
             text_selection: None,
+            touch_handles: None,
             marks_clip: None,
             group_edit: None,
             last_added: None,

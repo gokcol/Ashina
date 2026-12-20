@@ -6,6 +6,7 @@ use mypdf_milestone0::annotations::{Annotation, Kind, Markup};
 #[derive(Default)]
 pub(in crate::desktop) struct State {
     menu: Option<Menu>,
+    touch_anchor: Option<Rect>,
     command: Option<(&'static str, Menu)>,
     pub(in crate::desktop) clear_selection: Option<u64>,
     pub cancel_text: bool,
@@ -13,6 +14,7 @@ pub(in crate::desktop) struct State {
     pub detect_table_area: bool,
     image_paste: Option<clipboard::Clip>,
     highlight_color: Option<[f32; 3]>,
+    highlight_draft: Option<Color32>,
     pub(in crate::desktop) bookmark: Option<navigation_editor::SelectionBookmark>,
     pub(in crate::desktop) select_after_text: Option<(u64, usize, [f32; 2])>,
     pub(in crate::desktop) area_after_table: Option<(u64, usize, [f32; 4])>,
@@ -280,6 +282,7 @@ fn action_icon(action: &str, label: &str) -> Icon {
         "underline" => Icon::Underline,
         "squiggly" => Icon::Squiggly,
         "selection_note" => Icon::Note,
+        "selection_replace" => Icon::Pen,
         "selection_bookmark" => Icon::Outline,
         "strikeout" => Icon::Strikeout,
         "all" | "all_text" | "text_area" => Icon::TextArea,
@@ -342,84 +345,202 @@ const HIGHLIGHT_COLORS: [(&str, [f32; 3]); 5] = [
     ("Blue", [0.35, 0.68, 1.]),
 ];
 
-/// Apply a preset in one click; the existing picker stays inside this menu's
-/// footprint and requires Apply, so RGB/hex adjustments never close it midway.
+// Tight mouse spacing is independent of the larger touch hit areas.
 fn highlight_row(ui: &mut egui::Ui, item: &Item, width: f32, menu: &Menu, state: &mut State) {
     ui.add_enabled_ui(item.enabled, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            if action_row(ui, item, (width - 156.).max(116.)) {
+            ui.spacing_mut().item_spacing.x = 0.;
+            let cell = vec2(20., 27.);
+            let label = ui.add(
+                ui::MenuItem::new(Icon::Highlight, item.label)
+                    .width(width - cell.x * (HIGHLIGHT_COLORS.len() + 1) as f32),
+            );
+            if label
+                .on_hover_text(ui::shortcut_label(shortcut("highlight").unwrap()))
+                .clicked()
+            {
                 state.command = Some(("highlight", menu.clone()));
                 ui.close();
             }
-            for (name, color) in HIGHLIGHT_COLORS {
-                let label = format!("{name} highlight");
-                let (rect, response) = ui.allocate_exact_size(vec2(24., 24.), egui::Sense::click());
-                let [r, g, b] = color.map(|c| (c * 255.).round() as u8);
-                ui.painter()
-                    .circle_filled(rect.center(), 7., Color32::from_rgb(r, g, b));
-                if response.hovered() || response.has_focus() {
-                    ui.painter().rect_stroke(
-                        rect.shrink(1.),
-                        4,
-                        Stroke::new(1., theme::accent()),
-                        egui::StrokeKind::Inside,
+            highlight_palette(ui, cell, menu, state);
+        });
+    });
+}
+
+/// Presets apply immediately. The custom picker still requires Apply.
+fn highlight_palette(ui: &mut egui::Ui, cell: egui::Vec2, menu: &Menu, state: &mut State) {
+    let radius = if cell.y >= 40. { 10. } else { 6. };
+    for (name, color) in HIGHLIGHT_COLORS {
+        let label = format!("{name} highlight");
+        let (rect, response) = ui.allocate_exact_size(cell, egui::Sense::click());
+        let [r, g, b] = color.map(|c| (c * 255.).round() as u8);
+        ui.painter()
+            .circle_filled(rect.center(), radius, Color32::from_rgb(r, g, b));
+        if state.highlight_color.unwrap_or(HIGHLIGHT_COLORS[0].1) == color {
+            ui.painter().circle_stroke(
+                rect.center(),
+                radius + 2.,
+                Stroke::new(1., theme::accent()),
+            );
+        }
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(1.),
+                4,
+                Stroke::new(1., theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
+        });
+        if response
+            .on_hover_text(&label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            state.highlight_color = Some(color);
+            state.command = Some(("highlight", menu.clone()));
+            ui.close();
+        }
+    }
+    let (rect, response) = ui.allocate_exact_size(cell, egui::Sense::click());
+    let [r, g, b] = state
+        .highlight_color
+        .unwrap_or(HIGHLIGHT_COLORS[0].1)
+        .map(|c| (c * 255.).round() as u8);
+    ui::paint_color_picker(ui, rect, Color32::from_rgb(r, g, b));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Custom highlight color…",
+        )
+    });
+    let response = response
+        .on_hover_text("Custom highlight color…")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        ui::reset_color_picker(ui, highlight_hex_id(menu));
+    }
+    show_cascade(ui, &response, |ui| {
+        let mut picked = state.highlight_draft.unwrap_or(Color32::from_rgb(r, g, b));
+        ui::color_picker_contents(ui, &mut picked, "Highlight color", highlight_hex_id(menu));
+        state.highlight_draft = Some(picked);
+        if ui
+            .add(ActionButton::new(Icon::Highlight, "Apply highlight").primary())
+            .clicked()
+        {
+            state.highlight_color =
+                Some([picked.r(), picked.g(), picked.b()].map(|c| c as f32 / 255.));
+            state.command = Some(("highlight", menu.clone()));
+            ui.close();
+        }
+    });
+}
+
+const SELECTION_ROWS: [[(&str, &str); 2]; 3] = [
+    [("copy_text", "Copy"), ("translate_selection", "Translate")],
+    [
+        ("selection_note", "Add note"),
+        ("selection_replace", "Suggest edit"),
+    ],
+    [
+        ("selection_bookmark", "Bookmark"),
+        ("all_text", "Select all"),
+    ],
+];
+const MARKUP: [&str; 4] = ["highlight", "underline", "squiggly", "strikeout"];
+
+/// A short grid keeps every command visible without requiring precise taps
+/// on a scroll bar. Use the same actions, permissions and labels as the list.
+fn selection_grid(
+    ui: &mut egui::Ui,
+    entries: &[Item],
+    size: egui::Vec2,
+    menu: &Menu,
+    state: &mut State,
+) {
+    let item = |action: &str| entries.iter().find(|i| i.action == action).unwrap();
+    let mut row = |ui: &mut egui::Ui, buttons: &[(&str, &str)]| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            for &(action, label) in buttons {
+                let i = item(action);
+                ui.add_enabled_ui(i.enabled, |ui| {
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(size.x / buttons.len() as f32, size.y),
+                        egui::Sense::click(),
                     );
-                }
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            ui.is_enabled(),
+                            i.label,
+                        )
+                    });
+                    let visuals = ui.style().interact(&response);
+                    if response.hovered()
+                        || response.has_focus()
+                        || response.is_pointer_button_down_on()
+                    {
+                        ui.painter()
+                            .rect_filled(rect.shrink(1.), 6., visuals.weak_bg_fill);
+                    }
+                    let center = if label.is_empty() {
+                        rect.center()
+                    } else {
+                        pos2(rect.left() + 18., rect.center().y)
+                    };
+                    ui::draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(center, vec2(19., 19.)),
+                        action_icon(action, i.label),
+                        if label.is_empty() {
+                            theme::accent()
+                        } else {
+                            visuals.fg_stroke.color
+                        },
+                    );
+                    if !label.is_empty() {
+                        ui.painter().text(
+                            center + vec2(17., 0.),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(13.),
+                            ui.visuals().text_color(),
+                        );
+                    }
+                    if response
+                        .on_hover_text(i.label)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        state.command = Some((i.action, menu.clone()));
+                        ui.close();
+                    }
                 });
-                if response
-                    .on_hover_text(&label)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    state.highlight_color = Some(color);
-                    state.command = Some(("highlight", menu.clone()));
-                    ui.close();
-                }
             }
-            let (rect, response) = ui.allocate_exact_size(vec2(24., 24.), egui::Sense::click());
-            let [r, g, b] = state
-                .highlight_color
-                .unwrap_or([1., 0.85, 0.2])
-                .map(|c| (c * 255.).round() as u8);
-            ui::paint_color_picker(ui, rect, Color32::from_rgb(r, g, b));
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    ui.is_enabled(),
-                    "Custom highlight color…",
-                )
-            });
-            let response = response
-                .on_hover_text("Custom highlight color…")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.clicked() {
-                ui::reset_color_picker(ui, highlight_hex_id(menu));
-            }
-            show_cascade(ui, &response, |ui| {
-                let [r, g, b] = state
-                    .highlight_color
-                    .unwrap_or([1., 0.85, 0.2])
-                    .map(|c| (c * 255.).round() as u8);
-                let mut picked = Color32::from_rgb(r, g, b);
-                ui::color_picker_contents(
-                    ui,
-                    &mut picked,
-                    "Highlight color",
-                    highlight_hex_id(menu),
-                );
-                state.highlight_color =
-                    Some([picked.r(), picked.g(), picked.b()].map(|c| c as f32 / 255.));
-                if ui
-                    .add(ActionButton::new(Icon::Highlight, "Apply highlight").primary())
-                    .clicked()
-                {
-                    state.command = Some(("highlight", menu.clone()));
-                    ui.close();
-                }
-            });
+        });
+    };
+    for buttons in SELECTION_ROWS {
+        row(ui, &buttons);
+    }
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        ui.cursor().top() - 1.,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    row(ui, &MARKUP.map(|action| (action, "")));
+    ui.add_enabled_ui(item("highlight").enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            highlight_palette(
+                ui,
+                vec2(size.x / (HIGHLIGHT_COLORS.len() + 1) as f32, size.y),
+                menu,
+                state,
+            );
         });
     });
 }
@@ -1081,11 +1202,13 @@ pub(in crate::desktop) fn page_menu(
     let editable = s.editable;
     let ctx = ui.ctx();
     let id = egui::Id::new((tab.id, page, "contextual_page_menu"));
+    let touch = touch_navigation::current_frame(ctx, tab.id);
+    let hold = touch.context_menu;
     let click = ctx
         .input(|i| i.pointer.secondary_clicked())
         .then(|| ctx.pointer_interact_pos())
         .flatten()
-        .or_else(|| touch_navigation::context_press(ctx, tab.id))
+        .or(hold)
         .filter(|p| {
             rect.intersect(ui.clip_rect()).contains(*p)
                 && ctx.layer_id_at(*p) == Some(ui.layer_id())
@@ -1110,7 +1233,18 @@ pub(in crate::desktop) fn page_menu(
                     [p.x, p.y],
                 ));
         if !in_editor {
-            let target = target_at(state, editor, tab, page, [p.x, p.y], scale);
+            let mut target = target_at(state, editor, tab, page, [p.x, p.y], scale);
+            if hold.is_some()
+                && editor.mode == editing::Mode::Read
+                && matches!(target, Target::Page)
+                && let Some(word) =
+                    text_selection::TextSelection::nearby_word(tab, page, [p.x, p.y], scale)
+            {
+                editor.text_selection = Some(word);
+                target = Target::SelectedText(word);
+            }
+            state.context.highlight_draft = None;
+            state.context.touch_anchor = hold.map(|p| Rect::from_center_size(p, vec2(40., 40.)));
             state.context.menu = Some(Menu {
                 key,
                 point: [p.x, p.y],
@@ -1118,6 +1252,50 @@ pub(in crate::desktop) fn page_menu(
             });
             open = Some(egui::SetOpenCommand::Bool(true));
         }
+    }
+    if editor.mode == editing::Mode::Read {
+        if let Some(selected) = touch.show_selection.filter(|s| s.page == page)
+            && let Some(menu) = state.context.menu.as_mut().filter(|m| m.key == key)
+        {
+            menu.target = Target::SelectedText(selected);
+            open = Some(egui::SetOpenCommand::Bool(true));
+        }
+        if let Some(selected) = editor
+            .text_selection
+            .filter(|s| s.tab == tab.id && s.page == page)
+            && state.context.touch_anchor.is_some()
+            && state
+                .context
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.key == key && matches!(m.target, Target::SelectedText(_)))
+            && (open.is_some() || editor.touch_handles.is_some())
+        {
+            editor.touch_handles = text_selection::Handles::paint(ui, tab, selected, rect, scale);
+            if open.is_some() {
+                // Anchor clear of both grab points. Never rely on pointer
+                // hover position, which disappears on a touch release.
+                let bands = selected.rects(tab);
+                let mut bounds = Rect::NOTHING;
+                for [l, t, r, b] in bands {
+                    bounds = bounds.union(Rect::from_min_max(
+                        rect.min + vec2(l, t) * scale,
+                        rect.min + vec2(r, b) * scale,
+                    ));
+                }
+                state.context.touch_anchor = Some(bounds.expand(24.).intersect(ctx.content_rect()));
+            }
+        }
+        if (touch.resizing_selection && open.is_none())
+            || touch.delta != egui::Vec2::ZERO
+            || touch.contacts > 1
+        {
+            egui::Popup::close_id(ctx, id);
+            return;
+        }
+    }
+    if open.is_none() && !egui::Popup::is_id_open(ctx, id) {
+        return;
     }
     let Some(menu) = state
         .context
@@ -1129,84 +1307,153 @@ pub(in crate::desktop) fn page_menu(
         egui::Popup::close_id(ctx, id);
         return;
     };
-    egui::Popup::new(id, ctx.clone(), rect, ui.layer_id())
-        .kind(egui::PopupKind::Menu)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(egui::Frame::popup(ui.style()).fill(theme::paper()))
-        .style(egui::containers::menu::menu_style)
-        .layout(egui::Layout::top_down_justified(egui::Align::Min))
-        .open_memory(open)
-        .at_pointer_fixed()
-        .show(|ui| {
-            let mut entries = items(&menu.target, editable);
-            if editor.mode != editing::Mode::Edit
-                || state.table_selection.is_none_or(|(k, _)| k != key)
-            {
-                entries.retain(|e| e.action != "table_area");
-            }
-            let labels = entries.iter().map(|entry| match submenu(entry.action) {
+    let mut entries = items(&menu.target, editable);
+    if editor.mode != editing::Mode::Edit || state.table_selection.is_none_or(|(k, _)| k != key) {
+        entries.retain(|e| e.action != "table_area");
+    }
+    show_page_popup(
+        ui,
+        id,
+        &menu,
+        &entries,
+        &mut state.context,
+        open,
+        touch.tracking && touch.navigating,
+    );
+}
+
+fn show_page_popup(
+    ui: &egui::Ui,
+    id: egui::Id,
+    menu: &Menu,
+    entries: &[Item],
+    state: &mut State,
+    open: Option<egui::SetOpenCommand>,
+    touch_release: bool,
+) {
+    let ctx = ui.ctx();
+    let selected = matches!(menu.target, Target::SelectedText(_));
+    let touch = state.touch_anchor;
+    let frame = egui::Frame::popup(ui.style()).fill(theme::paper());
+    let available =
+        (ctx.content_rect().size() - frame.total_margin().sum() - vec2(8., 8.)).max(vec2(80., 80.));
+    let grid = selected
+        && (touch.is_some() || theme::comfortable() || available.y < 29. * entries.len() as f32);
+    let row_height = ui::target_size(44.).min(((available.y - 8.) / 5.).floor().max(32.));
+    let width = if grid {
+        (ui::target_size(44.) * 6.).min(available.x)
+    } else if selected {
+        // Only the label and shortcut on the SAME row need to fit together.
+        entries
+            .iter()
+            .map(|i| ui::menu_width(ui, [(i.label, shortcut(i.action))]))
+            .fold(228., f32::max)
+            .min(available.x)
+    } else {
+        ui::menu_width(
+            ui,
+            entries.iter().map(|entry| match submenu(entry.action) {
                 Some((name, _)) => (name, None),
                 None => (entry.label, shortcut(entry.action)),
+            }),
+        )
+    };
+    let popup = egui::Popup::new(
+        id,
+        ctx.clone(),
+        touch.unwrap_or(Rect::NOTHING),
+        ui.layer_id(),
+    )
+    .kind(egui::PopupKind::Menu)
+    // The synthetic click on lift belongs to the long press or handle,
+    // not an outside click intended to dismiss the newly opened menu.
+    .close_behavior(if touch_release && touch.is_some() {
+        egui::PopupCloseBehavior::IgnoreClicks
+    } else {
+        egui::PopupCloseBehavior::CloseOnClickOutside
+    })
+    .frame(frame)
+    .style(egui::containers::menu::menu_style)
+    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+    .open_memory(open);
+    let popup = if touch.is_some() {
+        popup.align(egui::RectAlign::TOP).gap(8.)
+    } else if selected {
+        popup.at_pointer_fixed().gap(10.)
+    } else {
+        popup.at_pointer_fixed()
+    };
+    if open.is_some() && ctx.current_pass_index() == 0 {
+        // Resolve the actual size (which can change with target or input
+        // method) before the popup is shown near a window edge.
+        ctx.request_discard("Position the page menu using its measured size");
+    }
+    popup.show(|ui| {
+        menu_layout(ui, width);
+        // The cursor can be near the bottom even in a tall window.
+        // Measure against the whole viewport, then let auto_shrink and
+        // popup alignment fit the content. Scroll only on tiny screens.
+        egui::ScrollArea::vertical()
+            .id_salt(("context_actions_scroll", grid))
+            .min_scrolled_height(available.y)
+            .max_height(available.y)
+            .show(ui, |ui| {
+                if grid {
+                    selection_grid(ui, entries, vec2(width, row_height), menu, state);
+                    return;
+                }
+                action_list(ui, entries, width, menu, state);
             });
-            let width =
-                ui::menu_width(ui, labels).max(if matches!(menu.target, Target::SelectedText(_)) {
-                    300.
-                } else {
-                    0.
-                });
-            menu_layout(ui, width);
-            egui::ScrollArea::vertical()
-                .id_salt("context_actions_scroll")
-                .max_height((ctx.content_rect().height() - 40.).max(80.))
-                .show(ui, |ui| {
-                    let mut shown_groups = std::collections::HashSet::new();
-                    for i in &entries {
-                        if i.action == "highlight" {
-                            highlight_row(ui, i, width, &menu, &mut state.context);
-                            continue;
-                        }
-                        if let Some((label, icon)) = submenu(i.action) {
-                            if !shown_groups.insert(label) {
-                                continue;
-                            }
-                            cascading_menu(ui, icon, label, width, |ui| {
-                                let children = entries.iter().filter(|entry| {
-                                    submenu(entry.action).is_some_and(|group| group.0 == label)
-                                });
-                                let child_width = ui::menu_width(
-                                    ui,
-                                    children
-                                        .clone()
-                                        .map(|entry| (entry.label, shortcut(entry.action))),
-                                );
-                                menu_layout(ui, child_width);
-                                for entry in children {
-                                    if action_row(ui, entry, child_width) {
-                                        state.context.command = Some((entry.action, menu.clone()));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            continue;
-                        }
-                        if matches!(
-                            i.action,
-                            "object_copy"
-                                | "rotate_right"
-                                | "front"
-                                | "object_delete"
-                                | "delete_image"
-                                | "add_text_here"
-                        ) {
-                            ui.separator();
-                        }
-                        if action_row(ui, i, width) {
-                            state.context.command = Some((i.action, menu.clone()));
-                            ui.close();
-                        }
+    });
+}
+
+fn action_list(ui: &mut egui::Ui, entries: &[Item], width: f32, menu: &Menu, state: &mut State) {
+    let mut shown_groups = std::collections::HashSet::new();
+    for i in entries {
+        if i.action == "highlight" {
+            highlight_row(ui, i, width, menu, state);
+            continue;
+        }
+        if let Some((label, icon)) = submenu(i.action) {
+            if !shown_groups.insert(label) {
+                continue;
+            }
+            cascading_menu(ui, icon, label, width, |ui| {
+                let children = entries
+                    .iter()
+                    .filter(|entry| submenu(entry.action).is_some_and(|group| group.0 == label));
+                let child_width = ui::menu_width(
+                    ui,
+                    children
+                        .clone()
+                        .map(|entry| (entry.label, shortcut(entry.action))),
+                );
+                menu_layout(ui, child_width);
+                for entry in children {
+                    if action_row(ui, entry, child_width) {
+                        state.command = Some((entry.action, menu.clone()));
+                        ui.close();
                     }
-                });
-        });
+                }
+            });
+            continue;
+        }
+        if matches!(
+            i.action,
+            "object_copy"
+                | "rotate_right"
+                | "front"
+                | "object_delete"
+                | "delete_image"
+                | "add_text_here"
+        ) {
+            ui.separator();
+        }
+        if action_row(ui, i, width) {
+            state.command = Some((i.action, menu.clone()));
+            ui.close();
+        }
+    }
 }
 
 // egui's text cursor treats any pointer press as a caret move. Keep the
@@ -2842,9 +3089,17 @@ mod tests {
         app.context_commands(ctx);
     }
     fn frame(app: &mut Viewer, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        sized_frame(app, ctx, vec2(800., 800.), events)
+    }
+    fn sized_frame(
+        app: &mut Viewer,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let output = ctx.run(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 800.))),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
                 events,
                 ..Default::default()
             },
@@ -3775,6 +4030,91 @@ mod tests {
         assert_eq!(app.editor.mode, editing::Mode::Annotate);
         session.undo();
         assert!(session.annotations.is_empty());
+    }
+
+    #[test]
+    fn read_menu_fits_at_window_edges_including_last_action_and_all_colors() {
+        for (size, pos) in [
+            (vec2(640., 540.), pos2(504., 509.)),
+            (vec2(460., 440.), pos2(219., 211.)),
+            (vec2(410., 280.), pos2(388., 251.)),
+            (vec2(440., 450.), pos2(30., 32.)),
+        ] {
+            let (mut app, ctx) = fixture();
+            app.editor.mode = editing::Mode::Read;
+            let selected = passage(&mut app);
+            let mut text = (**app.tabs[0].text[0].as_ref().unwrap()).clone();
+            for glyph in &mut text.glyphs {
+                for k in [0, 2] {
+                    glyph.rect[k] += pos.x - 93.;
+                    glyph.rect[k + 1] += pos.y - 126.;
+                }
+            }
+            app.tabs[0].text[0] = Some(Arc::new(text));
+            app.editor.text_selection = Some(selected);
+            sized_frame(&mut app, &ctx, size, vec![]);
+            for pressed in [true, false] {
+                sized_frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            let output = sized_frame(&mut app, &ctx, size, vec![]);
+            let bounds = visible_bounds(&output);
+            let id = egui::Id::new((app.tabs[0].id, 0_usize, "contextual_page_menu"));
+            let popup = ctx.read_response(id).unwrap().rect;
+            assert!(
+                ctx.content_rect().contains_rect(popup),
+                "{size:?}: {popup:?}"
+            );
+            for item in items(&Target::SelectedText(selected), true) {
+                assert!(
+                    popup.contains_rect(bounds[item.label]),
+                    "{} {:?} outside {popup:?}",
+                    item.label,
+                    bounds[item.label]
+                );
+            }
+            for (name, _) in HIGHLIGHT_COLORS {
+                assert!(popup.contains_rect(bounds[&format!("{name} highlight")]));
+            }
+            assert!(popup.contains_rect(bounds["Custom highlight color…"]));
+            if size.y >= 400. {
+                assert!(popup.width() < 280.);
+                assert!(bounds["Pink highlight"].width() <= 21.);
+            }
+            let pos = bounds["Select all page text"].center();
+            for pressed in [true, false] {
+                sized_frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                app.content.context.command.as_ref().map(|(a, _)| *a),
+                Some("all_text")
+            );
+        }
     }
 
     #[test]
