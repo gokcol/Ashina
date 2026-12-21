@@ -2,10 +2,10 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. The **3.7.0** build (Mac build **295**) adds page-by-page navigation and gradients with up to four colors.
+**Ashina** is a native PDF reader and editor for macOS and Windows. The **3.7.0** build (Mac build **296**) adds page-by-page navigation and gradients with up to four colors.
 
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
-- In **Draw**, select a closed shape and choose **Fill → Gradient**. Choose two, three or four colors. Drag or type the percentages to position the intermediate colors, reverse the gradient, or adjust the angle. The preview updates as you work.
+- In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
 [Latest public downloads · Ashina 3.6.9](https://github.com/gokcol/Ashina/releases/tag/v3.6.9) · [Feature guide](FEATURES.md)
 

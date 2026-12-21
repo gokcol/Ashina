@@ -353,6 +353,32 @@ fn three_and_four_color_gradients_match_saved_pdf_and_canvas_at_custom_positions
 }
 
 #[test]
+fn gradient_insertion_samples_the_existing_ramp_and_rejects_invalid_positions() {
+    let start = [0.2, 0.4, 0.8];
+    let mut gradient = Gradient::for_start(start);
+    assert_eq!(gradient.insert_stop(start, 70), Some(0));
+    gradient.stops[0].color = [1., 0., 0.4];
+    let before = gradient.clone();
+    for position in [0, 70, 100, 255] {
+        assert_eq!(gradient.insert_stop(start, position), None);
+    }
+    assert_eq!(gradient, before);
+    assert_eq!(gradient.insert_stop(start, 24), Some(0));
+    assert_eq!(gradient.stops[1], before.stops[0]);
+    assert_eq!(gradient.insert_stop(start, 50), None);
+    for step in 0..=100 {
+        let t = step as f32 / 100.;
+        for (a, b) in before
+            .sample(start, t)
+            .into_iter()
+            .zip(gradient.sample(start, t))
+        {
+            assert!((a - b).abs() < 0.00001);
+        }
+    }
+}
+
+#[test]
 fn changing_color_count_and_reversing_preserve_old_styles_and_angle() {
     let mut gradient: Gradient = serde_json::from_str(r#"{"end":[1,1,1],"angle":123}"#).unwrap();
     assert!(

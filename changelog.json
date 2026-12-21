@@ -5,7 +5,7 @@
       "version": "3.7.0",
       "changes": [
         "Browse one page at a time with the arrows beside the page count. After clicking a thumbnail, you can also use ↑/↓ or Page Up/Page Down, even in Book and Grid views.",
-        "Choose two, three or four colors in Draw → Fill → Gradient. Drag or type the percentages to set where each intermediate color appears.",
+        "In Draw → Fill → Gradient, click the bar to add up to two colors between the endpoints. Drag a marker to move it or click it again to remove it.",
         "Reverse the colors without changing the angle. The live preview and reusable styles include all your gradient settings."
       ]
     },
