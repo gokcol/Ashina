@@ -17,6 +17,7 @@ READ AT YOUR OWN PACE
 • Right-click or long-press a word. Drag either blue handle to refine your selection, then copy, translate, highlight or add a note.
 • Open up to 32 tabs by default, group them by project or set a limit from 1 to 64. Optionally close inactive saved tabs after a number of days you choose.
 • Scroll vertically or horizontally, read one page at a time or open a two-page book. Choose the reading direction, show the cover separately and turn on a page curl in Settings if you like.
+• Browse individual pages with the sidebar arrows or click a thumbnail and use Page Up or Page Down.
 • On a wide screen, view up to 16 pages at once. Double-click for a closer look and press Esc to return to the grid.
 • Reopen each PDF at its own page, position and zoom. Dock or float the Navigation and Inspector panels, or read in full screen.
 
@@ -33,7 +34,7 @@ EDIT AND ORGANIZE
 REVIEW WITH OTHERS
 • Highlight passages, attach notes and voice comments, reply in threads and track review status.
 • Sketch with a mouse, pen or finger. Use a lasso to select drawings, or pinch to zoom on a touchscreen.
-• Fill shapes with two-color gradients or adjust the spacing of hatch lines and dots. Preview the result and save a reusable style.
+• Create gradients with two to four colors. Set each transition, reverse the colors and adjust the angle with a live preview. Adjust the spacing of hatch lines and dots, or save a reusable style.
 • Customize stamp text, colors and borders, organize your collection and reuse your own artwork.
 
 WORK WITH SCANNED AND MULTILINGUAL FILES

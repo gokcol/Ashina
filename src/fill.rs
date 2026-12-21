@@ -49,12 +49,28 @@ pub fn auto_spacing(width: f32) -> f32 {
     (width * 3.0).max(6.0)
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GradientStop {
+    /// Percentage of the axis, measured from the start color.
+    pub percent: u8,
+    pub color: [f32; 3],
+}
+
+impl GradientStop {
+    pub fn offset(self) -> f32 {
+        f32::from(self.percent) / 100.
+    }
+}
+
 /// The start color is the shape's regular fill. Angles run clockwise in page
 /// coordinates, before the object's own rotation and reflection.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Gradient {
     pub end: [f32; 3],
     pub angle: f32,
+    /// Zero, one or two interior colors. Two-color drawings keep their old JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<GradientStop>,
 }
 
 impl Gradient {
@@ -65,11 +81,77 @@ impl Gradient {
         } else {
             [1.; 3]
         };
-        Self { end, angle: 0. }
+        Self {
+            end,
+            ..Self::default()
+        }
     }
 
-    pub(crate) fn valid(self) -> bool {
-        self.end.iter().all(|c| (0.0..=1.0).contains(c)) && (0.0..=360.0).contains(&self.angle)
+    pub(crate) fn valid(&self) -> bool {
+        let rgb = |color: &[f32; 3]| color.iter().all(|c| (0.0..=1.0).contains(c));
+        rgb(&self.end)
+            && (0.0..=360.0).contains(&self.angle)
+            && self.stops.len() <= 2
+            && self
+                .stops
+                .iter()
+                .all(|s| (1..100).contains(&s.percent) && rgb(&s.color))
+            && self.stops.windows(2).all(|s| s[0].percent < s[1].percent)
+    }
+
+    pub fn ramp(&self, start: [f32; 3]) -> impl Iterator<Item = GradientStop> {
+        std::iter::once(GradientStop {
+            percent: 0,
+            color: start,
+        })
+        .chain(self.stops.iter().copied())
+        .chain(std::iter::once(GradientStop {
+            percent: 100,
+            color: self.end,
+        }))
+    }
+
+    pub fn sample(&self, start: [f32; 3], offset: f32) -> [f32; 3] {
+        let mut previous = GradientStop {
+            percent: 0,
+            color: start,
+        };
+        for stop in self.ramp(start).skip(1) {
+            if offset <= stop.offset() {
+                let t = ((offset - previous.offset()) / (stop.offset() - previous.offset()))
+                    .clamp(0., 1.);
+                return std::array::from_fn(|i| previous.color[i] * (1. - t) + stop.color[i] * t);
+            }
+            previous = stop;
+        }
+        self.end
+    }
+
+    pub fn reverse(&mut self, start: &mut [f32; 3]) {
+        std::mem::swap(start, &mut self.end);
+        self.stops.reverse();
+        for stop in &mut self.stops {
+            stop.percent = 100 - stop.percent;
+        }
+    }
+
+    /// Insert on the existing ramp so increasing the count doesn't change the
+    /// drawing until the new color is edited. Keep custom positions intact.
+    pub fn set_color_count(&mut self, start: [f32; 3], count: usize) {
+        let interior = count.clamp(2, 4) - 2;
+        self.stops.truncate(interior);
+        let positions: &[u8] = match (self.stops.as_slice(), interior) {
+            ([], 1) => &[50],
+            ([], 2) => &[33, 67],
+            ([s], 2) if s.percent <= 50 => &[(s.percent + 100) / 2],
+            ([s], 2) => &[s.percent / 2],
+            _ => return,
+        };
+        for &percent in positions {
+            let color = self.sample(start, f32::from(percent) / 100.);
+            let index = self.stops.partition_point(|s| s.percent < percent);
+            self.stops.insert(index, GradientStop { percent, color });
+        }
     }
 
     /// Project the actual silhouette, so even slanted edges and callout
@@ -92,7 +174,7 @@ impl Gradient {
             from: at(min),
             to: at(max),
             start,
-            end: self.end,
+            gradient: self,
         })
     }
 }
@@ -101,16 +183,45 @@ pub struct GradientAxis {
     pub from: Point2,
     pub to: Point2,
     pub start: [f32; 3],
-    pub end: [f32; 3],
+    pub gradient: Gradient,
 }
 
 impl GradientAxis {
-    pub fn color_at(&self, p: Point2) -> [f32; 3] {
+    fn offset(&self, p: Point2) -> f32 {
         let dx = self.to[0] - self.from[0];
         let dy = self.to[1] - self.from[1];
         let dot = (p[0] - self.from[0]) * dx + (p[1] - self.from[1]) * dy;
-        let t = (dot / (dx * dx + dy * dy).max(f32::MIN_POSITIVE)).clamp(0., 1.);
-        std::array::from_fn(|i| self.start[i] * (1. - t) + self.end[i] * t)
+        (dot / (dx * dx + dy * dy).max(f32::MIN_POSITIVE)).clamp(0., 1.)
+    }
+
+    pub fn color_at(&self, p: Point2) -> [f32; 3] {
+        self.gradient.sample(self.start, self.offset(p))
+    }
+
+    /// A triangle's vertex colors interpolate linearly. Split only triangles
+    /// crossing a stop, so even a stop inside a large flat face is visible.
+    pub fn triangles(&self, points: &[Point2]) -> Vec<[Point2; 3]> {
+        let mut triangles = crate::annotations::triangulate(points);
+        for stop in &self.gradient.stops {
+            let boundary = stop.offset();
+            let mut next = Vec::with_capacity(triangles.len());
+            for triangle in triangles {
+                let offsets = triangle.map(|p| self.offset(p));
+                if offsets.iter().all(|&t| t <= boundary) || offsets.iter().all(|&t| t >= boundary)
+                {
+                    next.push(triangle);
+                    continue;
+                }
+                for sign in [-1., 1.] {
+                    let polygon = clip(&triangle, |p| sign * (self.offset(p) - boundary));
+                    for i in 2..polygon.len() {
+                        next.push([polygon[0], polygon[i - 1], polygon[i]]);
+                    }
+                }
+            }
+            triangles = next;
+        }
+        triangles
     }
 }
 

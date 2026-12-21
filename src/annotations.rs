@@ -627,6 +627,7 @@ impl Annotation {
         let start = self.style.fill?;
         self.style
             .gradient
+            .clone()
             .unwrap_or_else(|| Gradient::for_start(start))
             .axis(points, start)
     }
@@ -712,7 +713,7 @@ impl Annotation {
                     .style
                     .hatch_spacing
                     .is_none_or(|s| crate::fill::SPACING.contains(&s))
-                && self.style.gradient.is_none_or(Gradient::valid)
+                && self.style.gradient.as_ref().is_none_or(Gradient::valid)
                 && (1.0..=144.0).contains(&self.style.font_size),
             "Invalid annotation style"
         );
@@ -2719,6 +2720,37 @@ fn squiggly_lines(mut quads: Vec<Box2>) -> Vec<Box2> {
 fn pdf_numbers(r: impl IntoIterator<Item = f32>) -> Object {
     Object::Array(r.into_iter().map(Object::Real).collect())
 }
+
+/// A Type 3 stitching function maps each interval onto its own linear RGB
+/// function. Keep the simpler original Type 2 for two-color drawings.
+fn gradient_function(axis: &crate::fill::GradientAxis) -> Object {
+    let linear = |from: [f32; 3], to: [f32; 3]| {
+        Object::Dictionary(dictionary! {
+            "FunctionType" => 2,
+            "Domain" => pdf_numbers([0., 1.]),
+            "C0" => pdf_numbers(from),
+            "C1" => pdf_numbers(to),
+            "N" => 1,
+        })
+    };
+    let gradient = &axis.gradient;
+    if gradient.stops.is_empty() {
+        return linear(axis.start, gradient.end);
+    }
+    let ramp: Vec<_> = gradient.ramp(axis.start).collect();
+    let functions = ramp
+        .windows(2)
+        .map(|pair| linear(pair[0].color, pair[1].color))
+        .collect();
+    Object::Dictionary(dictionary! {
+        "FunctionType" => 3,
+        "Domain" => pdf_numbers([0., 1.]),
+        "Functions" => Object::Array(functions),
+        "Bounds" => pdf_numbers(gradient.stops.iter().map(|s| s.offset())),
+        "Encode" => pdf_numbers(ramp.windows(2).flat_map(|_| [0., 1.])),
+    })
+}
+
 pub fn image_resource(doc: &mut Document, png: &[u8]) -> Result<ObjectId> {
     let image = crate::assets::decode_png(png)?;
     let (w, h) = (image.width(), image.height());
@@ -2881,13 +2913,7 @@ pub fn appearance(
                             "ColorSpace" => "DeviceRGB",
                             "Coords" => pdf_numbers(axis.from.into_iter().chain(axis.to)),
                             "Extend" => Object::Array(vec![true.into(), true.into()]),
-                            "Function" => dictionary! {
-                                "FunctionType" => 2,
-                                "Domain" => pdf_numbers([0., 1.]),
-                                "C0" => pdf_numbers(axis.start),
-                                "C1" => pdf_numbers(axis.end),
-                                "N" => 1,
-                            },
+                            "Function" => gradient_function(axis),
                         };
                         resources.set("Shading", dictionary! { "Gradient" => shading });
                         content.push_str("q\n");

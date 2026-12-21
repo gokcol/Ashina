@@ -25,7 +25,7 @@ pub(super) fn paint_path_fill(
         points.pop();
     }
     let mut mesh = egui::Mesh::default();
-    for triangle in annotations::triangulate(&points) {
+    for triangle in axis.triangles(&points) {
         let start = mesh.vertices.len() as u32;
         for p in triangle {
             mesh.colored_vertex(transform(p), ink(axis.color_at(p)));
