@@ -1,5 +1,11 @@
 # Ashina 3.7.1 reliability checks
 
+## Mac window movement
+
+Mac build 298 supersedes test build 297. The measurements below come from 297. The follow-up fixes the handoff from the tab bar to macOS. It retains the original press and waits for the physical release before disabling native window movement again.
+
+The automated checks cover the logo, title, empty tab strip, buttons, tab reordering, menus, full screen, a missing mouse-up event, a declined handoff and fresh touch samples at different scale settings. To check a physical Mac, drag the logo and empty strip, release outside the window, then drag a document tab. Only the last gesture should reorder tabs. Repeat after leaving full screen.
+
 ## Mac responsiveness
 
 Build 297 was compared with 3.7.0 (`867446c`) on Apple silicon. [Seven paired window runs](performance/3.7.1-macos-arm64-297-windowed.json) alternated the order of two optimized builds. Each entry below is the median of per-run 95th percentiles in milliseconds. The real window used Metal and scripted actions on synthetic PDFs. Frame intervals measure pacing. Physical input latency and display scan-out are outside this test.

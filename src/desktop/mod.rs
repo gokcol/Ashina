@@ -401,6 +401,8 @@ pub struct Viewer {
     updates: updates::State,
     #[cfg(target_os = "macos")]
     mac_touch: Option<mac_touch::TouchBridge>,
+    #[cfg(target_os = "macos")]
+    window_drag: Option<window_drag::MacDrag>,
     /// The file name the next Save suggests.
     save_intent: save::Intent,
     /// A web or mail link waiting for the user to agree to open it.
@@ -451,8 +453,6 @@ impl Viewer {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
         #[cfg(target_os = "windows")]
         window_fit::configure(cc);
-        #[cfg(target_os = "macos")]
-        window_drag::configure(cc);
         // Scan installed fonts now rather than on the first page that needs one.
         std::thread::spawn(mypdf_milestone0::render_fonts::warm_up);
         editing::install_annotation_font(&cc.egui_ctx);
@@ -468,6 +468,8 @@ impl Viewer {
                 }),
             #[cfg(target_os = "macos")]
             mac_touch: mac_touch::TouchBridge::install(&cc.egui_ctx, cc),
+            #[cfg(target_os = "macos")]
+            window_drag: window_drag::MacDrag::install(cc),
             productivity: productivity::State::default(),
             workbench: workbench::State::default(),
             home: home::Home::new(&cc.egui_ctx),
@@ -2863,8 +2865,6 @@ impl eframe::App for Viewer {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        #[cfg(target_os = "macos")]
-        window_drag::configure(frame);
         self.voice_tick(ctx);
         theme::sync(ctx.theme());
         touch_tools::observe(ctx);
@@ -2927,8 +2927,14 @@ impl eframe::App for Viewer {
             self.share_action(action, ctx, frame);
         }
         self.updates_window(ctx);
-        if self.tab_controls.take_window_drag() {
-            window_drag::begin(frame, ctx);
+        let move_window = self.tab_controls.take_window_drag();
+        #[cfg(target_os = "macos")]
+        if let Some(drag) = &mut self.window_drag {
+            drag.update(ctx, move_window);
+        }
+        #[cfg(not(target_os = "macos"))]
+        if move_window {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         self.restore_reading_panels();
         if !self.home.visible
