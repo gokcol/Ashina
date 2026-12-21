@@ -66,7 +66,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Rectangle, square, diamond, triangle, pentagon and hexagon shapes; ellipse, circle and semicircle variations.
 - Straight, dashed, dotted, dash-dot, wavy, double, elbow, stepped and curved line options.
 - Single/double arrows and routed arrow variations, with configurable start/end heads and head size.
-- Set stroke color, width and opacity. Fill shapes with a solid color, a linear gradient with two to four colors, or a hatch or dot pattern with automatic or custom spacing. Adjust the gradient angle, drag or type the intermediate color positions as percentages, or reverse the color order.
+- Set stroke color, width and opacity. Fill shapes with a solid color, a linear gradient with two to four colors, or a hatch or dot pattern with automatic or custom spacing. Click the gradient bar to add a color. Drag an intermediate marker to move it or click it again to remove it. Right-click or hold a marker to edit its color. Adjust the angle or reverse the color order.
 - Select or Lasso from one grouped tool button.
 - Immediately grab a completed drawing without first clicking outside.
 - Smooth dragging with alignment guides, proportional resizing, rotation/reset and flipping.

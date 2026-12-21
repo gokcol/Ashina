@@ -74,6 +74,8 @@ pub struct Gradient {
 }
 
 impl Gradient {
+    pub const MAX_INTERMEDIATE_STOPS: usize = 2;
+
     pub fn for_start(start: [f32; 3]) -> Self {
         let [r, g, b] = start;
         let end = if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.78 {
@@ -91,7 +93,7 @@ impl Gradient {
         let rgb = |color: &[f32; 3]| color.iter().all(|c| (0.0..=1.0).contains(c));
         rgb(&self.end)
             && (0.0..=360.0).contains(&self.angle)
-            && self.stops.len() <= 2
+            && self.stops.len() <= Self::MAX_INTERMEDIATE_STOPS
             && self
                 .stops
                 .iter()
@@ -135,10 +137,23 @@ impl Gradient {
         }
     }
 
-    /// Insert on the existing ramp so increasing the count doesn't change the
-    /// drawing until the new color is edited. Keep custom positions intact.
+    /// Sample the ramp before insertion so the drawing stays unchanged until
+    /// the new color is edited. The endpoints are always present.
+    pub fn insert_stop(&mut self, start: [f32; 3], percent: u8) -> Option<usize> {
+        if self.stops.len() >= Self::MAX_INTERMEDIATE_STOPS || !(1..100).contains(&percent) {
+            return None;
+        }
+        let index = self
+            .stops
+            .binary_search_by_key(&percent, |s| s.percent)
+            .err()?;
+        let color = self.sample(start, f32::from(percent) / 100.);
+        self.stops.insert(index, GradientStop { percent, color });
+        Some(index)
+    }
+
     pub fn set_color_count(&mut self, start: [f32; 3], count: usize) {
-        let interior = count.clamp(2, 4) - 2;
+        let interior = count.saturating_sub(2).min(Self::MAX_INTERMEDIATE_STOPS);
         self.stops.truncate(interior);
         let positions: &[u8] = match (self.stops.as_slice(), interior) {
             ([], 1) => &[50],
@@ -148,9 +163,7 @@ impl Gradient {
             _ => return,
         };
         for &percent in positions {
-            let color = self.sample(start, f32::from(percent) / 100.);
-            let index = self.stops.partition_point(|s| s.percent < percent);
-            self.stops.insert(index, GradientStop { percent, color });
+            self.insert_stop(start, percent);
         }
     }
 
