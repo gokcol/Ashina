@@ -21,14 +21,13 @@ exactly into GitHub repository **Settings → Secrets and variables → Actions 
 | `MSIX_IDENTITY_NAME` | Package/Identity/Name |
 | `MSIX_PUBLISHER` | Package/Identity/Publisher (the complete `CN=…` value) |
 | `MSIX_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
-| `MSIX_DISPLAY_NAME` | Exact reserved app name, currently `Ashina` |
+| `MSIX_DISPLAY_NAME` | Exact reserved app name, currently `Ashina PDF Editor` |
 
-These are public identity values, not credentials. Do not generate a replacement
-publisher or use the test identity for a Store submission. The workflow passes
-`MSIX_DISPLAY_NAME` to the script's `-DisplayName` argument; without that optional
-variable, the default is `Ashina`. This repository's Store product is reserved as
-**Ashina**, so its Store workflow uses that exact display name. The Mac app
-and direct Windows installer use the name Ashina.
+The workflow passes `MSIX_DISPLAY_NAME` to the script’s `-DisplayName` argument.
+Use **Ashina PDF Editor** for the Store package and the English listing. Keep
+the existing identity, publisher and application ID so installed copies can
+update in place. Keep **Ashina** reserved on the same product. The Mac app
+and direct Windows downloads retain the name Ashina.
 
 ## Build
 
@@ -52,7 +51,7 @@ On a Windows machine with Rust and the Windows SDK:
 
 # Use the exact values copied from your own Partner Center product.
 ./scripts/package-msix.ps1 -IdentityName $identityName `
-  -Publisher $publisher -PublisherDisplayName $publisherDisplayName
+  -Publisher $publisher -PublisherDisplayName $publisherDisplayName -DisplayName 'Ashina PDF Editor'
 ```
 
 The script builds the desktop executable and icon generator, produces DPI-aware

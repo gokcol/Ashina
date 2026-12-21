@@ -1,14 +1,16 @@
 # Ashina feature guide
 
-Previously named **MyPDF** and **SkyPDF**. The Store listing uses **Ashina**; existing documents, settings and review exchange files remain compatible.
+The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.6.6** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.6.8** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
 ## Open, read and navigate
 
-- Open PDFs in document tabs; reorder tabs, use named groups, and restore a workspace.
+- Reorder tabs, use named groups and restore a workspace. Ashina suggests grouping once when you reach ten tabs.
+- In **Settings → Appearance → Document tabs**, set the tab limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
+- In Read mode, right-click or long-press a word or passage. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.
 - Home with file opening and drag-and-drop, tool shortcuts, recent documents, favorites and page previews.
 - Customize Home section order and visibility.
 - Dock or float Navigation and Inspector independently. Move, resize or minimize either floating panel to its toolbar icon. The icons follow the current tab and tool. Ashina remembers each panel’s position, size and docking choice.
@@ -25,7 +27,8 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 ## Edit document content
 
-- Edit supported existing text in place, or add text on a blank or existing page.
+- Edit supported text in place or add text to a page. Edits retain line indentation and keep words together across style changes.
+- Preview multiline Arabic, Hebrew and East Asian text with the PDF writer’s wrapping and alignment where supported. Missing fonts and complex layouts can affect the result.
 - Font family and face, size, color, paragraph alignment and selected-character formatting.
 - Move text by dragging inside its box; Shift-drag selects characters.
 - Resize text width along its text direction; height grows and shrinks with its contents.
@@ -139,7 +142,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Mac OCR uses Apple Vision. Windows bundles Tesseract with English, Turkish and German models.
 - Compare two PDFs side by side using Text, Visual or Combined mode. Step through highlighted edits, scanned regions, visible drawings and layout changes.
 - Export text to DOCX, TXT or Markdown; export page appearances as PNG/JPEG.
-- Reduce file size using quality presets; keep text and vector drawings where supported.
+- Choose one of five quality levels in **Reduce File Size**. Check the new size and savings before applying it. Lower quality can make small text in scans harder to read.
 - Flatten PDFs to rendered page images.
 - Reusable document templates and local batch processing for OCR, compression, numbering and watermarks.
 
@@ -173,7 +176,7 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 - Light, dark or system appearance; compact visual previews and icon-color choices.
 - Distinct selected modes and tools, contextual settings icons and configurable interface density.
 - Reusable text/artwork styles, keyboard shortcuts and Find a Tool.
-- Safe Save/Save As behavior, Undo/Redo, recovery copies and document history where supported.
+- Save, Save As, Undo, Redo and document history where supported. Ashina verifies temporary output before replacing files and checks each autosave before replacing the previous recovery copy.
 - Mac update checks use GitHub releases; Windows Store installations receive updates through Microsoft Store.
 - Local document processing and libraries. Optional translation features and external conversion have their own platform/service requirements.
 

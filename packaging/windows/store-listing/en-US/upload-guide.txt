@@ -1,5 +1,6 @@
-Ashina 3.6.8 — Microsoft Store, English (United States)
+Ashina PDF Editor 3.6.8 — Microsoft Store, English (United States)
 
+Select Ashina PDF Editor for the existing product 9MXR0WLW42XT. Keep the previous Ashina name reserved.
 Description: paste description.txt as plain text.
 Release notes: paste release-notes.txt as plain text.
 Screenshots: upload screenshots/01-read.png first, followed by the other three.
