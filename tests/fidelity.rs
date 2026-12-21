@@ -408,3 +408,105 @@ async fn repeated_signed_review_preserves_original_signature_and_multilingual_th
     }
     Ok(())
 }
+
+#[test]
+fn grouped_fills_and_multilingual_replies_survive_undo_and_repeated_saves() -> Result<()> {
+    use annotations::{Annotation, FillPattern, Gradient, Kind, Session, Style};
+    use mypdf_milestone0::{fill::GradientStop, review::Reply};
+    let bytes = original()?;
+    let mut session = Session::new(bytes.clone().into(), vec![], true);
+    let mut marks = vec![];
+    for (i, pattern) in [FillPattern::Gradient, FillPattern::Crosshatch]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 50. + 150. * i as f32;
+        let mut a = Annotation::new(
+            0,
+            [x, 142., x + 96., 230.],
+            Kind::Rectangle,
+            Style {
+                fill_pattern: pattern,
+                fill: Some([0.2, 0.5, 0.75]),
+                opacity: 0.65,
+                ..Default::default()
+            },
+        );
+        a.object.group = Some("a".repeat(32));
+        a.rotate_by(15.);
+        a.flip_horizontal();
+        if i == 0 {
+            a.style.gradient = Some(Gradient {
+                end: [0.9, 0.2, 0.1],
+                angle: 75.,
+                stops: vec![
+                    GradientStop {
+                        percent: 17,
+                        color: [1., 1., 0.],
+                    },
+                    GradientStop {
+                        percent: 66,
+                        color: [0., 1., 0.5],
+                    },
+                ],
+            });
+            a.object.review.author = "Öykü".into();
+            a.object.review.created = 1700000000;
+            a.object.review.replies.push(Reply {
+                author: "李明".into(),
+                created: 1700000300,
+                text: "İnceleme · Пример · こんにちは · مراجعة".into(),
+            });
+        } else {
+            a.style.hatch_spacing = Some(5.5);
+        }
+        marks.push(a);
+    }
+    session.commit(marks.clone())?;
+    let mut changed = marks.clone();
+    changed[0].style.gradient.as_mut().unwrap().stops[1].percent = 82;
+    changed[1].style.hatch_spacing = Some(8.);
+    session.commit(changed.clone())?;
+    session.undo();
+    assert_eq!(session.annotations, marks);
+    session.redo();
+    assert_eq!(session.annotations, changed);
+
+    let temp = tempfile::tempdir()?;
+    let saved = temp.path().join("test.pdf");
+    let mut baseline = None;
+    let mut count = None;
+    for _ in 0..4 {
+        let output = annotations::export(&session.source, &session.annotations)?;
+        baseline = Some(file_save::write(&saved, &output, baseline)?);
+        let reopened = fs::read(&saved)?;
+        check_semantics(&reopened)?;
+        let doc = Document::load_mem(&reopened)?;
+        let reloaded = annotations::load(&doc);
+        assert_eq!(reloaded, changed);
+        assert_eq!(
+            *count.get_or_insert(doc.objects.len()),
+            doc.objects.len(),
+            "stale appearances accumulated"
+        );
+        session = Session::new(reopened.into(), reloaded, true);
+    }
+    if std::env::var_os("ASHINA_CHECK_POPPLER").is_some() {
+        let source = temp.path().join("source.pdf");
+        let once = temp.path().join("once.pdf");
+        fs::write(&source, &bytes)?;
+        fs::write(&once, annotations::export(&bytes, &changed)?)?;
+        assert!(render(&source, 2)? == render(&saved, 2)?);
+        let first = render(&once, 1)?;
+        assert!(first == render(&saved, 1)?);
+        let before = render(&source, 1)?;
+        for left in [50, 200] {
+            let altered = (left..left + 96)
+                .flat_map(|x| (142..230).map(move |y| (x, y)))
+                .filter(|&(x, y)| before.get_pixel(x, y) != first.get_pixel(x, y))
+                .count();
+            assert!(altered > 500, "missing fill at {left}");
+        }
+    }
+    Ok(())
+}

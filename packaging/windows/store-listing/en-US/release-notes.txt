@@ -1,5 +1,5 @@
-Ashina PDF Editor 3.7.0
+Ashina PDF Editor 3.7.1
 
-• Browse one page at a time with the arrows beside the page count. After clicking a thumbnail, you can also use ↑/↓ or Page Up/Page Down, even in Book and Grid views.
-• In Draw → Fill → Gradient, click the bar to add up to two colors between the endpoints. Drag a marker to move it or click it again to remove it.
-• Reverse the colors without changing the angle. The live preview and reusable styles include all your gradient settings.
+• Selecting and moving densely hatched or dotted shapes is faster. Dragging images also avoids repeated processing of the same artwork.
+• Autosave handles busy tabs in turn. If a recovery copy fails, the warning identifies the affected document and stays visible when another tab saves.
+• Recovery can list available copies even when another session folder cannot be read. Undo history accounts for more of the memory used by drawings and replies.

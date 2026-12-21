@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "workload": "thousand_distinct_scans",
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "cpu": "arm",
+    "rust": "rustc 1.93.1 (01f6ddf75 2026-02-11)\nbinary: rustc\ncommit-hash: 01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf\ncommit-date: 2026-02-11\nhost: aarch64-apple-darwin\nrelease: 1.93.1\nLLVM version: 21.1.8"
+  },
+  "revisions": {
+    "base": "867446c074a38bf91bd3e6de54d6efa156fed497",
+    "candidate": "3.7.1-build-297"
+  },
+  "samples": [
+    {
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 838
+      },
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 853
+      }
+    },
+    {
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 832
+      },
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 834
+      }
+    },
+    {
+      "base": {
+        "loaded_ms": 48,
+        "first_raster_ms": 69,
+        "closed_ms": 841
+      },
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 847
+      }
+    },
+    {
+      "candidate": {
+        "loaded_ms": 50,
+        "first_raster_ms": 72,
+        "closed_ms": 850
+      },
+      "base": {
+        "loaded_ms": 50,
+        "first_raster_ms": 71,
+        "closed_ms": 888
+      }
+    },
+    {
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 849
+      },
+      "candidate": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 840
+      }
+    },
+    {
+      "candidate": {
+        "loaded_ms": 51,
+        "first_raster_ms": 73,
+        "closed_ms": 848
+      },
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 71,
+        "closed_ms": 845
+      }
+    },
+    {
+      "base": {
+        "loaded_ms": 49,
+        "first_raster_ms": 70,
+        "closed_ms": 845
+      },
+      "candidate": {
+        "loaded_ms": 50,
+        "first_raster_ms": 71,
+        "closed_ms": 850
+      }
+    }
+  ],
+  "summary": {
+    "closed_ms": {
+      "base": 845,
+      "candidate": 848,
+      "change_pct": 0.36,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "first_raster_ms": {
+      "base": 70,
+      "candidate": 71,
+      "change_pct": 1.43,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "loaded_ms": {
+      "base": 49,
+      "candidate": 49,
+      "change_pct": 0.0,
+      "slower_pairs": 0,
+      "status": "ok"
+    }
+  }
+}

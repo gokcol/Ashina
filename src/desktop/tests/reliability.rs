@@ -302,17 +302,29 @@ fn rapid_zoom_coalesces_pending_renders_but_keeps_thumbnail_and_final_scale() {
 #[test]
 #[ignore = "accelerated two-hour desktop stress test, use --release"]
 fn fifty_documents_over_two_hours_of_ui_time() {
+    run_tab_stress(50);
+}
+
+#[test]
+#[ignore = "accelerated default and expanded tab stress test, use --release"]
+fn default_and_expanded_sessions_over_two_hours_of_ui_time() {
+    for count in [32, 64] {
+        run_tab_stress(count);
+    }
+}
+
+fn run_tab_stress(count: usize) {
     use mypdf_milestone0::annotations::{Annotation, Kind};
     let input = content::edit_benchmark::load_pdf::report(20, 512);
     let ctx = egui::Context::default();
     let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
-    app.workspace.set_tab_limit(50);
+    app.workspace.set_tab_limit(count);
     app.sidebar = true;
     app.inspector = false;
-    for index in 0..50 {
+    for index in 0..count {
         app.open_memory(format!("session-{index}.pdf").into(), input.clone(), &ctx);
     }
-    assert_eq!(app.tabs.len(), 50);
+    assert_eq!(app.tabs.len(), count);
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut sources = Vec::new();
     while app.tabs.iter().any(|t| !t.index_done) {
@@ -323,11 +335,15 @@ fn fifty_documents_over_two_hours_of_ui_time() {
     for tab in &app.tabs {
         sources.push(Arc::downgrade(&tab.session.as_ref().unwrap().source));
     }
-    assert_eq!(sources.len(), 50);
+    assert_eq!(sources.len(), count);
     for minute in 0..=120 {
         app.active = minute % app.tabs.len();
         let tab = &mut app.tabs[app.active];
-        tab.set_zoom(Zoom::Scale(if (minute / 50) % 2 == 0 { 0.9 } else { 1.2 }));
+        tab.set_zoom(Zoom::Scale(if (minute / count).is_multiple_of(2) {
+            0.9
+        } else {
+            1.2
+        }));
         tab.jump(minute % tab.pages.len());
         let session = tab.session.as_mut().unwrap();
         let mark = Annotation::new(
@@ -389,6 +405,6 @@ fn fifty_documents_over_two_hours_of_ui_time() {
         std::thread::sleep(Duration::from_millis(1));
     }
     println!(
-        "documents_closed=50 minutes_simulated=120 textures_released={released} sources_retained=0"
+        "documents_closed={count} minutes_simulated=120 textures_released={released} sources_retained=0"
     );
 }

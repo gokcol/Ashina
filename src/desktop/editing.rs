@@ -656,6 +656,7 @@ pub(super) struct EditorState {
     import_rx: mpsc::Receiver<Result<Asset, String>>,
     images: HashMap<String, TextureHandle>,
     image_used: HashMap<String, u64>,
+    image_metadata: annotation_image::ImageMetadata,
 }
 impl EditorState {
     /// Estimated RGBA texture storage retained for artwork previews. Encoded
@@ -807,6 +808,7 @@ impl EditorState {
             import_rx,
             images: HashMap::new(),
             image_used: HashMap::new(),
+            image_metadata: Default::default(),
         }
     }
     #[cfg(test)]
@@ -1540,6 +1542,10 @@ fn paint_annotation_impl(
     a: &Annotation,
     inline_editor: bool,
 ) {
+    // Nearby pages may be queued for prefetch without a visible canvas.
+    if !painter.clip_rect().is_positive() {
+        return;
+    }
     let point = |p| {
         let p = a.rotated(p);
         page_rect.min + vec2(p[0], p[1]) * scale
@@ -1601,6 +1607,7 @@ fn paint_annotation_impl(
                 if let Some(image) = annotation_image::texture(
                     ctx,
                     &png,
+                    &mut editor.image_metadata,
                     vec2((rect[2] - rect[0]).abs(), (rect[3] - rect[1]).abs()) * scale,
                     &mut editor.images,
                     &mut editor.image_used,
@@ -2402,11 +2409,19 @@ pub(super) fn page_object_interaction(
                 .filter(|g| g.tab == tab.id && g.page == page && !g.duplicate)
                 .and_then(|g| g.preview.as_ref())
                 .filter(|p| p.id == a.id);
-            let actual = selection::preview(editor, tab.id, page, &a.id)
+            // Only a transient drag preview borrows the editor. Paint saved
+            // strokes and artwork directly from the session on every other frame.
+            let preview = selection::preview(editor, tab.id, page, &a.id)
                 .or(preview)
-                .cloned()
-                .unwrap_or_else(|| a.clone());
-            paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, &actual);
+                .cloned();
+            paint_annotation_on_page(
+                editor,
+                ctx,
+                &painter,
+                page_rect,
+                scale,
+                preview.as_ref().unwrap_or(a),
+            );
         }
     }
     if let Some(a) = editor

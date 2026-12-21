@@ -52,6 +52,17 @@ fn regular(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+fn regular_if_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(meta.is_file(), "Recovery item is not a regular file");
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn header(file: &mut File) -> Result<Metadata> {
     let mut magic = [0; 8];
     file.read_exact(&mut magic)?;
@@ -81,6 +92,31 @@ impl Store {
             locks: vec![(own, lock)],
         })
     }
+    // Isolate unreadable sessions. Never claim a live process's directory,
+    // and reuse the lock if the same reader scans again.
+    fn claim(&mut self, dir: fs::DirEntry) -> Result<Option<fs::ReadDir>> {
+        let path = dir.path();
+        if path == self.own
+            || !dir.file_name().to_string_lossy().starts_with("session-")
+            || !dir.file_type()?.is_dir()
+        {
+            return Ok(None);
+        }
+        let lockpath = path.join("lock");
+        if !regular_if_present(&lockpath)? {
+            return Ok(None);
+        }
+        if !self.locks.iter().any(|(d, _)| *d == path) {
+            let lock = OpenOptions::new().read(true).write(true).open(&lockpath)?;
+            match lock.try_lock() {
+                Ok(()) => self.locks.push((path.clone(), lock)),
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(Some(fs::read_dir(path)?))
+    }
+
     pub fn scan(&mut self) -> Result<(Vec<Entry>, Vec<String>)> {
         let mut entries = vec![];
         let mut warnings = vec![];
@@ -89,25 +125,24 @@ impl Store {
                 warnings.push("Additional recovery directories were retained. Review available copies and restart to see the rest.".into());
                 break;
             }
-            let dir = dir?;
-            let name = dir.file_name().to_string_lossy().into_owned();
-            if dir.path() == self.own || !name.starts_with("session-") || !dir.file_type()?.is_dir()
-            {
-                continue;
-            }
-            let lockpath = dir.path().join("lock");
-            if regular(&lockpath).is_err() {
-                continue;
-            }
-            let lock = OpenOptions::new().read(true).write(true).open(&lockpath)?;
-            if lock.try_lock().is_err() {
-                continue;
-            }
-            self.locks.push((dir.path(), lock));
+            let items = match dir.map_err(anyhow::Error::from).and_then(|d| self.claim(d)) {
+                Ok(Some(items)) => items,
+                Ok(None) => continue,
+                Err(e) => {
+                    warnings.push(format!("Recovery folder unavailable: {e:#}"));
+                    continue;
+                }
+            };
             // Do not count the session lock or temporary files as snapshots.
             // Bound metadata work across all sessions and report truncation.
-            for item in fs::read_dir(dir.path())? {
-                let item = item?;
+            for item in items {
+                let item = match item {
+                    Ok(item) => item,
+                    Err(e) => {
+                        warnings.push(format!("Recovery folder could not be fully read: {e}"));
+                        break;
+                    }
+                };
                 if item.path().extension().is_none_or(|s| s != "recovery") {
                     continue;
                 }
@@ -195,15 +230,14 @@ impl Store {
             "Invalid recovery PDF"
         );
         let path = self.own.join(format!("{id}.recovery"));
-        if path.exists() {
-            regular(&path)?;
+        regular_if_present(&path)?;
+        let mut used = 0u64;
+        for item in fs::read_dir(&self.own)? {
+            let item = item?;
+            if item.path() != path {
+                used = used.saturating_add(item.metadata()?.len());
+            }
         }
-        let used: u64 = fs::read_dir(&self.own)?
-            .filter_map(Result::ok)
-            .filter(|e| e.path() != path)
-            .filter_map(|e| e.metadata().ok())
-            .map(|m| m.len())
-            .sum();
         let metadata = Metadata {
             original,
             revision,
@@ -218,7 +252,7 @@ impl Store {
         let length = (header.len() as u32).to_le_bytes();
         let parts: &[&[u8]] = &[MAGIC, &length, &header, bytes];
         ensure!(
-            used + parts.iter().map(|p| p.len() as u64).sum::<u64>() <= BUDGET,
+            used.saturating_add(parts.iter().map(|p| p.len() as u64).sum::<u64>()) <= BUDGET,
             "Recovery storage limit reached (2 GB). Save a copy of your work."
         );
         let mut tmp = tempfile::NamedTempFile::new_in(&self.own)?;
@@ -242,7 +276,7 @@ impl Store {
     }
     pub fn remove(&self, entry: &Entry) -> Result<()> {
         self.owned(&entry.file)?;
-        if entry.file.try_exists()? {
+        if regular_if_present(&entry.file)? {
             // A stale listing must never delete a different payload, even if
             // its header was left intact. Stream it without decoding the PDF.
             let mut file = self.open_snapshot(entry)?.take(LIMIT + 1);
@@ -260,8 +294,7 @@ impl Store {
     }
     fn remove_path(&self, path: &Path) -> Result<()> {
         self.owned(path)?;
-        if path.exists() {
-            regular(path)?;
+        if regular_if_present(path)? {
             fs::remove_file(path)?;
         }
         Ok(())
@@ -288,6 +321,42 @@ impl Drop for Store {
 mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom};
+
+    #[test]
+    fn repeated_scan_keeps_healthy_copies_among_unavailable_sessions() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let original = crate::convert::blank(300., 400.)?;
+        let good = Store::new(root.path())?;
+        good.write(9, "work.pdf".into(), 5, 0, &original)?;
+        let broken = root.path().join("session-incomplete");
+        fs::create_dir_all(broken.join("lock"))?;
+        fs::write(broken.join("1.recovery"), b"partial")?;
+        drop(good);
+        let mut next = Store::new(root.path())?;
+        for _ in 0..2 {
+            let (copies, errors) = next.scan()?;
+            assert_eq!(errors.len(), 1);
+            assert_eq!(copies.len(), 1);
+            assert_eq!(next.read(&copies[0])?, original);
+            assert_eq!(next.locks.len(), 2);
+        }
+        assert!(broken.join("1.recovery").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_snapshot_link_cannot_be_published_over_or_cleared() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::new(root.path())?;
+        let link = store.own.join("1.recovery");
+        std::os::unix::fs::symlink(root.path().join("missing"), &link)?;
+        let pdf = crate::convert::blank(300., 400.)?;
+        assert!(store.write(1, "doc.pdf".into(), 1, 0, &pdf).is_err());
+        assert!(store.clear(1).is_err());
+        assert!(link.is_symlink());
+        Ok(())
+    }
 
     #[test]
     fn damaged_staged_header_or_payload_never_replaces_the_last_valid_snapshot() -> Result<()> {

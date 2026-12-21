@@ -683,3 +683,109 @@ fn hatch_fills_keep_their_geometry_when_the_border_is_wavy() {
         "drawing border styles must not distort hatch lines"
     );
 }
+
+/// Exercise the same geometry used by hover, selection handles and the canvas.
+/// Compare timings between optimized builds, never against a CI wall-clock limit.
+#[test]
+#[ignore = "opt-in drawing performance comparison"]
+fn dense_fill_interaction_cost() {
+    use std::{hint::black_box, time::Instant};
+    let mut shapes = vec![];
+    for pattern in [FillPattern::Dots, FillPattern::Crosshatch] {
+        for kind in [Kind::Rectangle, Kind::Ellipse] {
+            let mut a = Annotation::new(
+                0,
+                [15., 20., 395., 275.],
+                kind,
+                Style {
+                    fill: Some([0.2, 0.75, 0.4]),
+                    fill_pattern: pattern,
+                    hatch_spacing: Some(3.),
+                    ..Default::default()
+                },
+            );
+            a.rotate_by(27.);
+            shapes.push(a);
+        }
+    }
+    let now = Instant::now();
+    for _ in 0..50 {
+        for a in &shapes {
+            assert!(!black_box(a).hit_test([700., 710.], 1.));
+            assert!(black_box(a).hit_test(a.rotated([175., 140.]), 1.));
+            black_box(a.bounds());
+        }
+    }
+    let selection = now.elapsed();
+    let now = Instant::now();
+    for _ in 0..20 {
+        for a in &shapes {
+            assert!(black_box(ann::primitives(a)).len() > 10);
+        }
+    }
+    println!(
+        "selection_us={} paint_paths_us={}",
+        selection.as_micros(),
+        now.elapsed().as_micros()
+    );
+}
+
+#[test]
+fn patterned_shape_picking_uses_its_silhouette_through_flips_and_rotation() {
+    let mut a = Annotation::new(
+        0,
+        [30., 30., 260., 250.],
+        Kind::Polygon {
+            points: vec![
+                [0., 0.],
+                [1., 0.],
+                [1., 0.35],
+                [0.35, 0.35],
+                [0.35, 1.],
+                [0., 1.],
+            ],
+            closed: true,
+        },
+        Style {
+            fill: Some([0.1, 0.5, 0.3]),
+            hatch_spacing: Some(20.),
+            ..Default::default()
+        },
+    );
+    a.rotate_by(33.);
+    a.flip_horizontal();
+    for stroke in [StrokeStyle::Solid, StrokeStyle::Wave, StrokeStyle::Dashed] {
+        a.style.stroke = stroke;
+        for pattern in [
+            FillPattern::Dots,
+            FillPattern::Diagonal,
+            FillPattern::Crosshatch,
+            FillPattern::Horizontal,
+        ] {
+            a.style.fill_pattern = pattern;
+            let bounds = a.bounds();
+            assert!(a.hit_test(a.rotated([70., 70.]), 0.1));
+            assert!(!a.hit_test(a.rotated([200., 200.]), 0.1));
+            assert!(!a.hit_test(a.rotated([10., 10.]), 1.));
+            let mut paths = 0;
+            for primitive in ann::primitives(&a) {
+                if let Primitive::Path {
+                    points, fill: true, ..
+                } = primitive
+                {
+                    paths += 1;
+                    for point in points {
+                        let [x, y] = a.rotated(point);
+                        assert!(
+                            bounds[0] - 0.001 <= x
+                                && x <= bounds[2] + 0.001
+                                && bounds[1] - 0.001 <= y
+                                && y <= bounds[3] + 0.001
+                        );
+                    }
+                }
+            }
+            assert!(paths > 1);
+        }
+    }
+}

@@ -7,33 +7,69 @@ use std::io::Cursor;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PREVIEW_EDGE: u32 = 2048;
 
+struct ImageInfo {
+    source: std::sync::Weak<Vec<u8>>,
+    dimensions: (u32, u32),
+    fingerprint: String,
+}
+
+/// Avoid parsing and hashing the same PNG on every frame of a drag. Weak
+/// references prevent address reuse without keeping the image bytes alive.
+/// Arc::make_mut detaches from weak observers before editing the bytes.
+#[derive(Default)]
+pub(super) struct ImageMetadata(HashMap<usize, ImageInfo>);
+
+impl ImageMetadata {
+    fn lookup(&mut self, png: &Arc<Vec<u8>>) -> Option<&ImageInfo> {
+        let id = Arc::as_ptr(png) as usize;
+        if !self.0.contains_key(&id) {
+            if png.len() > assets::MAX_ASSET_BYTES {
+                return None;
+            }
+            let dimensions = ImageReader::new(Cursor::new(png.as_slice()))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()?;
+            if !(1..=4096).contains(&dimensions.0) || !(1..=4096).contains(&dimensions.1) {
+                return None;
+            }
+            const LIMIT: usize = 512;
+            if self.0.len() >= LIMIT {
+                self.0.retain(|_, info| info.source.strong_count() > 0);
+                if self.0.len() >= LIMIT {
+                    self.0.clear();
+                }
+            }
+            self.0.insert(
+                id,
+                ImageInfo {
+                    source: Arc::downgrade(png),
+                    dimensions,
+                    fingerprint: mypdf_milestone0::identity::fingerprint(png),
+                },
+            );
+        }
+        self.0.get(&id)
+    }
+}
+
 /// Select a small, reusable texture level from the artwork's physical display
 /// size. Keeping the level just above the display size avoids both aliasing
 /// from severe GPU minification and repeated decoding for every zoom tick.
 pub(super) fn texture(
     ctx: &egui::Context,
-    png: &[u8],
+    png: &Arc<Vec<u8>>,
+    metadata: &mut ImageMetadata,
     display_points: egui::Vec2,
     images: &mut HashMap<String, TextureHandle>,
     image_used: &mut HashMap<String, u64>,
 ) -> Option<TextureHandle> {
-    if png.len() > assets::MAX_ASSET_BYTES {
-        return None;
-    }
-    let source = ImageReader::new(Cursor::new(png))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()?;
-    if source.0 == 0 || source.1 == 0 || source.0 > 4096 || source.1 > 4096 {
-        return None;
-    }
-    let size = level_size(source, display_points, ctx.pixels_per_point());
+    let info = metadata.lookup(png)?;
+    let size = level_size(info.dimensions, display_points, ctx.pixels_per_point());
     let key = format!(
         "annotation-image:{}:{}x{}",
-        mypdf_milestone0::identity::fingerprint(png),
-        size.0,
-        size.1
+        info.fingerprint, size.0, size.1
     );
     if !images.contains_key(&key) {
         let source = assets::decode_png(png).ok()?.into_rgba8();
@@ -159,6 +195,34 @@ fn trim_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_is_reused_only_for_unchanged_artwork_and_never_keeps_pixels_alive() {
+        let encode = |width| {
+            let mut out = Cursor::new(vec![]);
+            RgbaImage::new(width, 4)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        let mut cache = ImageMetadata::default();
+        let mut png = Arc::new(encode(4));
+        let original = cache.lookup(&png).unwrap().fingerprint.clone();
+        assert_eq!(cache.lookup(&png.clone()).unwrap().dimensions, (4, 4));
+        assert_eq!(cache.0.len(), 1);
+        let weak = Arc::downgrade(&png);
+        *Arc::make_mut(&mut png) = encode(5);
+        assert!(weak.upgrade().is_none());
+        let updated = cache.lookup(&png).unwrap();
+        assert_eq!(updated.dimensions, (5, 4));
+        assert_ne!(updated.fingerprint, original);
+        for _ in 0..520 {
+            cache.lookup(&Arc::new(png.as_ref().clone())).unwrap();
+        }
+        assert!(cache.0.len() <= 512);
+        drop(png);
+        assert!(cache.0.values().all(|v| v.source.upgrade().is_none()));
+    }
 
     #[test]
     fn strong_reduction_keeps_checker_and_thin_ink_coverage() {

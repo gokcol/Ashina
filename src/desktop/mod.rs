@@ -2184,7 +2184,7 @@ impl Viewer {
                             });
                         }
                     }
-                    if let Some(e) = &self.recovery.error {
+                    if let Some(e) = self.recovery.issue(self.tabs.get(self.active).map(|t| t.id)) {
                         if ui.small_button("Autosave issue").on_hover_text(e).clicked() {
                             self.recovery.open = true;
                         }
