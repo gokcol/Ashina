@@ -1,6 +1,8 @@
-Ashina 3.6.8
+Ashina PDF Editor 3.6.8
 
-• Keep indentation when editing the start of a line. Keep words together across font and color changes and improve matching for missing PDF fonts.
-• Preview Arabic, Hebrew and East Asian text across multiple lines using the same shaping and wrapping as PDF output.
-• Reduce repeated work when scrolling long documents, navigating between pages and switching tabs.
-• Verify each autosave before replacing the previous recovery copy.
+• Right-click or long-press text in Read mode to open the same compact menu. Drag either blue handle to adjust the selection before highlighting, copying or translating.
+• Choose from five PDF compression levels and see the new file size and savings before applying changes.
+• Work with 32 tabs by default. Choose a limit from 1 to 64 and optionally close inactive saved tabs after a number of days you choose.
+• Keep indentation when editing and improve line breaks across changes in font and color. Preview multiline Arabic, Hebrew and East Asian text.
+• Scroll through long PDFs and switch tabs with less repeated rendering.
+• Verify saves, exports and autosaves before replacing the previous copy.

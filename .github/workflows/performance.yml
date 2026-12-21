@@ -62,13 +62,22 @@ jobs:
       - name: Identify previous release
         id: previous
         shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          import json, os, re
+          import json, os, re, subprocess
           with open("changelog.json", encoding="utf-8") as f:
-              version = json.load(f)["releases"][1]["version"]
-          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+              previous = json.load(f)["releases"][1:]
+          # Some changelog entries are test builds with no published release.
+          published = set(subprocess.check_output([
+              "gh", "api", "repos/{owner}/{repo}/releases?per_page=100",
+              "--jq", ".[] | select(.draft == false and .prerelease == false) | .tag_name",
+          ], text=True).splitlines())
+          tag = next((f"v{r['version']}" for r in previous if f"v{r['version']}" in published), None)
+          if not tag or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise RuntimeError("No previous published desktop version found in the changelog")
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              print(f"ref=v{version}", file=f)
+              print(f"ref={tag}", file=f)
       - uses: actions/checkout@v5
         with:
           ref: ${{ steps.previous.outputs.ref }}

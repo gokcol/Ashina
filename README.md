@@ -2,13 +2,13 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. Version **3.6.6** (Mac build **287**) reduces drawing delays on Windows, uses less temporary memory for scanned pages and checks the size of a saved PDF before replacing the original. See the [reliability report](docs/reliability-3.6.6.md) for measurements and limitations.
+**Ashina** is a native PDF reader and editor for macOS and Windows. In **3.6.8** (Mac build **291**), right-click a word or long-press it in Read mode to open the same compact menu. Drag either blue handle to adjust the selection, then highlight, copy, translate or add a note.
 
-The [3.6.8 development report](docs/reliability-3.6.8.md) covers text editing, multilingual previews, recovery and large-document performance.
+This release also includes five compression levels with a size preview, configurable tab limits, improved multilingual editing and extra checks for saved files and recovery copies. See the [navigation and save tests](docs/reliability-3.6.7.md) and [text layout and recovery tests](docs/reliability-3.6.8.md).
 
-[Ashina 3.6.6 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.6.6) · [Feature guide](FEATURES.md)
+[Ashina 3.6.8 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.6.8) · [Feature guide](FEATURES.md)
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.6.6/Ashina-3.6.6.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.6.8/Ashina-3.6.8.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -16,7 +16,7 @@ Version **3.1.1**, Mac build **244**, is [available for macOS and Windows](https
 
 Version **3.1.0**, Mac build **235**, adds reliable annotation manipulation, font controls for annotation text, and a visual stamp designer with border templates, colors and transparency. It includes configurable touch controls, customizable Home, polished Settings and About, A4 page sizing, image fitting, OCR, table editing, metadata and saving improvements. [Downloads and full release notes](https://github.com/gokcol/Ashina/releases/tag/v3.1.0).
 
-Ashina is available for Windows x64 on the [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT).
+[Ashina on the Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) is the Windows x64 edition. The new Store name is **Ashina PDF Editor**. Existing users can update from the same listing once Microsoft approves the update.
 
 Version **2.4.2**, Mac build **212**, fixes Save and autosave rejecting text boxes that look correct on screen. PDF annotation text now uses the editor’s layout engine and preserves visible overflow without shrinking text. Includes the file insertion and image editing improvements from 2.4.1. [Downloads](https://github.com/gokcol/Ashina/releases/tag/v2.4.2).
 
@@ -62,10 +62,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.6.6) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.6.8) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.6.6-Setup-arm64.exe` or `Ashina-3.6.6-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.6.6-Setup.exe` or `Ashina-3.6.6-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · `Ashina-3.6.8-Setup-arm64.exe` or `Ashina-3.6.8-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · `Ashina-3.6.8-Setup.exe` or `Ashina-3.6.8-windows-x64.zip` for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
@@ -123,7 +123,7 @@ Taken from the running app on macOS, with made-up sample documents (`cargo run -
 - **Persistent groups:** select multiple artwork objects and choose **Arrange → Group objects**. Selecting a member selects its group; copies have independent group identities. Ungroup is available in the same menu. Groups survive saving/reopening in Ashina.
 - **Direct transforms:** drag the rotation handle above a selected drawing/image; hold Shift for 15° steps. Crop image layers directly on the page, with corner handles and percentage controls; Enter accepts and Escape cancels. Each gesture is one Undo step.
 - **Workspace:** File → Workspace controls restoring file-backed tabs, page positions, zoom and panels on startup. **Reopen Closed Tab** (⇧⌘T) restores the most recently closed file. Unsaved documents remain handled separately by Document Recovery.
-- **Tab settings in 3.6.7** are under **Settings → Appearance → Document tabs**. Choose a maximum of 1–64 open tabs across all groups (default 32). At ten tabs, Ashina suggests grouping once. Optionally turn on **Close inactive saved tabs after** and enter a whole number of days from 1 upward. This is off by default. Active tabs, unsaved work and files that have changed on disk stay open. Closing a tab leaves the file on disk. See the [3.6.7 test report](docs/reliability-3.6.7.md).
+- **Tab settings** are under **Settings → Appearance → Document tabs**. Choose a maximum of 1–64 open tabs across all groups (default 32). At ten tabs, Ashina suggests grouping once. Optionally turn on **Close inactive saved tabs after** and enter a whole number of days from 1 upward. This is off by default. Active tabs, unsaved work and files that have changed on disk stay open. Closing a tab leaves the file on disk. See the [3.6.7 test report](docs/reliability-3.6.7.md).
 - **Document tabs and groups:** Tabs shrink to fit and show scroll arrows when needed. The compact **down arrow** searches the current group's filenames and folders and lets you close individual files. Drag tabs to reorder them; right-click for file location, close, reopen, and **Move to Group…** actions. Right-click anywhere in the tab strip to switch, create, rename or remove working sets such as Work. The current named group appears in small bold text below the arrow; Ungrouped adds no label. Each group remembers its tab order and active document; Ctrl+Tab stays within that group. Removing a group moves its documents to **Ungrouped** without closing them. Bulk closing affects only the current group and keeps the normal save prompts.
 - **Review:** click a note to read its conversation in the right panel, with author names, dates, replies and Resolve/Reopen. File → Review Comments also provides author/color/status filters, PDF/CSV summaries and review-file exchange. Saved PDFs include standard reply annotations with author names, dates and thread links for compatible readers. Ashina reloads supported reply changes on its own unchanged parent comments; unsupported or externally altered parent annotations remain preserved as foreign PDF objects.
 - **Navigation:** edit bookmarks and page-label sections from the outline sidebar or File menu. Renaming bookmarks retains existing destinations and zoom. Undo/Redo jumps to the affected page and briefly outlines changed artwork.
@@ -559,7 +559,7 @@ The PKCS#12 adapter uses `p12-keystore` for modern AES-encrypted PKCS#12 and aut
 
 The Windows app and installer are currently unsigned; no Windows code-signing provider is configured. Release downloads include SHA-256 checksum files for integrity verification. These checksums do not authenticate the publisher or replace code signing. The Mac app is signed with the maintainer's Apple Developer ID and notarized by Apple.
 
-Microsoft Store packaging is available through the **Microsoft Store MSIX** workflow, under the reserved Store name **Ashina**. It packages the same native desktop app, with PDF Open With registration and standard Store-managed app data. Store mode requires the real Partner Center product identity; test mode uses a clearly marked validation identity. The unsigned `.msix` is a submission artifact, not a signed GitHub installer. Microsoft signs Store-distributed packages after certification. See [Windows Store packaging](packaging/windows/msix/README.md) for setup, validation and submission steps. [Ashina in Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT); new versions become available after certification.
+Microsoft Store packaging is available through the **Microsoft Store MSIX** workflow, using the reserved name configured in `MSIX_DISPLAY_NAME`. It packages the same native desktop app, with PDF Open With registration and standard Store-managed app data. Store mode requires the real Partner Center product identity; test mode uses a clearly marked validation identity. The unsigned `.msix` is a submission artifact, not a signed GitHub installer. Microsoft signs Store-distributed packages after certification. See [Windows Store packaging](packaging/windows/msix/README.md) for setup, validation and submission steps. [Ashina in Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT); new versions become available after certification.
 
 - **Committers and reviewers:** [gokcol](https://github.com/gokcol)
 - **Approvers:** [gokcol](https://github.com/gokcol)

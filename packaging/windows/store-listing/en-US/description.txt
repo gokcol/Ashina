@@ -1,4 +1,4 @@
-Read, edit and sign PDFs on your Windows PC. Fill out an invoice, compare two versions of a contract or turn a scan into searchable text. Ashina processes documents locally without an account or document upload.
+Edit PDF text and images, fill and sign forms, and turn scans into searchable documents. Ashina PDF Editor works locally on your Windows PC. No account or document upload is required.
 
 FILL AND SIGN
 • Fill interactive forms or design your own with text fields, checkboxes, lists and buttons.
@@ -14,7 +14,8 @@ AUTOMATE REPEATED TASKS
 • Build workflows with visual steps or write Rhai scripts. Browse 89 PDF functions, use autocomplete and test a script one step at a time. Ask for a name, date or page range when you run it.
 
 READ AT YOUR OWN PACE
-• Keep several PDFs open in tabs, organize them into groups and find a document by name.
+• Right-click or long-press a word. Drag either blue handle to refine your selection, then copy, translate, highlight or add a note.
+• Open up to 32 tabs by default, group them by project or set a limit from 1 to 64. Optionally close inactive saved tabs after a number of days you choose.
 • Scroll vertically or horizontally, read one page at a time or open a two-page book. Choose the reading direction, show the cover separately and turn on a page curl in Settings if you like.
 • On a wide screen, view up to 16 pages at once. Double-click for a closer look and press Esc to return to the grid.
 • Reopen each PDF at its own page, position and zoom. Dock or float the Navigation and Inspector panels, or read in full screen.
@@ -24,8 +25,9 @@ COMPARE TWO VERSIONS
 • Combined mode brings both kinds of changes into one list. Step through highlighted additions, removals and edits.
 
 EDIT AND ORGANIZE
-• Edit supported text in place, move text boxes and resize images. Update table cells, add rows or columns and change document properties.
+• Edit supported text in place, preview multiline Arabic, Hebrew and East Asian text, move text boxes and resize images. Update table cells, add rows or columns and change document properties.
 • Start with a blank page, merge files, split a document, extract pages or drag thumbnails into a new order. Rotate, crop and resize individual pages.
+• Compress PDFs with five quality levels. Preview the file size and savings before applying a change.
 • Export text to Word, Markdown or plain text, and save pages as images.
 
 REVIEW WITH OTHERS
