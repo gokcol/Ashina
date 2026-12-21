@@ -916,7 +916,7 @@ enum Action {
     Forget(String),
     /// Import an image or SVG and use it as the signature artwork.
     ImportArtwork,
-    RemoveArtworkBackground(String, mypdf_milestone0::assets::Asset),
+    RemoveArtworkBackground(String, Box<mypdf_milestone0::assets::Asset>),
     /// Draw or type a signature and use it as the signature artwork.
     DrawArtwork,
     /// Trust a certificate in Ashina.
@@ -3127,7 +3127,7 @@ impl Viewer {
                 self.import_library_asset(ctx, None, false);
             }
             Action::RemoveArtworkBackground(signature, asset) => {
-                self.remove_signature_image_background(signature, asset);
+                self.remove_signature_image_background(signature, *asset);
             }
             Action::DrawArtwork => {
                 self.editor.last_added = None;
