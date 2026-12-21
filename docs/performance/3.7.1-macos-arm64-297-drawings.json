@@ -1,4 +1,5 @@
 {
+  "schema": 1,
   "workload": "dense_fill_interaction_cost",
   "revisions": {
     "base": "867446c074a38bf91bd3e6de54d6efa156fed497",
@@ -79,5 +80,21 @@
         "paint_paths_us": 22565
       }
     }
-  ]
+  ],
+  "summary": {
+    "paint_paths_us": {
+      "base": 42842,
+      "candidate": 23342,
+      "change_pct": -45.52,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "selection_us": {
+      "base": 322824,
+      "candidate": 190,
+      "change_pct": -99.94,
+      "slower_pairs": 0,
+      "status": "ok"
+    }
+  }
 }
