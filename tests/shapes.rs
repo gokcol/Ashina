@@ -144,7 +144,7 @@ fn every_shape_hatch_is_clipped_to_its_actual_silhouette() {
 
 #[test]
 fn shape_presets_export_native_annotations_with_vector_fill_and_stroke() {
-    let source = convert::blank(650., 550.).unwrap();
+    let source = convert::blank(775., 550.).unwrap();
     let mut entries = vec![];
     for (row, shape) in SHAPES.into_iter().enumerate() {
         for (column, pattern) in FillPattern::ALL.into_iter().enumerate() {
@@ -191,8 +191,13 @@ fn shape_presets_export_native_annotations_with_vector_fill_and_stroke() {
             .decompressed_content()
             .unwrap_or_else(|_| stream.content.clone());
         let content = lopdf::content::Content::decode(&data).unwrap();
+        let paint = if a.style.fill_pattern == FillPattern::Gradient {
+            "sh"
+        } else {
+            "f"
+        };
         assert!(
-            content.operations.iter().any(|o| o.operator == "f"),
+            content.operations.iter().any(|o| o.operator == paint),
             "{} lost its fill",
             shape.label()
         );

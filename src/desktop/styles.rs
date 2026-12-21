@@ -476,10 +476,18 @@ mod tests {
     }
     #[test]
     fn saved_appearances_persist_and_clipboard_only_applies_compatible_styles() {
+        use mypdf_milestone0::annotations::{FillPattern, Gradient};
         let ctx = egui::Context::default();
         let style = Style {
             width: 4.,
             color: [0.2, 0.4, 0.8],
+            fill: Some([0.2, 0.4, 0.8]),
+            fill_pattern: FillPattern::Gradient,
+            gradient: Some(Gradient {
+                end: [0.6, 0.9, 1.],
+                angle: 315.,
+            }),
+            hatch_spacing: Some(15.5),
             ..Default::default()
         };
         let drawing = Preset::Drawing(style.clone());

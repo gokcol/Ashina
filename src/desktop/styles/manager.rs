@@ -1,6 +1,5 @@
 //! Compact library management; edits are drafts until explicitly saved.
 use super::*;
-use mypdf_milestone0::annotations::Primitive;
 
 #[derive(Clone)]
 pub(super) struct Edit {
@@ -109,55 +108,12 @@ pub(super) fn preview(ui: &mut egui::Ui, preset: &Preset, size: egui::Vec2) {
             let inner = rect.shrink(7.);
             let mut style = style.clone();
             style.width = style.width.clamp(0.6, 5.);
-            let annotation = mypdf_milestone0::annotations::Annotation::new(
-                0,
-                [inner.left(), inner.top(), inner.right(), inner.bottom()],
+            editing::paint_drawing_preview(
+                &painter,
+                inner,
                 mypdf_milestone0::annotations::Kind::Rectangle,
                 style,
             );
-            for primitive in mypdf_milestone0::annotations::primitives(&annotation) {
-                match primitive {
-                    Primitive::Path {
-                        mut points,
-                        closed,
-                        fill,
-                    } => {
-                        let rgb = if fill {
-                            annotation.style.fill.unwrap_or(annotation.style.color)
-                        } else {
-                            annotation.style.color
-                        };
-                        let tint = color(rgb, annotation.style.opacity);
-                        if fill {
-                            let mut mesh = egui::Mesh::default();
-                            for triangle in mypdf_milestone0::annotations::triangulate(&points) {
-                                let start = mesh.vertices.len() as u32;
-                                for p in triangle {
-                                    mesh.colored_vertex(pos2(p[0], p[1]), tint);
-                                }
-                                mesh.add_triangle(start, start + 1, start + 2);
-                            }
-                            painter.add(egui::Shape::mesh(mesh));
-                        } else {
-                            if closed && let Some(first) = points.first().copied() {
-                                points.push(first);
-                            }
-                            painter.add(egui::Shape::line(
-                                points.into_iter().map(|p| pos2(p[0], p[1])).collect(),
-                                Stroke::new(annotation.style.width, tint),
-                            ));
-                        }
-                    }
-                    Primitive::Dot { center } => {
-                        painter.circle_filled(
-                            pos2(center[0], center[1]),
-                            annotation.style.width / 2.,
-                            color(annotation.style.color, annotation.style.opacity),
-                        );
-                    }
-                    _ => {}
-                }
-            }
         }
     }
 }

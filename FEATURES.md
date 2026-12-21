@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.6.8** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.6.9** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -66,7 +66,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Rectangle, square, diamond, triangle, pentagon and hexagon shapes; ellipse, circle and semicircle variations.
 - Straight, dashed, dotted, dash-dot, wavy, double, elbow, stepped and curved line options.
 - Single/double arrows and routed arrow variations, with configurable start/end heads and head size.
-- Stroke color, width and opacity; solid or patterned fills where supported.
+- Set stroke color, width and opacity. Fill shapes with a solid color, a two-color linear gradient at any angle, or a hatch or dot pattern with automatic or custom spacing.
 - Select or Lasso from one grouped tool button.
 - Immediately grab a completed drawing without first clicking outside.
 - Smooth dragging with alignment guides, proportional resizing, rotation/reset and flipping.

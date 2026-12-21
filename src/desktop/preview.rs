@@ -4,6 +4,86 @@ use super::*;
 use eframe::App;
 
 #[test]
+#[ignore = "Renders the drawing fill inspector with a live shape selection"]
+fn drawing_fill_preview() {
+    use mypdf_milestone0::annotations::{Annotation, FillPattern, Gradient, Kind, Shape, Style};
+    let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").expect("Set MYPDF_PREVIEW_DIR"));
+    std::fs::create_dir_all(&root).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.open_memory(
+        PathBuf::from("Shape fills.pdf"),
+        mypdf_milestone0::convert::blank(540., 540.).unwrap(),
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.tabs[0].session.is_none() {
+        app.events(&ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.home.visible = false;
+    app.editor.mode = editing::Mode::Draw;
+    app.inspector = true;
+    let mut preview = Preview {
+        size: Some(vec2(1070., 850.)),
+        ..Default::default()
+    };
+    let marks = vec![
+        Annotation::new(
+            0,
+            [70., 70., 255., 255.],
+            Kind::Shape {
+                shape: Shape::Hexagon,
+            },
+            Style {
+                color: [0.08, 0.24, 0.45],
+                fill: Some([0.12, 0.35, 0.9]),
+                fill_pattern: FillPattern::Gradient,
+                gradient: Some(Gradient {
+                    end: [0.25, 0.93, 0.78],
+                    angle: 45.,
+                }),
+                ..Default::default()
+            },
+        ),
+        Annotation::new(
+            0,
+            [285., 70., 470., 255.],
+            Kind::Ellipse,
+            Style {
+                color: [0.11, 0.43, 0.35],
+                fill: Some([0.11, 0.58, 0.49]),
+                fill_pattern: FillPattern::Crosshatch,
+                hatch_spacing: Some(12.),
+                ..Default::default()
+            },
+        ),
+    ];
+    let session = app.tabs[0].session.as_mut().unwrap();
+    session.commit(marks.clone()).unwrap();
+    std::fs::write(
+        root.join("shape-fills.pdf"),
+        session.snapshot_bytes().unwrap(),
+    )
+    .unwrap();
+    preview.settle(&mut app, &ctx);
+    for _ in 0..8 {
+        preview.capture(&mut app, &ctx);
+    }
+    for (index, theme, name) in [
+        (0, egui::ThemePreference::Light, "gradient"),
+        (1, egui::ThemePreference::Dark, "hatching"),
+    ] {
+        ctx.set_theme(theme);
+        app.tabs[0].selected_annotation = Some(marks[index].id.clone());
+        preview.settle(&mut app, &ctx);
+        let output = preview.capture(&mut app, &ctx);
+        preview.save(&ctx, output, &root.join(format!("{name}.png")));
+    }
+}
+
+#[test]
 #[ignore = "Renders the finger-drawing ribbon and floating toolbar"]
 fn touch_tools_preview() {
     let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").expect("Set MYPDF_PREVIEW_DIR"));

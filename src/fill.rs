@@ -1,4 +1,4 @@
-//! Vector hatch fills shared by the canvas and saved PDF appearances.
+//! Vector fills shared by the canvas and saved PDF appearances.
 use crate::annotations::Point2;
 use serde::{Deserialize, Serialize};
 
@@ -10,15 +10,17 @@ pub enum FillPattern {
     Crosshatch,
     Horizontal,
     Dots,
+    Gradient,
 }
 
 impl FillPattern {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Solid,
         Self::Diagonal,
         Self::Crosshatch,
         Self::Horizontal,
         Self::Dots,
+        Self::Gradient,
     ];
 
     pub fn label(self) -> &'static str {
@@ -28,7 +30,87 @@ impl FillPattern {
             Self::Crosshatch => "Crosshatch",
             Self::Horizontal => "Horizontal",
             Self::Dots => "Dots",
+            Self::Gradient => "Gradient",
         }
+    }
+
+    pub fn has_spacing(self) -> bool {
+        matches!(
+            self,
+            Self::Diagonal | Self::Crosshatch | Self::Horizontal | Self::Dots
+        )
+    }
+}
+
+pub const SPACING: std::ops::RangeInclusive<f32> = 2.0..=96.0;
+
+/// None in a saved style uses the original stroke-dependent spacing.
+pub fn auto_spacing(width: f32) -> f32 {
+    (width * 3.0).max(6.0)
+}
+
+/// The start color is the shape's regular fill. Angles run clockwise in page
+/// coordinates, before the object's own rotation and reflection.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Gradient {
+    pub end: [f32; 3],
+    pub angle: f32,
+}
+
+impl Gradient {
+    pub fn for_start(start: [f32; 3]) -> Self {
+        let [r, g, b] = start;
+        let end = if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.78 {
+            [0.12, 0.32, 0.68]
+        } else {
+            [1.; 3]
+        };
+        Self { end, angle: 0. }
+    }
+
+    pub(crate) fn valid(self) -> bool {
+        self.end.iter().all(|c| (0.0..=1.0).contains(c)) && (0.0..=360.0).contains(&self.angle)
+    }
+
+    /// Project the actual silhouette, so even slanted edges and callout
+    /// bodies reach both colors. The leader and stroke don't extend the ramp.
+    pub fn axis(self, points: &[Point2], start: [f32; 3]) -> Option<GradientAxis> {
+        let &origin = points.first()?;
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let mut min = 0_f32;
+        let mut max = 0_f32;
+        for p in points {
+            let t = (p[0] - origin[0]) * cos + (p[1] - origin[1]) * sin;
+            min = min.min(t);
+            max = max.max(t);
+        }
+        if !self.valid() || !(max - min).is_finite() || max - min < 0.0001 {
+            return None;
+        }
+        let at = |t: f32| [origin[0] + cos * t, origin[1] + sin * t];
+        Some(GradientAxis {
+            from: at(min),
+            to: at(max),
+            start,
+            end: self.end,
+        })
+    }
+}
+
+pub struct GradientAxis {
+    pub from: Point2,
+    pub to: Point2,
+    pub start: [f32; 3],
+    pub end: [f32; 3],
+}
+
+impl GradientAxis {
+    pub fn color_at(&self, p: Point2) -> [f32; 3] {
+        let dx = self.to[0] - self.from[0];
+        let dy = self.to[1] - self.from[1];
+        let dot = (p[0] - self.from[0]) * dx + (p[1] - self.from[1]) * dy;
+        let t = (dot / (dx * dx + dy * dy).max(f32::MIN_POSITIVE)).clamp(0., 1.);
+        std::array::from_fn(|i| self.start[i] * (1. - t) + self.end[i] * t)
     }
 }
 
@@ -36,26 +118,59 @@ impl FillPattern {
 /// PDF-viewer-specific pattern implementation is involved. Triangular clipping
 /// also handles concave polygons without drawing through their empty corners.
 pub fn paths(outline: &[Point2], pattern: FillPattern, width: f32) -> Vec<Vec<Point2>> {
+    paths_with_spacing(outline, pattern, width, None)
+}
+
+pub fn paths_with_spacing(
+    outline: &[Point2],
+    pattern: FillPattern,
+    width: f32,
+    spacing: Option<f32>,
+) -> Vec<Vec<Point2>> {
     if outline.len() < 3 || outline.iter().flatten().any(|v| !v.is_finite()) {
         return vec![];
     }
-    if pattern == FillPattern::Solid {
+    if !pattern.has_spacing() {
         return vec![outline.to_vec()];
     }
     let bounds = crate::annotations::bounds(outline);
     if bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
         return vec![];
     }
-    // Anchor the pattern to the object, so moving it cannot make its hatch jump.
+    let spacing = spacing.filter(|s| SPACING.contains(s));
+    let pitch = spacing.unwrap_or_else(|| auto_spacing(width));
+    // Anchor to the object. If the user chooses a pitch larger than the shape,
+    // center the sparse pattern instead of letting the last line or dot vanish.
+    // Keep automatic placement unchanged for previously saved drawings.
+    let mut origin = [bounds[0], bounds[1]];
+    if spacing.is_some() {
+        let w = bounds[2] - bounds[0];
+        let h = bounds[3] - bounds[1];
+        match pattern {
+            FillPattern::Horizontal | FillPattern::Dots => {
+                if pattern == FillPattern::Dots && w < pitch {
+                    origin[0] += (w - pitch) / 2.;
+                }
+                if h < pitch {
+                    origin[1] += (h - pitch) / 2.;
+                }
+            }
+            FillPattern::Diagonal | FillPattern::Crosshatch if w.max(h) < pitch => {
+                // Both 45° projections cross the center at half a pitch.
+                origin[0] += w / 2. - pitch * std::f32::consts::FRAC_1_SQRT_2;
+                origin[1] += h / 2.;
+            }
+            _ => {}
+        }
+    }
     let local: Vec<_> = outline
         .iter()
-        .map(|p| [p[0] - bounds[0], p[1] - bounds[1]])
+        .map(|p| [p[0] - origin[0], p[1] - origin[1]])
         .collect();
     let triangles = crate::annotations::triangulate(&local);
-    let pitch = (width * 3.0).max(6.0);
     let ink = (width * 0.35).clamp(0.45, 1.5);
     let mut result = match pattern {
-        FillPattern::Solid => unreachable!(),
+        FillPattern::Solid | FillPattern::Gradient => unreachable!(),
         FillPattern::Horizontal => stripes(&triangles, [0., 1.], pitch, ink),
         FillPattern::Diagonal => {
             stripes(&triangles, [std::f32::consts::FRAC_1_SQRT_2; 2], pitch, ink)
@@ -73,12 +188,16 @@ pub fn paths(outline: &[Point2], pattern: FillPattern, width: f32) -> Vec<Vec<Po
             ));
             paths
         }
-        FillPattern::Dots => dots(&triangles, pitch, (width * 0.45).clamp(0.6, 1.6)),
+        FillPattern::Dots => dots(
+            &triangles,
+            pitch,
+            (width * 0.45).clamp(0.6, 1.6).min(pitch * 0.44),
+        ),
     };
     for path in &mut result {
         for p in path {
-            p[0] += bounds[0];
-            p[1] += bounds[1];
+            p[0] += origin[0];
+            p[1] += origin[1];
         }
     }
     result

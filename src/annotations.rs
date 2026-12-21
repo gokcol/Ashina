@@ -1,5 +1,5 @@
 //! Standard PDF annotations, revision history, and geometry in displayed-page points.
-pub use crate::fill::FillPattern;
+pub use crate::fill::{FillPattern, Gradient};
 pub use crate::stroke::StrokeStyle;
 use anyhow::{Context, Result, ensure};
 use hayro::hayro_interpret::TransformExt;
@@ -283,6 +283,17 @@ pub enum Kind {
     },
 }
 impl Kind {
+    pub fn supports_pattern_fill(&self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle
+                | Self::Ellipse
+                | Self::Shape { .. }
+                | Self::Polygon { closed: true, .. }
+                | Self::Callout { .. }
+        )
+    }
+
     pub fn callout(text: impl Into<String>) -> Self {
         Self::Callout {
             text: text.into(),
@@ -521,6 +532,11 @@ pub struct Style {
     pub fill: Option<[f32; 3]>,
     #[serde(default)]
     pub fill_pattern: FillPattern,
+    /// Distance between line centers (or dot centers), in PDF points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch_spacing: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Gradient>,
     pub opacity: f32,
     pub width: f32,
     #[serde(default)]
@@ -541,6 +557,8 @@ impl Default for Style {
             color: [0.11, 0.43, 0.35],
             fill: None,
             fill_pattern: FillPattern::Solid,
+            hatch_spacing: None,
+            gradient: None,
             opacity: 1.0,
             width: 2.0,
             stroke: StrokeStyle::Solid,
@@ -601,6 +619,18 @@ pub struct Annotation {
     pub object: ObjectProperties,
 }
 impl Annotation {
+    /// Use untransformed path points for both the drawing canvas and the PDF.
+    pub fn gradient_axis(&self, points: &[Point2]) -> Option<crate::fill::GradientAxis> {
+        if self.style.fill_pattern != FillPattern::Gradient || !self.kind.supports_pattern_fill() {
+            return None;
+        }
+        let start = self.style.fill?;
+        self.style
+            .gradient
+            .unwrap_or_else(|| Gradient::for_start(start))
+            .axis(points, start)
+    }
+
     pub fn new(page: usize, rect: Box2, kind: Kind, style: Style) -> Self {
         Self {
             id: format!("{:032x}", rand::random::<u128>()),
@@ -678,6 +708,11 @@ impl Annotation {
                 && self.style.image_blur.is_finite()
                 && (0.0..=32.).contains(&self.style.image_blur)
                 && (0.1..=30.0).contains(&self.style.width)
+                && self
+                    .style
+                    .hatch_spacing
+                    .is_none_or(|s| crate::fill::SPACING.contains(&s))
+                && self.style.gradient.is_none_or(Gradient::valid)
                 && (1.0..=144.0).contains(&self.style.font_size),
             "Invalid annotation style"
         );
@@ -1862,7 +1897,7 @@ pub fn primitives(a: &Annotation) -> Vec<Primitive> {
                     closed,
                     fill: true,
                 } if a.style.stroke == StrokeStyle::Wave
-                    && a.style.fill_pattern == FillPattern::Solid
+                    && !a.style.fill_pattern.has_spacing()
                     && matches!(
                         a.kind,
                         Kind::Rectangle
@@ -1946,14 +1981,19 @@ fn raw_primitives(a: &Annotation) -> Vec<Primitive> {
         fill,
     };
     let fill_paths = |points: Vec<Point2>| {
-        crate::fill::paths(&points, a.style.fill_pattern, a.style.width)
-            .into_iter()
-            .map(|points| Primitive::Path {
-                points,
-                closed: true,
-                fill: true,
-            })
-            .collect::<Vec<_>>()
+        crate::fill::paths_with_spacing(
+            &points,
+            a.style.fill_pattern,
+            a.style.width,
+            a.style.hatch_spacing,
+        )
+        .into_iter()
+        .map(|points| Primitive::Path {
+            points,
+            closed: true,
+            fill: true,
+        })
+        .collect::<Vec<_>>()
     };
     match &a.kind {
         Kind::Vector { polygons } if a.style.stroke != StrokeStyle::Solid => {
@@ -2832,12 +2872,36 @@ pub fn appearance(
                 fill,
             } => {
                 if let Some(first) = points.first() {
+                    // An axial shading covers the single filled silhouette. Scope
+                    // its clipping path so borders, leaders and text remain intact.
+                    let gradient = fill.then(|| a.gradient_axis(&points)).flatten();
+                    if let Some(axis) = &gradient {
+                        let shading = dictionary! {
+                            "ShadingType" => 2,
+                            "ColorSpace" => "DeviceRGB",
+                            "Coords" => pdf_numbers(axis.from.into_iter().chain(axis.to)),
+                            "Extend" => Object::Array(vec![true.into(), true.into()]),
+                            "Function" => dictionary! {
+                                "FunctionType" => 2,
+                                "Domain" => pdf_numbers([0., 1.]),
+                                "C0" => pdf_numbers(axis.start),
+                                "C1" => pdf_numbers(axis.end),
+                                "N" => 1,
+                            },
+                        };
+                        resources.set("Shading", dictionary! { "Gradient" => shading });
+                        content.push_str("q\n");
+                    }
                     content.push_str(&format!("{} {} m\n", first[0], first[1]));
                     for p in &points[1..] {
                         content.push_str(&format!("{} {} l\n", p[0], p[1]));
                     }
                     if closed {
                         content.push_str("h\n");
+                    }
+                    if gradient.is_some() {
+                        content.push_str("W n /Gradient sh Q\n");
+                        continue;
                     }
                     // A vector asset is one compound path. Painting each triangle/subpath
                     // separately creates anti-alias seams and compounds transparency.

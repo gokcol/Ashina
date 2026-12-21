@@ -5,6 +5,7 @@ mod background;
 mod callout_properties;
 #[path = "drawing_properties.rs"]
 mod drawing_properties;
+pub(super) use drawing_properties::{fill_choices, paint as paint_drawing_preview};
 #[path = "note_reader.rs"]
 mod note_reader;
 #[path = "placement_sizes.rs"]
@@ -1344,6 +1345,10 @@ pub(super) fn property_slider(
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), label)
             });
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(egui::Id::new(("drawing_property_slider", label)), r.rect)
+            });
         });
     });
     focus
@@ -1553,14 +1558,13 @@ fn paint_annotation_impl(
                 closed,
                 fill,
             } => {
-                let mut p: Vec<_> = points.into_iter().map(point).collect();
-                if p.len() < 2 {
+                if points.len() < 2 {
                     continue;
                 }
                 if fill {
-                    let c = color(a.style.fill.unwrap_or(a.style.color), a.style.opacity);
-                    annotation_geometry::paint_fill(painter, &p, c);
+                    annotation_geometry::paint_path_fill(painter, a, points, point);
                 } else {
+                    let mut p: Vec<_> = points.into_iter().map(point).collect();
                     if closed {
                         p.push(p[0]);
                     }
@@ -3515,20 +3519,17 @@ impl Viewer {
                             });
                             if let Some(styles::Preset::Drawing(style))=styles::panel(ui,styles::Preset::Drawing(first.style.clone())) { apply(&mut changed,&|a|a.style=style.clone()); }
                             if marks.iter().all(|a| drawing_properties::supports(&a.kind)) {
-                                let mut style = first.style.clone();
-                                let preview = marks.iter().find(|a| drawing_properties::fills(&a.kind)).unwrap_or(&first);
+                                let preview = marks.iter().find(|a| a.kind.supports_pattern_fill()).unwrap_or(&first);
+                                let mut style = preview.style.clone();
                                 focus |= drawing_properties::controls(ui, &preview.kind, &mut style).is_some();
-                                if style != first.style {
+                                if style != preview.style {
                                     apply(&mut changed, &|a| {
-                                        if style.color != first.style.color { a.style.color = style.color; }
-                                        if style.width != first.style.width { a.style.width = style.width; }
-                                        if style.opacity != first.style.opacity { a.style.opacity = style.opacity; }
-                                        if style.stroke != first.style.stroke { a.style.stroke = style.stroke; }
-                                        if ann::line_endings(&a.kind, &a.style).is_some() && style.line_endings != first.style.line_endings { a.style.line_endings = style.line_endings; }
-                                        if drawing_properties::fills(&a.kind) {
-                                            if style.fill != first.style.fill { a.style.fill = style.fill; }
-                                            if style.fill_pattern != first.style.fill_pattern { a.style.fill_pattern = style.fill_pattern; }
-                                        }
+                                        if style.color != preview.style.color { a.style.color = style.color; }
+                                        if style.width != preview.style.width { a.style.width = style.width; }
+                                        if style.opacity != preview.style.opacity { a.style.opacity = style.opacity; }
+                                        if style.stroke != preview.style.stroke { a.style.stroke = style.stroke; }
+                                        if ann::line_endings(&a.kind, &a.style).is_some() && style.line_endings != preview.style.line_endings { a.style.line_endings = style.line_endings; }
+                                        drawing_properties::apply_group_fill(a, &preview.style, &style);
                                     });
                                 }
                             } else {

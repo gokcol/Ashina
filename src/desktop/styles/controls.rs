@@ -268,32 +268,9 @@ pub(super) fn appearance(ui: &mut egui::Ui, preset: &mut Preset) {
                     if number(ui, "Opacity", &mut opacity, 0. ..=100., "%", false) {
                         style.opacity = opacity / 100.;
                     }
-                    row(ui, "Fill", |ui| {
-                        if ui.selectable_label(style.fill.is_none(), "None").clicked() {
-                            style.fill = None;
-                        }
-                        if ui.selectable_label(style.fill.is_some(), "Color").clicked()
-                            && style.fill.is_none()
-                        {
-                            style.fill = Some(style.color);
-                        }
-                        if let Some(fill) = &mut style.fill {
-                            ui::color_swatch(ui, fill, "Fill color");
-                        }
-                        if style.fill.is_some() {
-                            egui::ComboBox::from_id_salt("saved_style_fill_pattern")
-                                .selected_text(style.fill_pattern.label())
-                                .width(100.)
-                                .show_ui(ui, |ui| {
-                                    for pattern in mypdf_milestone0::annotations::FillPattern::ALL {
-                                        ui.selectable_value(
-                                            &mut style.fill_pattern,
-                                            pattern,
-                                            pattern.label(),
-                                        );
-                                    }
-                                });
-                        }
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6., 5.);
+                        editing::fill_choices(ui, style);
                     });
                     egui::CollapsingHeader::new("More options").show(ui, |ui| {
                         number(
