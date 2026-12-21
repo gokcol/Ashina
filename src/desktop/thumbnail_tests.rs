@@ -171,7 +171,8 @@ fn assert_current_visible(app: &Viewer, output: &egui::FullOutput, expected: usi
             .filter_map(|(page, _, _, current)| current.then_some(*page))
             .collect::<Vec<_>>(),
         vec![expected],
-        "exactly the current document page must be announced as current"
+        "exactly the current document page must be announced as current, rows {:?}",
+        thumbnails(output)
     );
     assert!(
         is_visible(output, expected),
@@ -201,6 +202,83 @@ fn arrow_navigation_moves_the_sidebar_selection_and_reveals_offscreen_thumbnails
         assert_eq!(app.organizer.selected, BTreeSet::from([expected]));
     }
     assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+}
+
+#[test]
+fn sidebar_browsing_is_page_by_page_in_editing_modes_and_floating_panels() {
+    use super::tests::{click_event, test_button_center};
+    let (_dir, mut app, ctx) = loaded();
+    let revision = app.tabs[0].session.as_ref().unwrap().revision();
+    let click = |app: &mut Viewer, label| {
+        let at = test_button_center(&settled(app, &ctx), label);
+        // Move before pressing so the scroll area doesn't see a drag.
+        frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame(app, &ctx, click_event(at, pressed));
+        }
+        settled(app, &ctx)
+    };
+    for mode in [
+        editing::Mode::Edit,
+        editing::Mode::Draw,
+        editing::Mode::Annotate,
+    ] {
+        app.editor.mode = mode;
+        let output = click(&mut app, "Go to page 2");
+        assert_current_visible(&app, &output, 1);
+        for (key, page) in [
+            (egui::Key::ArrowDown, 2),
+            (egui::Key::PageDown, 3),
+            (egui::Key::PageUp, 2),
+            (egui::Key::ArrowUp, 1),
+        ] {
+            let output = press(&mut app, &ctx, key);
+            assert_current_visible(&app, &output, page);
+            assert_eq!(app.organizer.selected, BTreeSet::from([page]));
+        }
+    }
+    click(&mut app, "Float left panel");
+    let output = click(&mut app, "Previous page in sidebar");
+    assert_current_visible(&app, &output, 0);
+    let output = press(&mut app, &ctx, egui::Key::ArrowUp);
+    assert_current_visible(&app, &output, 0);
+    let output = click(&mut app, "Next page in sidebar");
+    assert_current_visible(&app, &output, 1);
+    for expected in 2..=7 {
+        let output = press(&mut app, &ctx, egui::Key::ArrowDown);
+        assert_current_visible(&app, &output, expected);
+    }
+    // Clicking back on the canvas returns arrows to the editor.
+    for pressed in [true, false] {
+        frame(&mut app, &ctx, click_event(pos2(620., 400.), pressed));
+    }
+    let output = press(&mut app, &ctx, egui::Key::ArrowDown);
+    assert_current_visible(&app, &output, 7);
+    assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+}
+
+#[test]
+fn focused_page_list_steps_inside_book_spreads_and_grids() {
+    use super::reading::PageLayout;
+    use super::tests::{click_event, test_button_center};
+    let (_dir, mut app, ctx) = loaded();
+    for mode in [PageLayout::Book, PageLayout::Grid] {
+        app.tabs[0].reading_options.cover = false;
+        app.tabs[0].reading_options.grid = 4;
+        app.tabs[0].choose_layout(mode);
+        app.tabs[0].jump(0);
+        let at = test_button_center(&settled(&mut app, &ctx), "Go to page 1");
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            frame(&mut app, &ctx, click_event(at, pressed));
+        }
+        app.organizer.selected = BTreeSet::from([0, 2, 5]);
+        for expected in 1..=5 {
+            let output = press(&mut app, &ctx, egui::Key::PageDown);
+            assert_current_visible(&app, &output, expected);
+            assert_eq!(app.organizer.selected, BTreeSet::from([0, 2, 5]));
+        }
+    }
 }
 
 #[test]

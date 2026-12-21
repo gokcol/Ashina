@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.6.9** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.7.0** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -15,7 +15,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Customize Home section order and visibility.
 - Dock or float Navigation and Inspector independently. Move, resize or minimize either floating panel to its toolbar icon. The icons follow the current tab and tool. Ashina remembers each panel’s position, size and docking choice.
 - Choose a shared tint for floating panels in Settings → Appearance. Five colors adapt to light and dark modes. An outline highlights the active panel.
-- Page thumbnails, bookmarks/outline, document search, page navigation and reading history.
+- Page thumbnails, bookmarks/outline, document search, page navigation and reading history. Click a thumbnail and use ↑/↓ or Page Up/Page Down to browse one page at a time, or use the arrows beside the page count.
 - Fit page, fit width, zoom and distraction-free Zen mode. Vertical Continuous remains the default. Choose Horizontal, Single page, Facing pages, Book or Grid beside the zoom controls.
 - Book offers a separate cover and reading in either direction. Grid fits 1, 2, 4, 6, 8, 12 or 16 pages, or chooses automatically.
 - Optional page curls in Book, Single page and Horizontal are off by default. Enable **Settings → Appearance → Reading → Animate page turns**.
@@ -66,7 +66,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Rectangle, square, diamond, triangle, pentagon and hexagon shapes; ellipse, circle and semicircle variations.
 - Straight, dashed, dotted, dash-dot, wavy, double, elbow, stepped and curved line options.
 - Single/double arrows and routed arrow variations, with configurable start/end heads and head size.
-- Set stroke color, width and opacity. Fill shapes with a solid color, a two-color linear gradient at any angle, or a hatch or dot pattern with automatic or custom spacing.
+- Set stroke color, width and opacity. Fill shapes with a solid color, a linear gradient with two to four colors, or a hatch or dot pattern with automatic or custom spacing. Adjust the gradient angle, drag or type the intermediate color positions as percentages, or reverse the color order.
 - Select or Lasso from one grouped tool button.
 - Immediately grab a completed drawing without first clicking outside.
 - Smooth dragging with alignment guides, proportional resizing, rotation/reset and flipping.

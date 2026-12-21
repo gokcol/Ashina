@@ -7,15 +7,24 @@ use eframe::App;
 #[ignore = "Renders the drawing fill inspector with a live shape selection"]
 fn drawing_fill_preview() {
     use mypdf_milestone0::annotations::{Annotation, FillPattern, Gradient, Kind, Shape, Style};
+    use mypdf_milestone0::pages::{self, Operation};
     let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").expect("Set MYPDF_PREVIEW_DIR"));
     std::fs::create_dir_all(&root).unwrap();
     let ctx = egui::Context::default();
     let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
-    app.open_memory(
-        PathBuf::from("Shape fills.pdf"),
-        mypdf_milestone0::convert::blank(540., 540.).unwrap(),
-        &ctx,
-    );
+    let mut document = mypdf_milestone0::convert::blank(540., 540.).unwrap();
+    for at in 1..3 {
+        document = pages::apply(
+            &document,
+            &Operation::InsertBlank {
+                at,
+                width: 540.,
+                height: 540.,
+            },
+        )
+        .unwrap();
+    }
+    app.open_memory(PathBuf::from("Shape fills.pdf"), document, &ctx);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while app.tabs[0].session.is_none() {
         app.events(&ctx);
@@ -26,12 +35,12 @@ fn drawing_fill_preview() {
     app.editor.mode = editing::Mode::Draw;
     app.inspector = true;
     let mut preview = Preview {
-        size: Some(vec2(1070., 850.)),
+        size: Some(vec2(1290., 850.)),
         ..Default::default()
     };
-    let marks = vec![
+    let mut marks = vec![
         Annotation::new(
-            0,
+            1,
             [70., 70., 255., 255.],
             Kind::Shape {
                 shape: Shape::Hexagon,
@@ -41,14 +50,24 @@ fn drawing_fill_preview() {
                 fill: Some([0.12, 0.35, 0.9]),
                 fill_pattern: FillPattern::Gradient,
                 gradient: Some(Gradient {
-                    end: [0.25, 0.93, 0.78],
+                    end: [1., 0.72, 0.22],
                     angle: 45.,
+                    stops: vec![
+                        mypdf_milestone0::fill::GradientStop {
+                            percent: 32,
+                            color: [0.47, 0.26, 0.91],
+                        },
+                        mypdf_milestone0::fill::GradientStop {
+                            percent: 68,
+                            color: [0.98, 0.27, 0.54],
+                        },
+                    ],
                 }),
                 ..Default::default()
             },
         ),
         Annotation::new(
-            0,
+            1,
             [285., 70., 470., 255.],
             Kind::Ellipse,
             Style {
@@ -60,6 +79,18 @@ fn drawing_fill_preview() {
             },
         ),
     ];
+    for (page, count) in [(0, 2), (2, 3)] {
+        let mut style = marks[0].style.clone();
+        let gradient = style.gradient.as_mut().unwrap();
+        gradient.set_color_count(style.fill.unwrap(), count);
+        gradient.angle = if page == 0 { 0. } else { 90. };
+        marks.push(Annotation::new(
+            page,
+            [70., 70., 470., 255.],
+            Kind::Rectangle,
+            style,
+        ));
+    }
     let session = app.tabs[0].session.as_mut().unwrap();
     session.commit(marks.clone()).unwrap();
     std::fs::write(
@@ -71,6 +102,8 @@ fn drawing_fill_preview() {
     for _ in 0..8 {
         preview.capture(&mut app, &ctx);
     }
+    app.sidebar = true;
+    app.tabs[0].jump(1);
     for (index, theme, name) in [
         (0, egui::ThemePreference::Light, "gradient"),
         (1, egui::ThemePreference::Dark, "hatching"),

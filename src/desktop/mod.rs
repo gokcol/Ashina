@@ -2332,7 +2332,7 @@ impl Viewer {
                     navigate::outline_list(tab, ui, ctx);
             } else {
                 self.organizer.use_tab(tab);
-                ui.label(RichText::new(pages_label(tab.pages.len())).color(theme::muted()).size(11.5)).on_hover_text("⌘/Ctrl-click to select pages · Shift-click for a range · right-click for page actions");
+                thumbnails::header(ui, tab, &mut self.organizer).on_hover_text("↑/↓ or Page Up/Down to browse · ⌘/Ctrl-click to select pages · Shift-click for a range · right-click for page actions");
                 self.organizer.thumbnail_area(tab.id, ui.available_rect_before_wrap().intersect(ui.clip_rect()));
                 thumbnails::scroll_area(ui, tab, &mut self.organizer).show_rows(ui, thumbnails::ROW_HEIGHT, tab.pages.len(), |ui, range| {
                     for page in range { let size = tab.pages[page]; let factor = (132.0 / size.width).min(146.0 / size.height); let display = vec2(size.width * factor, size.height * factor); let key = viewer::raster_key(page, size, factor * ctx.pixels_per_point(), true); tab.want_raster(key, RasterPriority::Thumbnail);

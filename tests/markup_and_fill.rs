@@ -246,6 +246,7 @@ fn gradient_renders_in_local_coordinates_after_save_rotation_and_reflection() {
             gradient: Some(Gradient {
                 end: [0., 0., 1.],
                 angle: 90.,
+                ..Default::default()
             }),
             opacity: 0.75,
             ..Default::default()
@@ -277,6 +278,113 @@ fn gradient_renders_in_local_coordinates_after_save_rotation_and_reflection() {
 }
 
 #[test]
+fn three_and_four_color_gradients_match_saved_pdf_and_canvas_at_custom_positions() {
+    let red = [1., 0., 0.];
+    let green = [0., 1., 0.];
+    let blue = [0., 0., 1.];
+    let yellow = [1., 1., 0.];
+    let mut gradient = Gradient {
+        end: yellow,
+        angle: 0.,
+        stops: vec![fill::GradientStop {
+            percent: 20,
+            color: green,
+        }],
+    };
+    for count in [3, 4] {
+        if count == 4 {
+            gradient.stops.push(fill::GradientStop {
+                percent: 70,
+                color: blue,
+            });
+        }
+        let mark = Annotation::new(
+            0,
+            [10., 10., 110., 110.],
+            Kind::Rectangle,
+            Style {
+                fill: Some(red),
+                fill_pattern: FillPattern::Gradient,
+                gradient: Some(gradient.clone()),
+                ..Default::default()
+            },
+        );
+        let outline = [[10., 10.], [110., 10.], [110., 110.], [10., 110.]];
+        let axis = mark.gradient_axis(&outline).unwrap();
+        let mut area = 0.;
+        for triangle in axis.triangles(&outline) {
+            let [a, b, c] = triangle;
+            area += ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.;
+            let bounds = ann::bounds(&triangle);
+            for stop in &gradient.stops {
+                let x = 10. + f32::from(stop.percent);
+                assert!(bounds[2] <= x + 0.001 || bounds[0] >= x - 0.001);
+            }
+        }
+        assert!((area - 10_000.).abs() < 0.01);
+        let bytes = ann::export(
+            &convert::blank(120., 120.).unwrap(),
+            std::slice::from_ref(&mark),
+        )
+        .unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(ann::load(&doc), vec![mark]);
+        let (size, pixels) = viewer::render_page(&bytes, 0, 2.).unwrap();
+        let mut samples = vec![(10, [0.5, 0.5, 0.]), (20, green)];
+        if count == 4 {
+            samples.extend([(45, [0., 0.5, 0.5]), (70, blue), (85, [0.5; 3])]);
+        } else {
+            samples.push((60, [0.5, 1., 0.]));
+        }
+        for (percent, expected) in samples {
+            let x = 10 + percent;
+            let rgb = axis.color_at([x as f32, 60.]);
+            let index = (120 * size[0] + 2 * x) * 4;
+            for i in 0..3 {
+                assert!((rgb[i] - expected[i]).abs() < 0.001);
+                assert!(
+                    pixels[index + i].abs_diff((expected[i] * 255.).round() as u8) <= 9,
+                    "{count} colors, {percent}%: got {:?}, expected {expected:?}",
+                    &pixels[index..index + 3]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_color_count_and_reversing_preserve_old_styles_and_angle() {
+    let mut gradient: Gradient = serde_json::from_str(r#"{"end":[1,1,1],"angle":123}"#).unwrap();
+    assert!(
+        serde_json::to_value(&gradient)
+            .unwrap()
+            .get("stops")
+            .is_none()
+    );
+    let mut start = [0.; 3];
+    gradient.set_color_count(start, 4);
+    for i in 0..=100 {
+        let t = i as f32 / 100.;
+        assert!((gradient.sample(start, t)[0] - t).abs() < 0.00001);
+    }
+    gradient.stops[0].color = [0., 1., 0.];
+    gradient.stops[0].percent = 17;
+    gradient.stops[1].color = [0., 0., 1.];
+    let original = gradient.clone();
+    gradient.reverse(&mut start);
+    assert_eq!(gradient.stops[1].percent, 83);
+    assert_eq!(gradient.stops[1].color, [0., 1., 0.]);
+    assert_eq!(gradient.angle, 123.);
+    gradient.reverse(&mut start);
+    assert_eq!(gradient, original);
+    gradient.set_color_count(start, 3);
+    assert_eq!(gradient.stops.len(), 1);
+    gradient.set_color_count(start, 2);
+    assert!(gradient.stops.is_empty());
+    assert_eq!(gradient.angle, 123.);
+}
+
+#[test]
 fn invalid_spacing_or_color_cannot_be_saved() {
     let mut mark = Annotation::new(0, [0., 0., 100., 100.], Kind::Ellipse, Style::default());
     for spacing in [0., -3., 97., f32::NAN] {
@@ -285,9 +393,40 @@ fn invalid_spacing_or_color_cannot_be_saved() {
     }
     mark.style.hatch_spacing = None;
     for (end, angle) in [([1.1; 3], 90.), ([0.; 3], f32::NAN), ([0.; 3], 361.)] {
-        mark.style.gradient = Some(Gradient { end, angle });
+        mark.style.gradient = Some(Gradient {
+            end,
+            angle,
+            ..Default::default()
+        });
         assert!(mark.validate().is_err());
     }
+    for percentages in [
+        vec![0],
+        vec![100],
+        vec![70, 50],
+        vec![40, 40],
+        vec![20, 40, 60],
+    ] {
+        mark.style.gradient = Some(Gradient {
+            stops: percentages
+                .into_iter()
+                .map(|percent| fill::GradientStop {
+                    percent,
+                    color: [0.; 3],
+                })
+                .collect(),
+            ..Default::default()
+        });
+        assert!(mark.validate().is_err());
+    }
+    mark.style.gradient = Some(Gradient {
+        stops: vec![fill::GradientStop {
+            percent: 40,
+            color: [f32::NAN; 3],
+        }],
+        ..Default::default()
+    });
+    assert!(mark.validate().is_err());
 }
 
 #[test]

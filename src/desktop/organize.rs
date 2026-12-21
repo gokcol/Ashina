@@ -326,6 +326,22 @@ impl Organizer {
         }
         self.thumbnail_bounds = Some(bounds);
     }
+    /// A thumbnail is always one physical page, even in Book and Grid layouts.
+    pub(super) fn browse_thumbnail(&mut self, tab: &mut Tab, forward: bool) {
+        let page = if forward {
+            tab.page + 1
+        } else {
+            tab.page.saturating_sub(1)
+        };
+        if page != tab.page && page < tab.pages.len() {
+            self.thumbnail_focus = Some(tab.id);
+            tab.jump(page);
+            if self.selected.len() <= 1 {
+                self.selected = BTreeSet::from([page]);
+                self.sync_range();
+            }
+        }
+    }
     fn select_thumbnail(
         &mut self,
         tab: &mut Tab,
@@ -951,6 +967,31 @@ impl Viewer {
     pub(super) fn thumbnail_shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if !self.thumbnail_owns_input(ctx) {
             return false;
+        }
+        // Handle browsing before drawing/table shortcuts can nudge a selection.
+        // The full-page organizer and document canvas have their own key maps.
+        if self.editor.mode != editing::Mode::Pages
+            && self.comparison.is_none()
+            && self.zen.is_none()
+            && !self.accessible_text
+            && self.link_confirm.is_none()
+            && self.content.pending_text().is_none()
+            && self.tabs[self.active].locked.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|i| i.modifiers.is_none())
+        {
+            for (key, forward) in [
+                (egui::Key::ArrowUp, false),
+                (egui::Key::ArrowDown, true),
+                (egui::Key::PageUp, false),
+                (egui::Key::PageDown, true),
+            ] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                    self.organizer
+                        .browse_thumbnail(&mut self.tabs[self.active], forward);
+                    return true;
+                }
+            }
         }
         for (key, action) in [
             ("copy", ThumbnailAction::Copy),

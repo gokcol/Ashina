@@ -486,6 +486,10 @@ mod tests {
             gradient: Some(Gradient {
                 end: [0.6, 0.9, 1.],
                 angle: 315.,
+                stops: vec![mypdf_milestone0::fill::GradientStop {
+                    percent: 43,
+                    color: [0., 0.6, 0.9],
+                }],
             }),
             hatch_spacing: Some(15.5),
             ..Default::default()

@@ -389,6 +389,8 @@ pub(super) enum Icon {
     Forward,
     Left,
     Right,
+    Up,
+    Down,
     Import,
     Export,
     Share,
@@ -1524,6 +1526,10 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 0.64
             };
             line(&[[1.0 - x, 0.2], [x, 0.5], [1.0 - x, 0.8]]);
+        }
+        Icon::Up | Icon::Down => {
+            let y = if matches!(icon, Icon::Up) { 0.36 } else { 0.64 };
+            line(&[[0.2, 1. - y], [0.5, y], [0.8, 1. - y]]);
         }
         Icon::Import => {
             line(&[[0.5, 0.08], [0.5, 0.62]]);

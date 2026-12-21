@@ -3,6 +3,40 @@ use super::*;
 
 pub(super) const ROW_HEIGHT: f32 = 176.;
 
+pub(super) fn header(
+    ui: &mut egui::Ui,
+    tab: &mut Tab,
+    organizer: &mut organize::Organizer,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        let label = ui.label(
+            RichText::new(pages_label(tab.pages.len()))
+                .color(theme::muted())
+                .size(11.5),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            for (icon, label, forward, enabled) in [
+                (
+                    Icon::Down,
+                    "Next page in sidebar",
+                    true,
+                    tab.page + 1 < tab.pages.len(),
+                ),
+                (Icon::Up, "Previous page in sidebar", false, tab.page > 0),
+            ] {
+                let response = ui.add_enabled(enabled, ActionButton::new(icon, label).compact());
+                if response.clicked() {
+                    response.surrender_focus();
+                    organizer.browse_thumbnail(tab, forward);
+                }
+            }
+        });
+        label
+    })
+    .inner
+}
+
 pub(super) fn scroll_area(
     ui: &egui::Ui,
     tab: &mut Tab,

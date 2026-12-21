@@ -153,7 +153,7 @@ pub(super) fn apply_group_fill(a: &mut Annotation, before: &Style, after: &Style
     if before.gradient != after.gradient
         || changed_pattern && after.fill_pattern == FillPattern::Gradient
     {
-        a.style.gradient = after.gradient;
+        a.style.gradient.clone_from(&after.gradient);
     }
 }
 
@@ -246,13 +246,11 @@ pub(in crate::desktop) fn fill_choices(ui: &mut egui::Ui, style: &mut Style) -> 
         ui.label(RichText::new("Fill").size(12.).color(theme::muted()));
         let mut color = style.fill.unwrap_or(style.color);
         if style.fill.is_some() && style.fill_pattern == FillPattern::Gradient {
-            let end = style
-                .gradient
-                .unwrap_or_else(|| ann::Gradient::for_start(color))
-                .end;
+            let default = ann::Gradient::for_start(color);
+            let gradient = style.gradient.as_ref().unwrap_or(&default);
             let width = (ui.available_width() - 72.).clamp(20., 112.);
             let (bar, _) = ui.allocate_exact_size(vec2(width, 8.), egui::Sense::hover());
-            gradient_bar(ui.painter(), bar, color, end);
+            gradient_bar(ui.painter(), bar, color, gradient);
         } else if ui::color_swatch_sized(ui, &mut color, "Fill color", vec2(24., 24.)) {
             style.fill = Some(color);
         }
@@ -277,19 +275,22 @@ pub(in crate::desktop) fn fill_choices(ui: &mut egui::Ui, style: &mut Style) -> 
     }
 }
 
-fn gradient_bar(painter: &egui::Painter, rect: Rect, start: [f32; 3], end: [f32; 3]) {
+fn gradient_bar(painter: &egui::Painter, rect: Rect, start: [f32; 3], gradient: &ann::Gradient) {
     let radius = rect.height() / 2.;
     let middle = rect.shrink2(vec2(radius, 0.));
-    let (start, end) = (color(start, 1.), color(end, 1.));
-    painter.circle_filled(middle.left_center(), radius, start);
-    painter.circle_filled(middle.right_center(), radius, end);
+    painter.circle_filled(middle.left_center(), radius, color(start, 1.));
+    painter.circle_filled(middle.right_center(), radius, color(gradient.end, 1.));
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(middle.left_top(), start);
-    mesh.colored_vertex(middle.right_top(), end);
-    mesh.colored_vertex(middle.right_bottom(), end);
-    mesh.colored_vertex(middle.left_bottom(), start);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+    for stop in gradient.ramp(start) {
+        let x = middle.left() + middle.width() * stop.offset();
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pos2(x, middle.top()), color(stop.color, 1.));
+        mesh.colored_vertex(pos2(x, middle.bottom()), color(stop.color, 1.));
+        if i > 0 {
+            mesh.add_triangle(i - 2, i, i + 1);
+            mesh.add_triangle(i - 2, i + 1, i - 1);
+        }
+    }
     painter.add(mesh);
     painter.rect_stroke(
         rect,
@@ -357,6 +358,7 @@ fn fill_tiles(ui: &mut egui::Ui, style: &mut Style) {
                     gradient: Some(ann::Gradient {
                         end: theme_rgb(theme::surface()),
                         angle: 0.,
+                        ..Default::default()
                     }),
                     ..Default::default()
                 };
@@ -448,45 +450,132 @@ fn gradient_controls(
     style: &mut Style,
     mut start: [f32; 3],
 ) -> Option<egui::Id> {
-    let mut gradient = style
-        .gradient
-        .unwrap_or_else(|| ann::Gradient::for_start(start));
-    let before = gradient;
-    ui.horizontal_top(|ui| {
-        let swap = ActionButton::new(Icon::Swap, "Swap gradient colors").compact();
-        let side = (ui.available_width() - swap.width(ui) - 2. * ui.spacing().item_spacing.x) / 2.;
-        let stops = |ui: &mut egui::Ui, label: &str, rgb: &mut [f32; 3]| {
+    let default = ann::Gradient::for_start(start);
+    let before = style.gradient.as_ref().unwrap_or(&default);
+    let mut gradient = before.clone();
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), ui::control_height()),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let swap = ActionButton::new(Icon::Swap, "Reverse gradient colors").compact();
+            ui.spacing_mut().item_spacing.x = 4.;
+            let available = ui.available_width() - swap.width(ui) - 4.;
+            if available >= 46. + 3. * ui::target_size(24.) + 14. {
+                ui.label(RichText::new("Colors").size(12.).color(theme::muted()));
+            }
+            let width = ui.available_width() - swap.width(ui) - 4.;
             ui.allocate_ui_with_layout(
-                vec2(side, ui::target_size(32.)),
-                egui::Layout::top_down(egui::Align::Center),
+                vec2(width, ui::target_size(24.) + 6.),
+                egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.;
-                    ui::color_swatch_sized(
-                        ui,
-                        rgb,
-                        &format!("Gradient {}", label.to_lowercase()),
-                        vec2(side, ui::target_size(32.)),
-                    );
-                    ui.label(RichText::new(label).size(11.).color(theme::muted()));
+                    if let Some(index) = ui::segmented(ui, &["2", "3", "4"], gradient.stops.len()) {
+                        gradient.set_color_count(start, index + 2);
+                    }
                 },
-            );
-        };
-        stops(ui, "Start", &mut start);
-        let response = ui.add(swap);
-        #[cfg(test)]
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("drawing_gradient_swap"), response.rect));
-        stops(ui, "End", &mut gradient.end);
-        if response.clicked() {
-            std::mem::swap(&mut start, &mut gradient.end);
-        }
-    });
-    let focus = property_slider(ui, "Angle", &mut gradient.angle, 0.0..=360., "°");
-    if gradient != before || style.fill != Some(start) {
+            )
+            .response
+            .on_hover_text("Number of gradient colors");
+            let response = ui.add(swap);
+            #[cfg(test)]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new("drawing_gradient_swap"), response.rect));
+            if response.clicked() {
+                gradient.reverse(&mut start);
+            }
+        },
+    );
+    let position_focus = gradient_swatches(ui, &mut gradient, &mut start);
+    let focus =
+        property_slider(ui, "Angle", &mut gradient.angle, 0.0..=360., "°").or(position_focus);
+    if &gradient != before || style.fill != Some(start) {
         style.fill = Some(start);
         style.gradient = Some(gradient);
     }
     focus
+}
+
+fn gradient_swatches(
+    ui: &mut egui::Ui,
+    gradient: &mut ann::Gradient,
+    start: &mut [f32; 3],
+) -> Option<egui::Id> {
+    let mut focus = None;
+    let count = gradient.stops.len() + 2;
+    let gap = 4.;
+    let min_width = ui::target_size(40.) * count as f32 + gap * (count - 1) as f32;
+    let columns = if ui.available_width() < min_width {
+        2
+    } else {
+        count
+    };
+    let width = (ui.available_width() - gap * (columns - 1) as f32) / columns as f32;
+    for row in (0..count).step_by(columns) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for i in row..(row + columns).min(count) {
+                ui.allocate_ui_with_layout(
+                    vec2(width, 0.),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        let size = vec2(width, ui::target_size(30.));
+                        if i == 0 {
+                            gradient_endpoint(ui, size, "Start", start);
+                        } else if i == count - 1 {
+                            gradient_endpoint(ui, size, "End", &mut gradient.end);
+                        } else {
+                            focus = gradient_stop(ui, size, &mut gradient.stops, i - 1).or(focus);
+                        }
+                    },
+                );
+            }
+        });
+    }
+    focus
+}
+
+fn gradient_endpoint(ui: &mut egui::Ui, size: egui::Vec2, label: &str, rgb: &mut [f32; 3]) {
+    ui::color_swatch_sized(ui, rgb, &format!("Gradient {}", label.to_lowercase()), size);
+    ui.add_sized(
+        vec2(size.x, ui::target_size(24.)),
+        egui::Label::new(RichText::new(label).size(11.).color(theme::muted())),
+    );
+}
+
+fn gradient_stop(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    stops: &mut [fill::GradientStop],
+    index: usize,
+) -> Option<egui::Id> {
+    // Leave one percentage point between stops, including the fixed endpoints.
+    let lower = stops[..index].last().map_or(1, |s| s.percent + 1);
+    let upper = stops.get(index + 1).map_or(99, |s| s.percent - 1);
+    let stop = &mut stops[index];
+    let number = index + 2;
+    ui::color_swatch_sized(
+        ui,
+        &mut stop.color,
+        &format!("Gradient color {number}"),
+        size,
+    );
+    ui.spacing_mut().interact_size.x = size.x.min(40.);
+    let position = ui::numeric_value(
+        ui,
+        egui::DragValue::new(&mut stop.percent)
+            .range(lower..=upper)
+            .suffix("%")
+            .speed(0.5),
+    )
+    .on_hover_text("Drag or enter the position of this color");
+    position.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::DragValue,
+            ui.is_enabled(),
+            format!("Color {number} position"),
+        )
+    });
+    position.has_focus().then_some(position.id)
 }
 
 fn theme_rgb(color: Color32) -> [f32; 3] {
@@ -1083,6 +1172,78 @@ mod tests {
     }
 
     #[test]
+    fn gradient_controls_change_count_positions_and_reverse_without_changing_angle() {
+        use crate::desktop::tests::test_button_center;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut style = Style {
+            fill_pattern: FillPattern::Gradient,
+            fill: Some([0.; 3]),
+            gradient: Some(ann::Gradient {
+                angle: 42.,
+                end: [1.; 3],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let frame = |style: &mut Style, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 450.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::Area::new(egui::Id::new("gradient_ui_test"))
+                        .fixed_pos(pos2(10., 10.))
+                        .show(ctx, |ui| {
+                            ui.set_width(198.);
+                            fill_choices(ui, style);
+                            assert!(ui.min_rect().width() <= 198.1, "{:?}", ui.min_rect());
+                        });
+                },
+            )
+        };
+        let click = |style: &mut Style, label| {
+            let at = test_button_center(&frame(style, vec![]), label);
+            frame(style, pointer(at, true));
+            frame(style, pointer(at, false));
+        };
+        frame(&mut style, vec![]);
+        click(&mut style, "4");
+        let output = frame(&mut style, vec![]);
+        let row = [
+            "Gradient start",
+            "Gradient color 2",
+            "Gradient color 3",
+            "Gradient end",
+        ]
+        .map(|label| test_button_center(&output, label));
+        assert!(
+            row.windows(2)
+                .all(|p| p[0].x < p[1].x && (p[0].y - p[1].y).abs() < 1.)
+        );
+        let at = test_button_center(&output, "Color 2 position");
+        frame(&mut style, pointer(at, true));
+        let moved = at + vec2(20., 0.);
+        frame(&mut style, vec![egui::Event::PointerMoved(moved)]);
+        frame(&mut style, pointer(moved, false));
+        let first = style.gradient.as_ref().unwrap().stops[0].percent;
+        assert!(first > 33 && first < 67);
+        click(&mut style, "Reverse gradient colors");
+        assert_eq!(
+            style.gradient.as_ref().unwrap().stops[1].percent,
+            100 - first
+        );
+        for (label, count) in [("3", 1), ("2", 0), ("4", 2)] {
+            click(&mut style, label);
+            let gradient = style.gradient.as_ref().unwrap();
+            assert_eq!(gradient.angle, 42.);
+            assert_eq!(gradient.stops.len(), count);
+        }
+    }
+
+    #[test]
     fn compact_drawing_controls_fit_narrow_panel_and_keep_all_patterns_clickable() {
         for dark in [false, true] {
             let ctx = egui::Context::default();
@@ -1170,12 +1331,12 @@ mod tests {
                             egui::Id::new(("drawing_property_slider", "Angle")),
                         );
                         let start = style.fill.unwrap();
-                        let gradient = style.gradient.unwrap();
+                        let gradient = style.gradient.clone().unwrap();
                         assert!((gradient.angle - 180.).abs() <= 5.);
                         click(&mut style, egui::Id::new("drawing_gradient_swap"));
                         assert_eq!(style.fill, Some(gradient.end));
-                        assert_eq!(style.gradient.unwrap().end, start);
-                        assert_eq!(style.gradient.unwrap().angle, gradient.angle);
+                        assert_eq!(style.gradient.as_ref().unwrap().end, start);
+                        assert_eq!(style.gradient.as_ref().unwrap().angle, gradient.angle);
                     }
                 }
             }
@@ -1623,6 +1784,10 @@ mod tests {
             gradient: Some(ann::Gradient {
                 end: [0., 0., 1.],
                 angle: 60.,
+                stops: vec![fill::GradientStop {
+                    percent: 25,
+                    color: [0., 1., 0.],
+                }],
             }),
             ..before.clone()
         };
