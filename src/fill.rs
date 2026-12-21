@@ -384,6 +384,14 @@ fn dots(triangles: &[[Point2; 3]], mut pitch: f32, radius: f32) -> Vec<Vec<Point
         }
         pitch *= (candidates / 9000.0).sqrt().max(1.05);
     }
+    // Reuse the same twelve offsets and clipping buffers across the grid.
+    // Only fragments that survive all three edges need owned storage.
+    let offsets: [Point2; 12] = std::array::from_fn(|i| {
+        let angle = i as f32 / 12.0 * std::f32::consts::TAU;
+        [angle.cos() * radius, angle.sin() * radius]
+    });
+    let mut circle = Vec::with_capacity(15);
+    let mut scratch = Vec::with_capacity(15);
     let mut result = vec![];
     for (triangle, bounds) in triangles.iter().zip(bounds) {
         let r = range(bounds, pitch);
@@ -391,22 +399,19 @@ fn dots(triangles: &[[Point2; 3]], mut pitch: f32, radius: f32) -> Vec<Vec<Point
         for y in r[1]..=r[3] {
             for x in r[0]..=r[2] {
                 let center = [(x as f32 + 0.5) * pitch, (y as f32 + 0.5) * pitch];
-                let mut circle: Vec<_> = (0..12)
-                    .map(|i| {
-                        let angle = i as f32 / 12.0 * std::f32::consts::TAU;
-                        [
-                            center[0] + angle.cos() * radius,
-                            center[1] + angle.sin() * radius,
-                        ]
-                    })
-                    .collect();
+                circle.clear();
+                circle.extend(offsets.map(|d| [center[0] + d[0], center[1] + d[1]]));
                 for i in 0..3 {
-                    circle = clip(&circle, |p| {
+                    clip_into(&circle, &mut scratch, |p| {
                         cross(triangle[i], triangle[(i + 1) % 3], p) * sign
                     });
+                    std::mem::swap(&mut circle, &mut scratch);
+                    if circle.len() < 3 {
+                        break;
+                    }
                 }
                 if area(&circle).abs() > 0.00001 {
-                    result.push(circle);
+                    result.push(circle.clone());
                 }
             }
         }
@@ -431,10 +436,16 @@ fn area(points: &[Point2]) -> f32 {
 
 /// Clip a convex subject to the positive half-plane of a linear distance.
 fn clip(points: &[Point2], distance: impl Fn(Point2) -> f32) -> Vec<Point2> {
-    if points.len() < 3 {
-        return vec![];
-    }
     let mut result = Vec::with_capacity(points.len() + 1);
+    clip_into(points, &mut result, distance);
+    result
+}
+
+fn clip_into(points: &[Point2], result: &mut Vec<Point2>, distance: impl Fn(Point2) -> f32) {
+    result.clear();
+    if points.len() < 3 {
+        return;
+    }
     let mut previous = *points.last().unwrap();
     let mut previous_d = distance(previous);
     for &p in points {
@@ -459,5 +470,4 @@ fn clip(points: &[Point2], distance: impl Fn(Point2) -> f32) -> Vec<Point2> {
     {
         result.pop();
     }
-    result
 }

@@ -813,7 +813,7 @@ impl Annotation {
             [self.rect[2], self.rect[3]],
             [self.rect[0], self.rect[3]],
         ];
-        for primitive in primitives(self) {
+        for primitive in styled_primitives(self, FillDetail::Outline) {
             match primitive {
                 Primitive::Path { points: extra, .. } | Primitive::Head { points: extra, .. } => {
                     points.extend(extra)
@@ -842,9 +842,9 @@ impl Annotation {
         let p = self.untransformed(p);
         let tolerance = tolerance + self.style.width / 2.;
         let paths = if self.style.stroke == StrokeStyle::Wave {
-            primitives(self)
+            styled_primitives(self, FillDetail::Outline)
         } else {
-            raw_primitives(self)
+            raw_primitives(self, FillDetail::Outline)
         };
         paths.into_iter().any(|primitive| match primitive {
             Primitive::Path { points, closed, .. } | Primitive::Head { points, closed, .. } => {
@@ -1227,15 +1227,24 @@ impl Session {
                         0
                     }
                     Kind::Svg { source, .. } => source.len(),
-                    Kind::Ink { strokes } | Kind::Vector { polygons: strokes } => strokes
-                        .iter()
-                        .map(|points| std::mem::size_of_val(points.as_slice()))
-                        .sum(),
+                    Kind::Ink { strokes } | Kind::Vector { polygons: strokes } => {
+                        std::mem::size_of_val(strokes.as_slice())
+                            + strokes
+                                .iter()
+                                .map(|points| std::mem::size_of_val(points.as_slice()))
+                                .sum::<usize>()
+                    }
                     Kind::Polygon { points, .. } => std::mem::size_of_val(points.as_slice()),
                     Kind::Markup { quads, .. } => std::mem::size_of_val(quads.as_slice()),
                     kind => kind.text().map_or(0, str::len),
                 };
                 total = total.saturating_add(owned);
+                if let Some(gradient) = &annotation.style.gradient {
+                    total = total.saturating_add(std::mem::size_of_val(gradient.stops.as_slice()));
+                }
+                total = total.saturating_add(std::mem::size_of_val(
+                    annotation.object.review.replies.as_slice(),
+                ));
                 for reply in &annotation.object.review.replies {
                     total = total.saturating_add(reply.text.len() + reply.author.len());
                 }
@@ -1885,11 +1894,27 @@ pub fn triangulate(polygon: &[Point2]) -> Vec<[Point2; 3]> {
 }
 
 pub fn primitives(a: &Annotation) -> Vec<Primitive> {
+    styled_primitives(a, FillDetail::Paint)
+}
+
+// Hatch lines and dots are clipped to the filled silhouette. Bounds and
+// picking need only that silhouette, including the spaces between stripes.
+// Keep the original stroke geometry, including waves and callout leaders.
+#[derive(Clone, Copy)]
+enum FillDetail {
+    Outline,
+    Paint,
+}
+
+fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
     if a.object.hidden {
         return vec![];
     }
-    raw_primitives(a)
-        .into_iter()
+    let raw = raw_primitives(a, detail);
+    if a.style.stroke == StrokeStyle::Solid {
+        return raw;
+    }
+    raw.into_iter()
         .enumerate()
         .flat_map(|(index, primitive)| {
             match primitive {
@@ -1964,7 +1989,7 @@ pub fn primitives(a: &Annotation) -> Vec<Primitive> {
         })
         .collect()
 }
-fn raw_primitives(a: &Annotation) -> Vec<Primitive> {
+fn raw_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
     if a.style.line_endings.is_some()
         && let Some(primitives) = ended_line_primitives(a)
     {
@@ -1982,6 +2007,13 @@ fn raw_primitives(a: &Annotation) -> Vec<Primitive> {
         fill,
     };
     let fill_paths = |points: Vec<Point2>| {
+        if matches!(detail, FillDetail::Outline) || !a.style.fill_pattern.has_spacing() {
+            return vec![Primitive::Path {
+                points,
+                closed: true,
+                fill: true,
+            }];
+        }
         crate::fill::paths_with_spacing(
             &points,
             a.style.fill_pattern,
@@ -3728,7 +3760,8 @@ mod memory_tests {
     #[test]
     fn long_ink_strokes_cannot_accumulate_unbounded_history() {
         let points: Vec<Point2> = (0..2000).map(|i| [i as f32 / 2000., 0.5]).collect();
-        let size = RECORD + std::mem::size_of_val(points.as_slice());
+        let size =
+            RECORD + std::mem::size_of::<Vec<Point2>>() + std::mem::size_of_val(points.as_slice());
         let mut mark = Annotation::new(
             0,
             [10., 10., 100., 100.],

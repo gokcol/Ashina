@@ -52,12 +52,40 @@ struct Tracking {
     changed: Instant,
     first: Instant,
     written: Option<u64>,
+    error: Option<String>,
+}
+
+impl Tracking {
+    fn new(revision: u64, now: Instant) -> Self {
+        Self {
+            revision,
+            changed: now,
+            first: now,
+            written: None,
+            error: None,
+        }
+    }
+
+    fn observe(&mut self, revision: u64, now: Instant) -> Option<Instant> {
+        if self.revision != revision {
+            // Idle time after a completed snapshot isn't time spent editing.
+            if self.written == Some(self.revision) {
+                self.first = now;
+            }
+            self.revision = revision;
+            self.changed = now;
+        }
+        (self.written != Some(revision)).then(|| {
+            (self.changed + Duration::from_secs(5)).min(self.first + Duration::from_secs(30))
+        })
+    }
 }
 
 pub(super) struct Recovery {
     tx: mpsc::Sender<Command>,
     rx: mpsc::Receiver<Event>,
     tracking: HashMap<u64, Tracking>,
+    clean: std::collections::HashSet<u64>,
     origins: HashMap<u64, Entry>,
     pending: HashMap<u64, Entry>,
     entries: Vec<Entry>,
@@ -158,6 +186,7 @@ impl Recovery {
             tx,
             rx,
             tracking: HashMap::new(),
+            clean: Default::default(),
             origins: HashMap::new(),
             pending: HashMap::new(),
             entries: vec![],
@@ -197,8 +226,20 @@ impl Recovery {
             self.open = true;
         }
     }
+    pub(super) fn issue(&self, active: Option<u64>) -> Option<&str> {
+        active
+            .and_then(|id| self.tracking.get(&id)?.error.as_deref())
+            .or(self.error.as_deref())
+            .or_else(|| {
+                self.tracking
+                    .iter()
+                    .filter_map(|(id, t)| Some((id, t.error.as_deref()?)))
+                    .min_by_key(|(id, _)| *id)
+                    .map(|(_, e)| e)
+            })
+    }
     pub fn label(&self, id: u64, revision: u64) -> &'static str {
-        if self.error.is_some() {
+        if self.error.is_some() || self.tracking.get(&id).is_some_and(|t| t.error.is_some()) {
             "Autosave needs attention"
         } else if self
             .tracking
@@ -230,15 +271,23 @@ impl Viewer {
                         match result {
                             Ok(()) => {
                                 t.written = Some(revision);
-                                self.recovery.error = None;
+                                t.error = None;
                                 if let Some(e) = self.recovery.origins.remove(&id) {
                                     let _ = self.recovery.tx.send(Command::Remove(e));
                                 }
                             }
                             Err(e) => {
                                 t.changed = Instant::now() + Duration::from_secs(25);
-                                self.recovery.error =
-                                    Some(format!("Autosave failed: {e}. Save to keep your work."));
+                                let name = self
+                                    .tabs
+                                    .iter()
+                                    .find(|tab| tab.id == id)
+                                    .and_then(|tab| tab.path.file_name())
+                                    .unwrap_or_default()
+                                    .to_string_lossy();
+                                t.error = Some(format!(
+                                    "Autosave failed for {name}: {e}. Save to keep your work."
+                                ));
                             }
                         }
                     }
@@ -285,65 +334,58 @@ impl Viewer {
                 }
             }
         }
-        let clean: Vec<_> = self
-            .recovery
-            .tracking
-            .keys()
-            .copied()
-            .filter(|id| {
-                !self
-                    .tabs
-                    .iter()
-                    .any(|t| t.id == *id && t.session.as_ref().is_some_and(|s| s.dirty()))
-            })
-            .collect();
-        for id in clean {
-            self.recovery.clear(id);
-        }
+        let now = Instant::now();
+        let mut next = None;
+        let mut clean = std::mem::take(&mut self.recovery.clean);
+        clean.extend(self.recovery.tracking.keys().copied());
         for tab in &self.tabs {
             let Some(s) = &tab.session else { continue };
             // A protected document's content is never written out unprotected.
-            if !s.dirty() || tab.protection.is_some() {
+            if !s.dirty() {
                 continue;
             }
-            let t = self
+            clean.remove(&tab.id);
+            if tab.protection.is_some() {
+                continue;
+            }
+            let tracking = self
                 .recovery
                 .tracking
                 .entry(tab.id)
-                .or_insert_with(|| Tracking {
-                    revision: s.revision(),
-                    changed: Instant::now(),
-                    first: Instant::now(),
-                    written: None,
-                });
-            if t.revision != s.revision() {
-                t.revision = s.revision();
-                t.changed = Instant::now();
-            }
-            if t.written != Some(t.revision) {
+                .or_insert_with(|| Tracking::new(s.revision(), now));
+            if let Some(due) = tracking.observe(s.revision(), now) {
                 ctx.request_repaint_after(Duration::from_secs(1));
+                // One worker serves every tab. Honor the oldest deadline, even
+                // when the first tab is edited faster than we can write it.
                 if !self.recovery.busy
-                    && (t.changed.elapsed() >= Duration::from_secs(5)
-                        || t.first.elapsed() >= Duration::from_secs(30))
+                    && now >= due
+                    && next.is_none_or(|(deadline, _, _)| due < deadline)
                 {
-                    self.recovery.busy = self
-                        .recovery
-                        .tx
-                        .send(Command::Write {
-                            id: tab.id,
-                            path: tab.path.clone(),
-                            revision: s.revision(),
-                            page: tab.page,
-                            source: s.source.clone(),
-                            annotations: s.annotations.clone(),
-                            original: tab.signed_original.clone(),
-                        })
-                        .is_ok();
-                    if !self.recovery.busy {
-                        self.recovery.error =
-                            Some("Autosave worker unavailable. Save to keep your changes.".into());
-                    }
+                    next = Some((due, tab, s));
                 }
+            }
+        }
+        for id in clean.drain() {
+            self.recovery.clear(id);
+        }
+        self.recovery.clean = clean;
+        if let Some((_, tab, s)) = next {
+            self.recovery.busy = self
+                .recovery
+                .tx
+                .send(Command::Write {
+                    id: tab.id,
+                    path: tab.path.clone(),
+                    revision: s.revision(),
+                    page: tab.page,
+                    source: s.source.clone(),
+                    annotations: s.annotations.clone(),
+                    original: tab.signed_original.clone(),
+                })
+                .is_ok();
+            if !self.recovery.busy {
+                self.recovery.error =
+                    Some("Autosave worker unavailable. Save to keep your changes.".into());
             }
         }
     }
@@ -376,7 +418,7 @@ impl Viewer {
                     });
                 });
                 ui.add_space(12.);
-                if let Some(e) = &self.recovery.error {
+                if let Some(e) = self.recovery.issue(self.tabs.get(self.active).map(|t| t.id)) {
                     ui.colored_label(theme::danger(), e);
                 }
                 if self.recovery.entries.is_empty() {
@@ -621,6 +663,63 @@ mod tests {
                 .contains("you can retry")
         );
         assert!(entry.file.exists());
+    }
+
+    #[test]
+    fn autosave_debounces_after_idle_and_caps_continuous_edits() {
+        let start = Instant::now();
+        let mut t = Tracking::new(0, start);
+        t.written = Some(0);
+        let edit = start + Duration::from_secs(3600);
+        assert_eq!(t.observe(1, edit), Some(edit + Duration::from_secs(5)));
+        for i in 2..=32 {
+            let now = edit + Duration::from_secs(i);
+            assert!(t.observe(i, now).unwrap() <= edit + Duration::from_secs(30));
+        }
+        assert!(t.observe(0, edit + Duration::from_secs(34)).is_none());
+    }
+
+    #[test]
+    fn older_tab_deadline_wins_and_autosave_failures_are_isolated() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let (events, rx) = mpsc::channel();
+        let (tx, commands) = mpsc::channel();
+        app.recovery.rx = rx;
+        app.recovery.tx = tx;
+        app.new_blank(&ctx);
+        app.new_blank(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.tabs.len() < 2 || app.tabs.iter().any(|t| t.session.is_none()) {
+            app.events(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (a, b) = (app.tabs[0].id, app.tabs[1].id);
+        app.recovery_tick(&ctx);
+        for (id, elapsed) in [(a, 6), (b, 12)] {
+            app.recovery.tracking.get_mut(&id).unwrap().changed =
+                Instant::now() - Duration::from_secs(elapsed);
+        }
+        app.recovery_tick(&ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::Write{id,..}) if id == b));
+        events
+            .send(Event::Written(b, 0, Err("disk full".into())))
+            .unwrap();
+        app.recovery_tick(&ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::Write{id,..}) if id == a));
+        events.send(Event::Written(a, 0, Ok(()))).unwrap();
+        app.recovery_tick(&ctx);
+        assert_eq!(app.recovery.label(a, 0), "Recovery copy saved");
+        assert_eq!(app.recovery.label(b, 0), "Autosave needs attention");
+        assert!(app.recovery.issue(Some(a)).unwrap().contains("disk full"));
+        assert!(commands.try_recv().is_err());
+        app.recovery.tracking.get_mut(&b).unwrap().first = Instant::now() - Duration::from_secs(31);
+        app.recovery_tick(&ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::Write{id,..}) if id == b));
+        events.send(Event::Written(b, 0, Ok(()))).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.issue(None).is_none());
     }
 
     #[test]

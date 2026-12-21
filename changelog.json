@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.7.1",
+      "changes": [
+        "Selecting and moving densely hatched or dotted shapes is faster. Dragging images also avoids repeated processing of the same artwork.",
+        "Autosave handles busy tabs in turn. If a recovery copy fails, the warning identifies the affected document and stays visible when another tab saves.",
+        "Recovery can list available copies even when another session folder cannot be read. Undo history accounts for more of the memory used by drawings and replies."
+      ]
+    },
+    {
       "version": "3.7.0",
       "changes": [
         "Browse one page at a time with the arrows beside the page count. After clicking a thumbnail, you can also use ↑/↓ or Page Up/Page Down, even in Book and Grid views.",

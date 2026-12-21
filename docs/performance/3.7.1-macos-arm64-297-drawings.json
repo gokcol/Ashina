@@ -1,0 +1,83 @@
+{
+  "workload": "dense_fill_interaction_cost",
+  "revisions": {
+    "base": "867446c074a38bf91bd3e6de54d6efa156fed497",
+    "candidate": "3.7.1-build-297"
+  },
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64"
+  },
+  "samples": [
+    {
+      "base": {
+        "selection_us": 323638,
+        "paint_paths_us": 43634
+      },
+      "candidate": {
+        "selection_us": 218,
+        "paint_paths_us": 24971
+      }
+    },
+    {
+      "base": {
+        "selection_us": 322703,
+        "paint_paths_us": 43505
+      },
+      "candidate": {
+        "selection_us": 184,
+        "paint_paths_us": 23342
+      }
+    },
+    {
+      "base": {
+        "selection_us": 322824,
+        "paint_paths_us": 42012
+      },
+      "candidate": {
+        "selection_us": 190,
+        "paint_paths_us": 23142
+      }
+    },
+    {
+      "base": {
+        "selection_us": 319485,
+        "paint_paths_us": 44460
+      },
+      "candidate": {
+        "selection_us": 193,
+        "paint_paths_us": 23504
+      }
+    },
+    {
+      "base": {
+        "selection_us": 324904,
+        "paint_paths_us": 42671
+      },
+      "candidate": {
+        "selection_us": 199,
+        "paint_paths_us": 23502
+      }
+    },
+    {
+      "base": {
+        "selection_us": 324078,
+        "paint_paths_us": 42842
+      },
+      "candidate": {
+        "selection_us": 177,
+        "paint_paths_us": 22830
+      }
+    },
+    {
+      "base": {
+        "selection_us": 317688,
+        "paint_paths_us": 42703
+      },
+      "candidate": {
+        "selection_us": 188,
+        "paint_paths_us": 22565
+      }
+    }
+  ]
+}
