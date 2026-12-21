@@ -7,9 +7,9 @@
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
-[Latest public downloads · Ashina 3.6.9](https://github.com/gokcol/Ashina/releases/tag/v3.6.9) · [Feature guide](FEATURES.md)
+[Latest public downloads · Ashina 3.7.0](https://github.com/gokcol/Ashina/releases/tag/v3.7.0) · [Feature guide](FEATURES.md)
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.6.9/Ashina-3.6.9.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.7.0/Ashina-3.7.0.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -63,10 +63,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.6.9) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.7.0) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.6.9-Setup-arm64.exe` or `Ashina-3.6.9-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.6.9-Setup.exe` or `Ashina-3.6.9-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · `Ashina-3.7.0-Setup-arm64.exe` or `Ashina-3.7.0-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · `Ashina-3.7.0-Setup.exe` or `Ashina-3.7.0-windows-x64.zip` for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
