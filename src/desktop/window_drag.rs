@@ -23,7 +23,14 @@ pub(super) fn handle(
         // Window movement keeps the normal arrow, including over branding text.
         ctx.set_cursor_icon(CursorIcon::Default);
     }
-    pressed_here && response.drag_started_by(PointerButton::Primary)
+    // On macOS, arm window movement at mouse-down so AppKit sees the press
+    // before the first delta. A click alone never changes the window origin.
+    // The other platforms retain their existing native drag threshold.
+    if cfg!(target_os = "macos") {
+        pressed_here && ctx.input(|i| i.pointer.primary_pressed())
+    } else {
+        pressed_here && response.drag_started_by(PointerButton::Primary)
+    }
 }
 
 /// AppKit can consume the release after we hand off a drag. Rebuild only
@@ -123,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn window_drag_logo_title_and_empty_strip_share_cursor_and_drag_threshold() {
+    fn window_drag_logo_title_and_empty_strip_use_the_same_platform_gesture() {
         for region in ["logo", "title", "empty strip"] {
             let (mut app, ctx, title, _) = fixture();
             let at = match region {
@@ -149,7 +156,7 @@ mod tests {
                 egui::CursorIcon::Default,
                 "{region} held press"
             );
-            assert!(!requested, "{region} should wait for movement");
+            assert_eq!(requested, cfg!(target_os = "macos"), "{region} press");
             let (_, small) = toolbar_frame(
                 &mut app,
                 &ctx,
@@ -161,9 +168,10 @@ mod tests {
                 &ctx,
                 vec![egui::Event::PointerMoved(at + vec2(24., 0.))],
             );
-            assert!(
+            assert_eq!(
                 requested,
-                "{region} starts moving the window after the same threshold"
+                !cfg!(target_os = "macos"),
+                "{region} must request movement exactly once"
             );
             assert_eq!(drag.platform_output.cursor_icon, egui::CursorIcon::Default);
             let (outside, requested) = toolbar_frame(
@@ -232,7 +240,7 @@ mod tests {
                     button(title.center(), egui::PointerButton::Primary, true),
                 ],
             );
-            assert!(!requested);
+            assert_eq!(requested, cfg!(target_os = "macos"));
             let (_, requested) = toolbar_frame(
                 &mut app,
                 &ctx,
@@ -350,7 +358,8 @@ mod tests {
         );
         let point = start + vec2(8., 0.);
         let (_, requested) = toolbar_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(point)]);
-        assert!(requested && ctx.input(|i| i.pointer.primary_down()));
+        assert_eq!(requested, !cfg!(target_os = "macos"));
+        assert!(ctx.input(|i| i.pointer.primary_down()));
         // The OS consumes mouse-up, so no PointerButton(false) reaches egui.
         finish_native_drag(&ctx);
         assert!(!ctx.input(|i| i.pointer.any_down() || i.pointer.any_click()));
@@ -364,13 +373,17 @@ mod tests {
             &ctx,
             vec![button(point, egui::PointerButton::Primary, true)],
         );
-        assert!(!requested);
+        assert_eq!(requested, cfg!(target_os = "macos"));
         assert_eq!(press.platform_output.cursor_icon, egui::CursorIcon::Default);
         let (_, requested) = toolbar_frame(
             &mut app,
             &ctx,
             vec![egui::Event::PointerMoved(point + vec2(25., 0.))],
         );
-        assert!(requested, "the next deliberate window drag starts normally");
+        assert_eq!(
+            requested,
+            !cfg!(target_os = "macos"),
+            "the next gesture starts exactly once"
+        );
     }
 }
