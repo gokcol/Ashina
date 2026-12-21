@@ -1,6 +1,6 @@
 use mypdf_milestone0::{
     annotations::{
-        self as ann, Annotation, FillPattern, Kind, Markup, Primitive, StrokeStyle, Style,
+        self as ann, Annotation, FillPattern, Gradient, Kind, Markup, Primitive, StrokeStyle, Style,
     },
     convert, fill, viewer,
 };
@@ -144,9 +144,10 @@ fn squiggly_exports_as_native_pdf_markup_and_renders_sharply_after_reload() {
 fn old_style_metadata_defaults_to_solid_fill_and_patterns_survive_history() {
     let mut json = serde_json::to_value(Style::default()).unwrap();
     json.as_object_mut().unwrap().remove("fill_pattern");
+    assert!(json.get("hatch_spacing").is_none() && json.get("gradient").is_none());
     assert_eq!(
-        serde_json::from_value::<Style>(json).unwrap().fill_pattern,
-        FillPattern::Solid
+        serde_json::from_value::<Style>(json).unwrap(),
+        Style::default()
     );
     let mark = Annotation::new(
         0,
@@ -164,6 +165,7 @@ fn old_style_metadata_defaults_to_solid_fill_and_patterns_survive_history() {
     );
     let mut patterned = mark.clone();
     patterned.style.fill_pattern = FillPattern::Crosshatch;
+    patterned.style.hatch_spacing = Some(13.5);
     session.commit(vec![patterned.clone()]).unwrap();
     let saved = session.snapshot_bytes().unwrap();
     assert_eq!(
@@ -174,6 +176,118 @@ fn old_style_metadata_defaults_to_solid_fill_and_patterns_survive_history() {
     assert_eq!(session.annotations, vec![mark]);
     session.redo();
     assert_eq!(session.annotations, vec![patterned]);
+}
+
+#[test]
+fn manual_pitch_is_independent_of_stroke_width_and_auto_matches_legacy_geometry() {
+    let outline = [[0., 0.], [120., 0.], [120., 72.], [0., 72.]];
+    for pattern in FillPattern::ALL.into_iter().filter(|p| p.has_spacing()) {
+        let legacy = fill::paths(&outline, pattern, 2.);
+        assert_eq!(
+            legacy,
+            fill::paths_with_spacing(&outline, pattern, 2., Some(6.))
+        );
+        let sparse = fill::paths_with_spacing(&outline, pattern, 2., Some(12.));
+        assert!(
+            !sparse.is_empty() && sparse.len() < legacy.len(),
+            "{pattern:?}"
+        );
+    }
+    for width in [1., 5.] {
+        let mark = Annotation::new(
+            0,
+            [10., 10., 130., 82.],
+            Kind::Rectangle,
+            Style {
+                width,
+                fill: Some([0.; 3]),
+                fill_pattern: FillPattern::Horizontal,
+                hatch_spacing: Some(12.),
+                ..Default::default()
+            },
+        );
+        let mut centers = vec![];
+        for primitive in ann::primitives(&mark) {
+            if let Primitive::Path {
+                points, fill: true, ..
+            } = primitive
+            {
+                let [_, top, _, bottom] = ann::bounds(&points);
+                centers.push(((top + bottom) / 2.).round() as i32);
+            }
+        }
+        centers.sort_unstable();
+        centers.dedup();
+        assert_eq!(centers, [16, 28, 40, 52, 64, 76]);
+    }
+}
+
+#[test]
+fn sparse_custom_patterns_remain_visible_on_small_objects() {
+    let outline = [[5., 5.], [25., 5.], [25., 15.], [5., 15.]];
+    for pattern in FillPattern::ALL.into_iter().filter(|p| p.has_spacing()) {
+        let paths = fill::paths_with_spacing(&outline, pattern, 2., Some(96.));
+        assert!(!paths.is_empty(), "{pattern:?}");
+        let bounds = ann::bounds(&paths.into_iter().flatten().collect::<Vec<_>>());
+        assert!((bounds[0] + bounds[2] - 30.).abs() < 0.01);
+        assert!((bounds[1] + bounds[3] - 20.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn gradient_renders_in_local_coordinates_after_save_rotation_and_reflection() {
+    let mut mark = Annotation::new(
+        0,
+        [10., 10., 110., 110.],
+        Kind::Rectangle,
+        Style {
+            fill: Some([1., 0., 0.]),
+            fill_pattern: FillPattern::Gradient,
+            gradient: Some(Gradient {
+                end: [0., 0., 1.],
+                angle: 90.,
+            }),
+            opacity: 0.75,
+            ..Default::default()
+        },
+    );
+    for (rotation, flip_y) in [(0., false), (90., false), (90., true)] {
+        mark.rotation = rotation;
+        mark.flip_y = flip_y;
+        let bytes = ann::export(
+            &convert::blank(120., 120.).unwrap(),
+            std::slice::from_ref(&mark),
+        )
+        .unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(ann::load(&doc), vec![mark.clone()]);
+        let (size, pixels) = viewer::render_page(&bytes, 0, 1.).unwrap();
+        for y in [20., 60., 100.] {
+            let [x_px, y_px] = mark.rotated([60., y]).map(|v| v.round() as usize);
+            let index = (y_px * size[0] + x_px) * 4;
+            let rgb = &pixels[index..index + 3];
+            let t = (y - 10.) / 100.;
+            let expected = [1. - t, 0., t].map(|c| (255. * (0.25 + 0.75 * c)).round() as u8);
+            assert!(
+                rgb.iter().zip(expected).all(|(&v, e)| v.abs_diff(e) <= 8),
+                "At {y} with rotation {rotation}, flip {flip_y}: got {rgb:?}, expected {expected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_spacing_or_color_cannot_be_saved() {
+    let mut mark = Annotation::new(0, [0., 0., 100., 100.], Kind::Ellipse, Style::default());
+    for spacing in [0., -3., 97., f32::NAN] {
+        mark.style.hatch_spacing = Some(spacing);
+        assert!(mark.validate().is_err());
+    }
+    mark.style.hatch_spacing = None;
+    for (end, angle) in [([1.1; 3], 90.), ([0.; 3], f32::NAN), ([0.; 3], 361.)] {
+        mark.style.gradient = Some(Gradient { end, angle });
+        assert!(mark.validate().is_err());
+    }
 }
 
 #[test]
@@ -227,13 +341,15 @@ fn pattern_fills_roundtrip_as_vectors_for_rectangles_ovals_and_concave_polygons(
                 })
                 .count();
             assert!(fills >= 1);
-            if fill_pattern != FillPattern::Solid {
+            if fill_pattern.has_spacing() {
                 assert!(fills > 5);
+            } else {
+                assert_eq!(fills, 1);
             }
             marks.push(a);
         }
     }
-    let bytes = ann::export(&convert::blank(600., 385.).unwrap(), &marks).unwrap();
+    let bytes = ann::export(&convert::blank(715., 385.).unwrap(), &marks).unwrap();
     let doc = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(ann::load(&doc), marks);
     for d in doc
@@ -246,7 +362,14 @@ fn pattern_fills_roundtrip_as_vectors_for_rectangles_ovals_and_concave_polygons(
         let stream = doc.dereference(ap).unwrap().1.as_stream().unwrap();
         let operators =
             lopdf::content::Content::decode(&stream.decompressed_content().unwrap()).unwrap();
-        assert!(operators.operations.iter().any(|o| o.operator == "f"));
+        let mark: Annotation =
+            serde_json::from_slice(d.get(b"MyPDFData").unwrap().as_str().unwrap()).unwrap();
+        let paint = if mark.style.fill_pattern == FillPattern::Gradient {
+            "sh"
+        } else {
+            "f"
+        };
+        assert!(operators.operations.iter().any(|o| o.operator == paint));
         assert!(
             !operators.operations.iter().any(|o| o.operator == "Do"),
             "hatches must remain vector artwork"
@@ -285,7 +408,7 @@ fn vector_patterns_are_clipped_to_concave_edges_and_move_with_the_object() {
         [35., 100.],
         [0., 100.],
     ];
-    for pattern in FillPattern::ALL.into_iter().skip(1) {
+    for pattern in FillPattern::ALL.into_iter().filter(|p| p.has_spacing()) {
         let paths = fill::paths(&outline, pattern, 2.);
         assert!(!paths.is_empty());
         assert!(
@@ -314,8 +437,8 @@ fn patterned_geometry_is_bounded_for_very_large_shapes() {
         [100_000., 100_000.],
         [0., 100_000.],
     ];
-    for pattern in FillPattern::ALL.into_iter().skip(1) {
-        let paths = fill::paths(&outline, pattern, 0.1);
+    for pattern in FillPattern::ALL.into_iter().filter(|p| p.has_spacing()) {
+        let paths = fill::paths_with_spacing(&outline, pattern, 0.1, Some(2.));
         assert!(!paths.is_empty());
         assert!(
             paths.len() < 20_000,

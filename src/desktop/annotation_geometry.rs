@@ -2,6 +2,41 @@
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use mypdf_milestone0::annotations;
 
+pub(super) fn paint_path_fill(
+    painter: &egui::Painter,
+    a: &annotations::Annotation,
+    mut points: Vec<annotations::Point2>,
+    transform: impl Fn(annotations::Point2) -> Pos2,
+) {
+    let ink = |rgb| super::editing::color(rgb, a.style.opacity);
+    let Some(axis) = a.gradient_axis(&points) else {
+        let projected: Vec<_> = points.into_iter().map(transform).collect();
+        paint_fill(
+            painter,
+            &projected,
+            ink(a.style.fill.unwrap_or(a.style.color)),
+        );
+        return;
+    };
+    // A linear gradient interpolates exactly across a triangle. Sample before
+    // transforming, so the fill follows the shape through rotation and flips.
+    points.dedup();
+    if points.first() == points.last() {
+        points.pop();
+    }
+    let mut mesh = egui::Mesh::default();
+    for triangle in annotations::triangulate(&points) {
+        let start = mesh.vertices.len() as u32;
+        for p in triangle {
+            mesh.colored_vertex(transform(p), ink(axis.color_at(p)));
+        }
+        mesh.add_triangle(start, start + 1, start + 2);
+    }
+    if !mesh.indices.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 /// Use egui's antialiased boundary for convex shapes. Its filled-path
 /// tessellator assumes convexity, so concave artwork keeps its triangulation.
 pub(super) fn paint_fill(painter: &egui::Painter, points: &[Pos2], ink: Color32) {

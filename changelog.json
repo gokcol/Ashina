@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.6.9",
+      "changes": [
+        "In Draw, select a closed shape and choose Gradient under Fill. Pick start and end colors, swap them or adjust the angle with a live preview.",
+        "Set the distance between hatch lines or dots in points. Choose Auto to match the spacing to the stroke width.",
+        "Save a fill as a reusable style or apply it to several shapes at once. Existing patterns keep their original spacing."
+      ]
+    },
+    {
       "version": "3.6.8",
       "changes": [
         "Keep indentation when editing the start of a line. Keep words together across font and color changes and improve matching for missing PDF fonts.",

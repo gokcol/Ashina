@@ -2,13 +2,13 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. In **3.6.8** (Mac build **291**), right-click a word or long-press it in Read mode to open the same compact menu. Drag either blue handle to adjust the selection, then highlight, copy, translate or add a note.
+**Ashina** is a native PDF reader and editor for macOS and Windows. In **3.6.9** (Mac build **294**), choose **Draw**, select a closed shape, then open **Fill** in the Inspector. Choose two colors and an angle for a gradient, or adjust the spacing between hatch lines or dots.
 
-This release also includes five compression levels with a size preview, configurable tab limits, improved multilingual editing and extra checks for saved files and recovery copies. See the [navigation and save tests](docs/reliability-3.6.7.md) and [text layout and recovery tests](docs/reliability-3.6.8.md).
+The live preview follows your changes. Save a favorite combination as a reusable style, or choose **Auto** to match pattern spacing to the stroke width.
 
-[Ashina 3.6.8 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.6.8) · [Feature guide](FEATURES.md)
+[Ashina 3.6.9 downloads](https://github.com/gokcol/Ashina/releases/tag/v3.6.9) · [Feature guide](FEATURES.md)
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.6.8/Ashina-3.6.8.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.6.9/Ashina-3.6.9.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -16,7 +16,7 @@ Version **3.1.1**, Mac build **244**, is [available for macOS and Windows](https
 
 Version **3.1.0**, Mac build **235**, adds reliable annotation manipulation, font controls for annotation text, and a visual stamp designer with border templates, colors and transparency. It includes configurable touch controls, customizable Home, polished Settings and About, A4 page sizing, image fitting, OCR, table editing, metadata and saving improvements. [Downloads and full release notes](https://github.com/gokcol/Ashina/releases/tag/v3.1.0).
 
-[Ashina on the Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) is the Windows x64 edition. The new Store name is **Ashina PDF Editor**. Existing users can update from the same listing once Microsoft approves the update.
+[Ashina on the Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) is the Windows x64 edition. It uses the name **Ashina PDF Editor** and updates through the same Store listing.
 
 Version **2.4.2**, Mac build **212**, fixes Save and autosave rejecting text boxes that look correct on screen. PDF annotation text now uses the editor’s layout engine and preserves visible overflow without shrinking text. Includes the file insertion and image editing improvements from 2.4.1. [Downloads](https://github.com/gokcol/Ashina/releases/tag/v2.4.2).
 
@@ -62,10 +62,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.6.8) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.6.9) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.6.8-Setup-arm64.exe` or `Ashina-3.6.8-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.6.8-Setup.exe` or `Ashina-3.6.8-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · `Ashina-3.6.9-Setup-arm64.exe` or `Ashina-3.6.9-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · `Ashina-3.6.9-Setup.exe` or `Ashina-3.6.9-windows-x64.zip` for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 

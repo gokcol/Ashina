@@ -1,6 +1,7 @@
 //! Compact, shared appearance controls for native drawings.
 use super::*;
 use ann::FillPattern;
+use mypdf_milestone0::fill;
 
 pub(super) fn supports(kind: &Kind) -> bool {
     matches!(
@@ -17,17 +18,6 @@ pub(super) fn supports(kind: &Kind) -> bool {
             | Kind::RoutedDoubleArrow { .. }
             | Kind::Callout { .. }
             | Kind::Polygon { .. }
-    )
-}
-
-pub(super) fn fills(kind: &Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Rectangle
-            | Kind::Ellipse
-            | Kind::Shape { .. }
-            | Kind::Polygon { closed: true, .. }
-            | Kind::Callout { .. }
     )
 }
 
@@ -120,8 +110,8 @@ pub(super) fn controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Opt
         });
         stroke_styles(ui, &mut style.stroke);
         focus = line_ending_controls(ui, kind, style).or(focus);
-        if fills(kind) {
-            fill_choices(ui, style);
+        if kind.supports_pattern_fill() {
+            focus = fill_choices(ui, style).or(focus);
         }
         // Paint after controls so the preview reflects this frame's changes.
         ui.painter().rect_filled(preview, 7., theme::control());
@@ -139,6 +129,32 @@ pub(super) fn controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Opt
         );
     });
     focus
+}
+
+/// Apply only the controls that changed. A pattern switch also needs a start
+/// color on unfilled group members, even if the preview already had a fill.
+pub(super) fn apply_group_fill(a: &mut Annotation, before: &Style, after: &Style) {
+    if !a.kind.supports_pattern_fill() {
+        return;
+    }
+    let changed_pattern =
+        before.fill_pattern != after.fill_pattern || before.fill.is_none() && after.fill.is_some();
+    if changed_pattern {
+        a.style.fill_pattern = after.fill_pattern;
+    }
+    if before.fill != after.fill || changed_pattern && a.style.fill.is_none() {
+        a.style.fill = after.fill;
+    }
+    if before.hatch_spacing != after.hatch_spacing
+        || changed_pattern && after.fill_pattern.has_spacing()
+    {
+        a.style.hatch_spacing = after.hatch_spacing;
+    }
+    if before.gradient != after.gradient
+        || changed_pattern && after.fill_pattern == FillPattern::Gradient
+    {
+        a.style.gradient = after.gradient;
+    }
 }
 
 fn line_ending_controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Option<egui::Id> {
@@ -224,11 +240,20 @@ fn line_ending_controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Op
     focus
 }
 
-fn fill_choices(ui: &mut egui::Ui, style: &mut Style) {
+pub(in crate::desktop) fn fill_choices(ui: &mut egui::Ui, style: &mut Style) -> Option<egui::Id> {
     ui.horizontal(|ui| {
+        ui.set_min_height(ui::target_size(24.));
         ui.label(RichText::new("Fill").size(12.).color(theme::muted()));
         let mut color = style.fill.unwrap_or(style.color);
-        if ui::color_swatch_sized(ui, &mut color, "Fill color", vec2(24., 24.)) {
+        if style.fill.is_some() && style.fill_pattern == FillPattern::Gradient {
+            let end = style
+                .gradient
+                .unwrap_or_else(|| ann::Gradient::for_start(color))
+                .end;
+            let width = (ui.available_width() - 72.).clamp(20., 112.);
+            let (bar, _) = ui.allocate_exact_size(vec2(width, 8.), egui::Sense::hover());
+            gradient_bar(ui.painter(), bar, color, end);
+        } else if ui::color_swatch_sized(ui, &mut color, "Fill color", vec2(24., 24.)) {
             style.fill = Some(color);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -243,15 +268,58 @@ fn fill_choices(ui: &mut egui::Ui, style: &mut Style) {
             );
         });
     });
-    let width = (ui.available_width() - ui.spacing().item_spacing.x * 5.) / 6.;
-    ui.horizontal(|ui| {
-        for pattern in std::iter::once(None).chain(FillPattern::ALL.into_iter().map(Some)) {
+    fill_tiles(ui, style);
+    let start = style.fill?;
+    match style.fill_pattern {
+        FillPattern::Gradient => gradient_controls(ui, style, start),
+        pattern if pattern.has_spacing() => spacing_controls(ui, style),
+        _ => None,
+    }
+}
+
+fn gradient_bar(painter: &egui::Painter, rect: Rect, start: [f32; 3], end: [f32; 3]) {
+    let radius = rect.height() / 2.;
+    let middle = rect.shrink2(vec2(radius, 0.));
+    let (start, end) = (color(start, 1.), color(end, 1.));
+    painter.circle_filled(middle.left_center(), radius, start);
+    painter.circle_filled(middle.right_center(), radius, end);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(middle.left_top(), start);
+    mesh.colored_vertex(middle.right_top(), end);
+    mesh.colored_vertex(middle.right_bottom(), end);
+    mesh.colored_vertex(middle.left_bottom(), start);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+    painter.rect_stroke(
+        rect,
+        4.,
+        Stroke::new(0.5, theme::line()),
+        egui::StrokeKind::Outside,
+    );
+}
+
+fn fill_tiles(ui: &mut egui::Ui, style: &mut Style) {
+    let count = FillPattern::ALL.len() + 1;
+    let gap = 4.;
+    let columns =
+        (((ui.available_width() + gap) / (ui::target_size(22.) + gap)) as usize).clamp(1, count);
+    let stride = (ui.available_width() + gap) / columns as f32;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (i, pattern) in std::iter::once(None)
+            .chain(FillPattern::ALL.into_iter().map(Some))
+            .enumerate()
+        {
+            let col = (i % columns) as f32;
+            let width = ((col + 1.) * stride).floor() - (col * stride).floor() - gap;
             let label = pattern.map_or("No fill", FillPattern::label);
             let selected = match pattern {
                 None => style.fill.is_none(),
                 Some(pattern) => style.fill.is_some() && style.fill_pattern == pattern,
             };
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 28.), egui::Sense::click());
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(width, ui::target_size(28.)), egui::Sense::click());
             #[cfg(test)]
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::new(("drawing_fill_pattern", label)), rect));
@@ -266,21 +334,30 @@ fn fill_choices(ui: &mut egui::Ui, style: &mut Style) {
                     theme::control()
                 },
             );
-            let inner = rect.shrink2(vec2(5., 6.));
+            if selected || response.has_focus() {
+                ui.painter().rect_stroke(
+                    rect,
+                    5.,
+                    Stroke::new(1.4, theme::accent().gamma_multiply(0.65)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let inner = rect.shrink2(vec2(4., 6.));
             if let Some(pattern) = pattern {
+                let ink = theme_rgb(if selected {
+                    theme::accent()
+                } else {
+                    theme::ink()
+                });
                 let preview_style = Style {
-                    color: if selected {
-                        theme_rgb(theme::accent())
-                    } else {
-                        theme_rgb(theme::ink())
-                    },
+                    color: ink,
                     width: 0.7,
-                    fill: Some(theme_rgb(if selected {
-                        theme::accent()
-                    } else {
-                        theme::ink()
-                    })),
+                    fill: Some(ink),
                     fill_pattern: pattern,
+                    gradient: Some(ann::Gradient {
+                        end: theme_rgb(theme::surface()),
+                        angle: 0.,
+                    }),
                     ..Default::default()
                 };
                 paint(ui.painter(), inner, Kind::Rectangle, preview_style);
@@ -308,16 +385,108 @@ fn fill_choices(ui: &mut egui::Ui, style: &mut Style) {
                     },
                 )
             });
-            if response.on_hover_text(label).clicked() {
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label)
+                .clicked()
+            {
                 if let Some(pattern) = pattern {
                     style.fill_pattern = pattern;
-                    style.fill.get_or_insert(style.color);
+                    let start = *style.fill.get_or_insert(style.color);
+                    if pattern == FillPattern::Gradient {
+                        style
+                            .gradient
+                            .get_or_insert_with(|| ann::Gradient::for_start(start));
+                    }
                 } else {
                     style.fill = None;
                 }
             }
         }
     });
+}
+
+fn spacing_controls(ui: &mut egui::Ui, style: &mut Style) -> Option<egui::Id> {
+    let mut spacing = style
+        .hatch_spacing
+        .unwrap_or_else(|| fill::auto_spacing(style.width));
+    let before = spacing;
+    let mut focus = None;
+    ui.horizontal(|ui| {
+        let button_width = ui::target_size(46.);
+        let width = ui.available_width() - ui.spacing().item_spacing.x - button_width;
+        ui.allocate_ui_with_layout(
+            vec2(width, 0.),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                focus = property_slider(ui, "Spacing", &mut spacing, fill::SPACING, " pt");
+            },
+        );
+        if spacing != before {
+            style.hatch_spacing = Some(spacing);
+        }
+        let automatic = style.hatch_spacing.is_none();
+        let reset = ui.add_sized(
+            vec2(button_width, ui::target_size(28.)),
+            egui::Button::new("Auto").selected(automatic),
+        );
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("drawing_spacing_auto"), reset.rect));
+        if reset
+            .on_hover_text("Match spacing to stroke width")
+            .clicked()
+        {
+            style.hatch_spacing = None;
+        }
+    });
+    focus
+}
+
+fn gradient_controls(
+    ui: &mut egui::Ui,
+    style: &mut Style,
+    mut start: [f32; 3],
+) -> Option<egui::Id> {
+    let mut gradient = style
+        .gradient
+        .unwrap_or_else(|| ann::Gradient::for_start(start));
+    let before = gradient;
+    ui.horizontal_top(|ui| {
+        let swap = ActionButton::new(Icon::Swap, "Swap gradient colors").compact();
+        let side = (ui.available_width() - swap.width(ui) - 2. * ui.spacing().item_spacing.x) / 2.;
+        let stops = |ui: &mut egui::Ui, label: &str, rgb: &mut [f32; 3]| {
+            ui.allocate_ui_with_layout(
+                vec2(side, ui::target_size(32.)),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.;
+                    ui::color_swatch_sized(
+                        ui,
+                        rgb,
+                        &format!("Gradient {}", label.to_lowercase()),
+                        vec2(side, ui::target_size(32.)),
+                    );
+                    ui.label(RichText::new(label).size(11.).color(theme::muted()));
+                },
+            );
+        };
+        stops(ui, "Start", &mut start);
+        let response = ui.add(swap);
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("drawing_gradient_swap"), response.rect));
+        stops(ui, "End", &mut gradient.end);
+        if response.clicked() {
+            std::mem::swap(&mut start, &mut gradient.end);
+        }
+    });
+    let focus = property_slider(ui, "Angle", &mut gradient.angle, 0.0..=360., "°");
+    if gradient != before || style.fill != Some(start) {
+        style.fill = Some(start);
+        style.gradient = Some(gradient);
+    }
+    focus
 }
 
 fn theme_rgb(color: Color32) -> [f32; 3] {
@@ -329,7 +498,7 @@ fn theme_rgb(color: Color32) -> [f32; 3] {
 }
 
 /// Native drawing previews use exactly the same filled paths as the page and PDF.
-fn paint(painter: &egui::Painter, rect: Rect, kind: Kind, style: Style) {
+pub(in crate::desktop) fn paint(painter: &egui::Painter, rect: Rect, kind: Kind, style: Style) {
     let rect = shape_preview_rect(rect, &kind);
     let a = Annotation::new(
         0,
@@ -370,18 +539,7 @@ fn paint(painter: &egui::Painter, rect: Rect, kind: Kind, style: Style) {
                 fill,
             } => {
                 if fill {
-                    let mut mesh = egui::Mesh::default();
-                    for triangle in ann::triangulate(&points) {
-                        let start = mesh.vertices.len() as u32;
-                        for vertex in triangle {
-                            mesh.colored_vertex(
-                                point(vertex),
-                                color(a.style.fill.unwrap_or(a.style.color), a.style.opacity),
-                            );
-                        }
-                        mesh.add_triangle(start, start + 1, start + 2);
-                    }
-                    painter.add(egui::Shape::mesh(mesh));
+                    annotation_geometry::paint_path_fill(&painter, &a, points, point);
                 } else {
                     if closed && let Some(first) = points.first().copied() {
                         points.push(first);
@@ -988,6 +1146,38 @@ mod tests {
                 frame(&mut style, pointer(rect.center(), false));
                 assert_eq!(style.fill_pattern, pattern);
                 assert!(style.fill.is_some());
+                if matches!(pattern, FillPattern::Crosshatch | FillPattern::Gradient) {
+                    frame(&mut style, vec![]);
+                    let click = |style: &mut Style, id| {
+                        let rect = ctx.data(|d| d.get_temp::<Rect>(id)).unwrap();
+                        assert!(
+                            rect.left() >= preview.left() && rect.right() <= preview.right() + 0.1
+                        );
+                        frame(style, pointer(rect.center(), true));
+                        frame(style, pointer(rect.center(), false));
+                    };
+                    if pattern == FillPattern::Crosshatch {
+                        click(
+                            &mut style,
+                            egui::Id::new(("drawing_property_slider", "Spacing")),
+                        );
+                        assert!(style.hatch_spacing.is_some_and(|s| s > 40. && s < 60.));
+                        click(&mut style, egui::Id::new("drawing_spacing_auto"));
+                        assert_eq!(style.hatch_spacing, None);
+                    } else {
+                        click(
+                            &mut style,
+                            egui::Id::new(("drawing_property_slider", "Angle")),
+                        );
+                        let start = style.fill.unwrap();
+                        let gradient = style.gradient.unwrap();
+                        assert!((gradient.angle - 180.).abs() <= 5.);
+                        click(&mut style, egui::Id::new("drawing_gradient_swap"));
+                        assert_eq!(style.fill, Some(gradient.end));
+                        assert_eq!(style.gradient.unwrap().end, start);
+                        assert_eq!(style.gradient.unwrap().angle, gradient.angle);
+                    }
+                }
             }
             let none = ctx
                 .data(|d| d.get_temp::<Rect>(egui::Id::new(("drawing_fill_pattern", "No fill"))))
@@ -1423,6 +1613,43 @@ mod tests {
     }
 
     #[test]
+    fn group_fill_changes_reach_unfilled_shapes_and_leave_open_lines_alone() {
+        let before = Style {
+            fill: Some([1., 0., 0.]),
+            ..Default::default()
+        };
+        let gradient = Style {
+            fill_pattern: FillPattern::Gradient,
+            gradient: Some(ann::Gradient {
+                end: [0., 0., 1.],
+                angle: 60.,
+            }),
+            ..before.clone()
+        };
+        for tool in [Tool::Rectangle, Tool::Ellipse, Tool::Polygon, Tool::Line] {
+            let mut a = Annotation::new(
+                0,
+                [0., 0., 50., 50.],
+                tool_kind(tool).unwrap(),
+                Style::default(),
+            );
+            apply_group_fill(&mut a, &before, &gradient);
+            if tool == Tool::Line {
+                assert_eq!(a.style, Style::default());
+            } else {
+                assert_eq!(a.style, gradient);
+                let hatched = Style {
+                    fill_pattern: FillPattern::Diagonal,
+                    hatch_spacing: Some(14.),
+                    ..gradient.clone()
+                };
+                apply_group_fill(&mut a, &gradient, &hatched);
+                assert_eq!(a.style, hatched);
+            }
+        }
+    }
+
+    #[test]
     fn patterns_are_limited_to_closed_native_drawings() {
         for kind in [
             Kind::Text {
@@ -1438,8 +1665,8 @@ mod tests {
         ] {
             assert!(!supports(&kind));
         }
-        assert!(!fills(&tool_kind(Tool::Arrow).unwrap()));
-        assert!(!fills(&tool_kind(Tool::Pen).unwrap()));
-        assert!(fills(&tool_kind(Tool::Polygon).unwrap()));
+        assert!(!tool_kind(Tool::Arrow).unwrap().supports_pattern_fill());
+        assert!(!tool_kind(Tool::Pen).unwrap().supports_pattern_fill());
+        assert!(tool_kind(Tool::Polygon).unwrap().supports_pattern_fill());
     }
 }
