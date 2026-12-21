@@ -37,6 +37,16 @@ class BenchmarkTests(unittest.TestCase):
                     self.assertEqual(baseline["host"]["counts"], perf.FRAME_COUNTS)
                 self.assertEqual(baseline["summary"], perf.compare(baseline["samples"], workload=workload))
 
+    def test_drawing_reports_require_both_timings(self):
+        def compare(timings):
+            samples = [dict(base=timings.copy(), candidate=timings.copy()) for _ in range(5)]
+            return perf.compare(samples, workload=perf.DRAWING_WORKLOAD)
+
+        self.assertEqual(set(compare({"selection_us": 300, "paint_paths_us": 150})), perf.DRAWING_FIELDS)
+        for field in perf.DRAWING_FIELDS:
+            with self.assertRaises(ValueError):
+                compare({field: 150})
+
     def test_scan_pairs_skip_warmup_and_require_a_complete_correct_run(self):
         output = ("pages=1000 input_bytes=27830866 loaded_ms=42\nfirst_raster_ms=65\n"
                   "indexed=1000 rendered=40 closed_ms=800\n" + OK)

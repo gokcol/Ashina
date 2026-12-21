@@ -166,6 +166,8 @@ def frame_p95(output):
     return result
 
 
+DRAWING_WORKLOAD = "dense_fill_interaction_cost"
+DRAWING_FIELDS = {"selection_us", "paint_paths_us"}
 SCAN_WORKLOAD = "thousand_distinct_scans"
 FRAME_WORKLOAD = "desktop_frames_p95"
 SCAN_FIELDS = {"loaded_ms", "first_raster_ms", "closed_ms"}
@@ -200,6 +202,8 @@ def compare(pairs, *, workload="cpu"):
     fields = pairs[0]["base"].keys()
     if workload == FRAME_WORKLOAD:
         expected = FRAME_COUNTS.keys()
+    elif workload == DRAWING_WORKLOAD:
+        expected = DRAWING_FIELDS
     elif workload == SCAN_WORKLOAD:
         expected = SCAN_FIELDS
     elif workload == "cpu":
