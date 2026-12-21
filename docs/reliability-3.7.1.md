@@ -2,7 +2,7 @@
 
 ## Mac window movement
 
-Mac build 298 supersedes test build 297. The measurements below come from 297. The follow-up fixes the handoff from the tab bar to macOS. It retains the original press and waits for the physical release before disabling native window movement again.
+Mac build 299 supersedes test builds 297 and 298. The measurements below come from 297. The follow-up fixes the handoff from the tab bar to macOS. It retains the original press and waits for the physical release before disabling native window movement again. Build 299 starts tracking at the initial press and removes the timed fallback that made the first movement jump.
 
 The automated checks cover the logo, title, empty tab strip, buttons, tab reordering, menus, full screen, a missing mouse-up event, a declined handoff and fresh touch samples at different scale settings. To check a physical Mac, drag the logo and empty strip, release outside the window, then drag a document tab. Only the last gesture should reorder tabs. Repeat after leaving full screen.
 
