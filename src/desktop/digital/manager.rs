@@ -1732,7 +1732,7 @@ impl DigitalState {
                             {
                                 *action = Some(Action::RemoveArtworkBackground(
                                     id.clone(),
-                                    asset.clone(),
+                                    Box::new(asset.clone()),
                                 ));
                             }
                         });
