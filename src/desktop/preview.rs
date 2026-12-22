@@ -3226,10 +3226,16 @@ fn home_performance_preview() {
     for (name, size) in [
         ("performance", vec2(1200., 820.)),
         ("performance-small", vec2(720., 480.)),
+        ("performance-dark", vec2(960., 740.)),
     ] {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        ctx.set_theme(if name.ends_with("-dark") {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
         let mut preview = Preview {
             size: Some(size),
             ..Default::default()
@@ -3300,6 +3306,18 @@ fn home_performance_preview() {
             }
             preview.settle(&mut app, &ctx);
             assert!(app.memory.performance.is_some());
+            if suffix.is_empty() {
+                let first = preview.capture(&mut app, &ctx);
+                preview.save(&ctx, first, &root.join(format!("{name}-first.png")));
+                app.memory
+                    .performance
+                    .as_mut()
+                    .unwrap()
+                    .seed_preview_trend(&[
+                        70, 74, 77, 77, 75, 85, 87, 89, 101, 100, 94, 89, 93, 95, 96, 107, 108,
+                        102, 97, 98,
+                    ]);
+            }
             let output = preview.capture(&mut app, &ctx);
             preview.save(&ctx, output, &root.join(format!("{name}{suffix}.png")));
         }

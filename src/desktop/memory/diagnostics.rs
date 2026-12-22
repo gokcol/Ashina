@@ -2,12 +2,31 @@
 //! files, or clone a PDF to measure it. Cache only labels and byte counts.
 use super::*;
 
-const INTERVAL: Duration = Duration::from_secs(15);
+pub(super) const INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub(in crate::desktop) struct Panel {
     shared: bool,
     snapshot: Option<Snapshot>,
+    history: charts::History,
+}
+
+#[cfg(test)]
+impl Panel {
+    // Exercise a full chart in the screenshot test without waiting five minutes.
+    pub(in crate::desktop) fn seed_preview_trend(&mut self, levels: &[u64]) {
+        let sample = self.snapshot.as_ref().unwrap();
+        let Some(total) = sample.process.total else {
+            return;
+        };
+        self.history = charts::History::default();
+        for (i, &level) in levels.iter().enumerate() {
+            let age = INTERVAL * (levels.len() - i) as u32;
+            self.history
+                .push(sample.sampled - age, Some(total * level / 100));
+        }
+        self.history.push(sample.sampled, Some(total));
+    }
 }
 
 struct Snapshot {
@@ -175,7 +194,7 @@ impl Snapshot {
     }
 }
 
-fn amount(bytes: u64) -> String {
+pub(super) fn amount(bytes: u64) -> String {
     match bytes {
         0 => "0".into(),
         1..=1048575 => format!("{} KiB", bytes.div_ceil(1024)),
@@ -209,16 +228,18 @@ impl Viewer {
         {
             panel.snapshot = None;
         }
-        let snapshot = panel
-            .snapshot
-            .get_or_insert_with(|| Snapshot::sample(&mut self.tabs, ctx, device));
+        let snapshot = panel.snapshot.get_or_insert_with(|| {
+            let snapshot = Snapshot::sample(&mut self.tabs, ctx, device);
+            panel.history.push(snapshot.sampled, snapshot.process.total);
+            snapshot
+        });
         ctx.request_repaint_after(INTERVAL.saturating_sub(snapshot.sampled.elapsed()));
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("home_performance"))
             .backdrop_color(Color32::from_black_alpha(64))
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
-                ui.set_width(ui::dialog_width(ctx, 700.));
+                ui.set_width(ui::dialog_width(ctx, 720.));
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(23., 23.), egui::Sense::hover());
                     ui::draw_icon(ui.painter(), rect, Icon::Performance, theme::accent());
@@ -231,8 +252,8 @@ impl Viewer {
                     });
                 });
                 ui.add_space(8.);
-                summary(ui, snapshot);
-                ui.add_space(12.);
+                summary(ui, snapshot, &panel.history);
+                ui.add_space(6.);
                 let pdf_label = format!("Open PDFs ({})", snapshot.rows.len());
                 if let Some(choice) = ui::segmented(
                     ui,
@@ -242,8 +263,18 @@ impl Viewer {
                     panel.shared = choice == 1;
                 }
                 ui.add_space(4.);
+                // Reserve the same body height for both views so switching
+                // tabs keeps the controls under the pointer.
+                let offset = ui.cursor().top() - ui.min_rect().top();
+                let available = (ctx.content_rect().height() - offset - 84.).max(72.);
+                let rows = snapshot.rows.len().min(6) as f32 * 54.;
+                let table_chrome = 82.; // Column headers, separators and footer
+                let body = available.min((rows + table_chrome).max(300.));
+                ui.set_min_height(body);
                 if panel.shared {
-                    shared_details(ui, snapshot);
+                    ui::dialog_body(ui, "performance_shared", body, |ui| {
+                        shared_details(ui, snapshot)
+                    });
                     return;
                 }
                 if snapshot.rows.is_empty() {
@@ -253,7 +284,7 @@ impl Viewer {
                 columns(ui, None, 0);
                 ui.separator();
                 let max = snapshot.rows[0].total().max(1);
-                let height = (ctx.content_rect().height() - 336.).clamp(80., 360.);
+                let height = (body - table_chrome).max(56.);
                 ui::dialog_body(ui, "performance_rows", height, |ui| {
                     for row in &snapshot.rows {
                         columns(ui, Some(row), max);
@@ -274,33 +305,77 @@ impl Viewer {
     }
 }
 
-fn summary(ui: &mut egui::Ui, snapshot: &Snapshot) {
+fn summary(ui: &mut egui::Ui, snapshot: &Snapshot, history: &charts::History) {
     let process_label = if cfg!(windows) {
         "Ashina working set"
     } else {
         "Ashina memory"
     };
     egui::Frame::new()
-        .fill(theme::accent_soft())
-        .corner_radius(12)
-        .inner_margin(12.)
+        .fill(theme::home_card())
+        .corner_radius(14)
+        .inner_margin(14.)
         .show(ui, |ui| {
-            ui.columns(3, |cells| {
-                for (cell, (label, value)) in cells.iter_mut().zip([
-                    (process_label, snapshot.process.total),
-                    ("Open PDFs · est.", Some(snapshot.pdf_total)),
-                    ("Shared & other · est.", snapshot.shared_total()),
-                ]) {
-                    cell.label(RichText::new(label).size(12.).color(theme::muted()));
-                    cell.label(
-                        RichText::new(value.map(amount).unwrap_or_else(|| "—".into()))
-                            .strong()
-                            .size(18.)
-                            .color(theme::ink()),
-                    );
+            let width = ui.available_width();
+            let split = width >= 550.;
+            ui.spacing_mut().item_spacing = vec2(16., 4.);
+            ui.spacing_mut().interact_size.y = 20.;
+            ui.horizontal(|ui| {
+                if width >= 310. {
+                    charts::ring(ui, snapshot.pdf_total, snapshot.process.total);
+                }
+                let legend_width = if split {
+                    (width * 0.39).clamp(226., 260.)
+                } else {
+                    ui.available_width()
+                };
+                ui.vertical(|ui| {
+                    ui.set_width(legend_width);
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(process_label).size(13.).color(theme::ink()));
+                        right_amount(ui, snapshot.process.total, 18.);
+                    });
+                    ui.add_space(3.);
+                    for (label, value, color) in [
+                        (
+                            "Open PDFs · est.",
+                            Some(snapshot.pdf_total),
+                            charts::pdf_color(),
+                        ),
+                        (
+                            "Shared & other · est.",
+                            snapshot.shared_total(),
+                            charts::shared_color(),
+                        ),
+                    ] {
+                        ui.horizontal(|ui| {
+                            charts::dot(ui, color);
+                            ui.label(RichText::new(label).size(12.).color(theme::muted()));
+                            right_amount(ui, value, 13.);
+                        });
+                    }
+                });
+                if split {
+                    ui.separator();
+                    history.plot(ui);
                 }
             });
+            if !split {
+                ui.add_space(4.);
+                history.plot(ui);
+            }
         });
+}
+
+fn right_amount(ui: &mut egui::Ui, bytes: Option<u64>, size: f32) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.label(
+            RichText::new(bytes.map(amount).unwrap_or_else(|| "—".into()))
+                .font(ui::strong(ui, size))
+                .color(theme::ink()),
+        );
+    });
 }
 
 fn shared_details(ui: &mut egui::Ui, snapshot: &Snapshot) {
@@ -308,80 +383,89 @@ fn shared_details(ui: &mut egui::Ui, snapshot: &Snapshot) {
     let total = snapshot.shared_total();
     let remaining = data.remaining(total);
     let scale = total.filter(|&bytes| bytes > 0 && remaining.is_some());
-    let height = (ui.ctx().content_rect().height() - 242.).max(80.);
-    ui::dialog_body(ui, "performance_shared", height, |ui| {
-        ui.spacing_mut().item_spacing.x = 40.;
-        detail_pair(
-            ui,
-            [
-                ("Interface fonts", Some(data.ui_fonts)),
-                ("PDF & editing fonts", data.pdf_fonts),
-            ],
-            scale,
-        );
-        detail_pair(
-            ui,
-            [
-                ("Text rendering cache", Some(data.glyphs)),
-                ("Home thumbnails", Some(data.thumbnails)),
-            ],
-            scale,
-        );
-        detail_pair(
-            ui,
-            [
-                ("Tool images & previews", Some(data.images)),
-                ("Unattributed", remaining),
-            ],
-            scale,
-        );
-        let note = if data.pdf_fonts.is_none() {
-            "Font data is busy. Missing estimates will be retried on the next refresh."
-        } else if remaining.is_none() {
-            "The system total is unavailable or smaller than the estimates. Graphics memory can be counted separately by the system."
-        } else {
-            "Unattributed memory can include window buffers, temporary work and memory held for reuse."
-        };
-        ui.label(RichText::new(note).size(12.).color(theme::muted()));
-        if let Some(details) = snapshot.process.details {
-            ui.separator();
-            ui.strong("Whole app · includes PDFs");
-            detail_pair(ui, details, None);
-            ui.label(RichText::new("These readings overlap the estimates above. A dash means a reading is unavailable.").size(12.).color(theme::muted()));
-        }
-    });
-}
-
-fn detail_pair(ui: &mut egui::Ui, entries: [(&str, Option<u64>); 2], scale: Option<u64>) {
-    let columns = if ui.available_width() < 535. { 1 } else { 2 };
-    for row in entries.chunks(columns) {
-        ui.columns(columns, |cells| {
-            for (cell, (label, bytes)) in cells.iter_mut().zip(row) {
-                cell.spacing_mut().item_spacing.x = 6.;
-                let line = cell
-                    .horizontal(|ui| {
-                        ui.label(*label);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(bytes.map(amount).unwrap_or_else(|| "—".into()))
-                                    .strong()
-                                    .color(theme::ink()),
-                            );
-                        });
-                    })
-                    .response
-                    .rect;
-                if let (Some(total), Some(bytes)) = (scale, bytes) {
-                    let mut bar = Rect::from_min_size(
-                        line.left_bottom() - vec2(0., 2.),
-                        vec2(line.width(), 3.),
+    let mut categories = [
+        ("Interface fonts", Some(data.ui_fonts)),
+        ("PDF & editing fonts", data.pdf_fonts),
+        ("Text rendering cache", Some(data.glyphs)),
+        ("Home thumbnails", Some(data.thumbnails)),
+        ("Tool images & previews", Some(data.images)),
+        ("Unattributed", remaining),
+    ];
+    categories.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+    ui.spacing_mut().item_spacing.y = 4.;
+    for (name, value) in categories {
+        ui.horizontal(|ui| {
+            let width = ui.available_width();
+            let label = if width >= 450. {
+                164.
+            } else {
+                (width - 98.).min(164.)
+            };
+            ui.allocate_ui_with_layout(
+                vec2(label, 22.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(label);
+                    ui.add(egui::Label::new(name).truncate());
+                },
+            );
+            if let (Some(total), Some(bytes)) = (scale, value)
+                && width >= 380.
+            {
+                let (bar, _) = ui.allocate_exact_size(
+                    vec2((width - label - 158.).max(1.), 9.),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(bar, 4., theme::track());
+                let w = bar.width() * (bytes as f32 / total as f32);
+                if w > 0. {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(bar.min, vec2(w, bar.height())),
+                        4.,
+                        charts::shared_color(),
                     );
-                    cell.painter().rect_filled(bar, 1.5, theme::track());
-                    bar.set_width(bar.width() * (*bytes as f32 / total as f32));
-                    cell.painter().rect_filled(bar, 1.5, theme::accent());
                 }
+                ui.allocate_ui_with_layout(
+                    vec2(46., 22.),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(46.);
+                        ui.label(
+                            RichText::new(charts::percent(bytes, total))
+                                .size(12.)
+                                .color(theme::muted()),
+                        );
+                    },
+                );
             }
+            right_amount(ui, value, 13.);
         });
+    }
+    let note = if data.pdf_fonts.is_none() {
+        "Font data is busy. Missing estimates will be retried on the next refresh."
+    } else if remaining.is_none() {
+        "The system total is unavailable or smaller than the estimates. Graphics memory can be counted separately by the system."
+    } else {
+        "Unattributed memory can include window buffers, temporary work and memory held for reuse."
+    };
+    ui.label(RichText::new(note).size(12.).color(theme::muted()));
+    if let Some(details) = snapshot.process.details {
+        ui.separator();
+        ui.strong("Whole app · includes PDFs");
+        let columns = if ui.available_width() < 535. { 1 } else { 2 };
+        ui.spacing_mut().item_spacing.x = 36.;
+        for row in details.chunks(columns) {
+            ui.columns(columns, |cells| {
+                for (cell, &(label, bytes)) in cells.iter_mut().zip(row) {
+                    cell.spacing_mut().item_spacing.x = 6.;
+                    cell.horizontal(|ui| {
+                        ui.label(label);
+                        right_amount(ui, bytes, 13.);
+                    });
+                }
+            });
+        }
+        ui.label(RichText::new("These readings overlap the estimates above. A dash means a reading is unavailable.").size(12.).color(theme::muted()));
     }
 }
 
@@ -409,18 +493,11 @@ fn columns(ui: &mut egui::Ui, row: Option<&Row>, max: usize) {
                                 ui.label(RichText::new(row.state).size(11.).color(theme::muted()));
                             },
                         );
-                        let (r, _) = ui.allocate_exact_size(
-                            vec2((name - 74.).max(1.), 4.),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().rect_filled(r, 2, theme::track());
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(
-                                r.min,
-                                vec2(r.width() * row.total() as f32 / max as f32, r.height()),
-                            ),
-                            2,
-                            theme::accent(),
+                        charts::stacked_bar(
+                            ui,
+                            name - 74.,
+                            [row.document, row.text, row.images],
+                            max,
                         );
                     });
                 },
@@ -456,6 +533,10 @@ fn columns(ui: &mut egui::Ui, row: Option<&Row>, max: usize) {
                 |ui| {
                     ui.set_width(col);
                     ui.label(label);
+                    if row.is_none() && i < 3 {
+                        ui.add_space(5.);
+                        charts::dot(ui, charts::parts()[i]);
+                    }
                 },
             );
         }
@@ -465,6 +546,23 @@ fn columns(ui: &mut egui::Ui, row: Option<&Row>, max: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn performance_reuses_the_sample_across_repaints_and_view_changes() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.memory.performance = Some(Panel::default());
+        let mut first = None;
+        for shared in [false, false, true, false] {
+            app.memory.performance.as_mut().unwrap().shared = shared;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                app.performance_window(ctx, None)
+            });
+            let panel = app.memory.performance.as_ref().unwrap();
+            let current = panel.snapshot.as_ref().unwrap().sampled;
+            assert_eq!(current, *first.get_or_insert(current));
+        }
+    }
 
     #[test]
     fn performance_refreshes_at_fifteen_seconds_or_when_tab_count_changes() {
