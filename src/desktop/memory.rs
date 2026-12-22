@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 mod charts;
 mod diagnostics;
-mod process;
+pub(super) mod process;
 
 const QUIET: Duration = Duration::from_secs(8);
 const SLEEP: Duration = Duration::from_secs(12);

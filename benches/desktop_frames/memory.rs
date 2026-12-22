@@ -110,7 +110,13 @@ impl eframe::App for Window {
             "incomplete memory workload"
         );
         self.app.update(ctx, frame);
-        let bytes = memory::footprint().expect("process memory unavailable");
+        // Sample the same total as Performance, skipping the Mac heap and
+        // graphics breakdown in this per-frame probe.
+        #[cfg(target_os = "macos")]
+        let total = memory::process::footprint();
+        #[cfg(windows)]
+        let total = memory::process::read(None).total;
+        let bytes = total.expect("process memory unavailable");
         self.high = self.high.max(bytes);
         let elapsed = self.since.elapsed();
         let mut wait = Duration::from_millis(10);
