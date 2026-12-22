@@ -62,6 +62,16 @@ impl MacDrag {
         };
         // SAFETY: The borrowed AppKit handle keeps the NSView alive during this call.
         let window = unsafe { appkit.ns_view.cast::<NSView>().as_ref() }.window()?;
+        // The benchmark has a real title bar above the document strip and
+        // filters physical input from the canvas. Leave its title bar to AppKit.
+        #[cfg(test)]
+        if !window
+            .styleMask()
+            .contains(objc2_app_kit::NSWindowStyleMask::FullSizeContentView)
+        {
+            debug_assert!(window.isMovable());
+            return None;
+        }
         window.setMovable(false);
         window.setMovableByWindowBackground(false);
 

@@ -408,3 +408,81 @@ fn run_tab_stress(count: usize) {
         "documents_closed={count} minutes_simulated=120 textures_released={released} sources_retained=0"
     );
 }
+
+#[test]
+fn memory_sleep_protects_current_and_compared_tabs_and_keeps_edits() {
+    use mypdf_milestone0::annotations::{Annotation, Kind};
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    for i in 0..3 {
+        app.open_memory(
+            format!("tab-{i}.pdf").into(),
+            content::edit_benchmark::load_pdf::report(2, 80),
+            &ctx,
+        );
+    }
+    until(&mut app, &ctx, |a| {
+        a.tabs.iter().all(|t| t.index_done && t.pending.is_empty())
+    });
+    let now = Instant::now();
+    let tab = &mut app.tabs[0];
+    tab.page = 1;
+    tab.scale = 1.45;
+    tab.query = "Synthetic".into();
+    let text = tab.text[0].clone().unwrap();
+    let session = tab.session.as_mut().unwrap();
+    session
+        .commit(vec![Annotation::new(
+            1,
+            [10., 20., 60., 70.],
+            Kind::Rectangle,
+            Default::default(),
+        )])
+        .unwrap();
+    let source = session.source.clone();
+    let revision = session.revision();
+    let key = RasterKey {
+        page: 1,
+        scale: 145,
+        thumbnail: false,
+    };
+    tab.pending.insert(key);
+    let pick = |i: usize| comparison::Pick::Tab(app.tabs[i].id);
+    app.start_compare(pick(1), pick(2), &ctx);
+    app.prepare_memory(&ctx, now);
+    let later = now + Duration::from_secs(30);
+    app.prepare_memory(&ctx, later);
+    assert!(matches!(
+        app.tabs[0].visibility,
+        memory::Visibility::Hidden(_)
+    ));
+    app.tabs[0].pending.remove(&key);
+    app.prepare_memory(&ctx, later);
+    assert!(matches!(
+        app.tabs[0].visibility,
+        memory::Visibility::Sleeping
+    ));
+    assert!(
+        app.tabs[1..]
+            .iter()
+            .all(|t| matches!(t.visibility, memory::Visibility::Visible))
+    );
+    app.comparison = None;
+    app.active = 0;
+    app.prepare_memory(&ctx, later);
+    let tab = &mut app.tabs[0];
+    assert!(matches!(tab.visibility, memory::Visibility::Visible));
+    assert!(Arc::ptr_eq(tab.text[0].as_ref().unwrap(), &text));
+    assert_eq!(
+        (tab.page, tab.scale, tab.query.as_str()),
+        (1, 1.45, "Synthetic")
+    );
+    let session = tab.session.as_mut().unwrap();
+    assert!(Arc::ptr_eq(&session.source, &source));
+    assert!(session.dirty() && session.can_undo());
+    assert_eq!(session.revision(), revision);
+    session.undo();
+    assert!(session.annotations.is_empty());
+    session.redo();
+    assert_eq!(session.annotations.len(), 1);
+}

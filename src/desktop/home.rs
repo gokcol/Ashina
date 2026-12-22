@@ -315,14 +315,14 @@ impl Viewer {
                         ui.horizontal(|ui| {
                             home_heading(ui);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                home_customize(ui, &mut self.home);
+                                home_customize(ui, &mut self.home); self.performance_button(ui);
                                 home_search(ui, &mut self.home, 210.);
                             });
                         });
                     } else {
                         ui.horizontal(|ui| {
                             home_heading(ui);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { home_customize(ui, &mut self.home); });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { home_customize(ui, &mut self.home); self.performance_button(ui); });
                         });
                         ui.add_space(10.);
                         home_search(ui, &mut self.home, ui.available_width());
@@ -398,6 +398,7 @@ impl Viewer {
             self.home_action(action, ctx);
         }
         self.home_import_window(ctx);
+        self.performance_window(ctx);
     }
     fn home_action(&mut self, action: HomeAction, ctx: &egui::Context) {
         match action {
@@ -1329,6 +1330,40 @@ mod tests {
                 ],
             );
         }
+    }
+    #[test]
+    fn home_performance_does_not_wake_or_edit_open_pdfs() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        home_click(&mut app, &ctx, "Performance");
+        home_control(
+            &mut app,
+            &ctx,
+            "Open a PDF to see its estimated memory use here.",
+        );
+        home_click(&mut app, &ctx, "Close performance");
+        assert!(app.memory.performance.is_none());
+        app.new_blank(&ctx);
+        wait_for(&mut app, &ctx, |a| {
+            a.tabs[0].index_done && a.tabs[0].pending.is_empty()
+        });
+        let revision = app.tabs[0].session.as_ref().unwrap().revision();
+        app.show_home();
+        app.prepare_memory(&ctx, Instant::now());
+        app.prepare_memory(&ctx, Instant::now() + Duration::from_secs(30));
+        home_click(&mut app, &ctx, "Performance");
+        home_control(&mut app, &ctx, "Sleeping");
+        let name = app.tabs[0].name();
+        home_control(&mut app, &ctx, &name);
+        home_click(&mut app, &ctx, "Close performance");
+        assert!(app.memory.performance.is_none());
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+        assert!(matches!(
+            app.tabs[0].visibility,
+            memory::Visibility::Sleeping
+        ));
+        assert!(app.tabs[0].pending.is_empty());
     }
     #[test]
     fn home_opens_script_library_without_a_document() {

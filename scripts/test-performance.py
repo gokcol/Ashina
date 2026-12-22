@@ -62,6 +62,23 @@ class BenchmarkTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     perf.scan_pairs(programs, 1)
 
+    def test_native_memory_comparisons_require_complete_matching_runs(self):
+        programs = dict(base="old", candidate="new")
+        output = "backend=Metal arch=aarch64\nscale=2\n" + " ".join(
+            f"{k}=2000" for k in perf.MEMORY_FIELDS)
+        with patch.object(perf.subprocess, "check_output", return_value=output):
+            host = {}
+            data = perf.memory_pairs(programs, 5, host)
+            self.assertEqual(host, dict(arch="aarch64", backend="Metal", scale=2))
+            self.assertEqual(perf.compare(data, workload=perf.MEMORY_WORKLOAD)["idle_bytes"]["status"], "ok")
+        for invalid in [output + " idle_bytes=2", output.replace("resume_us=", ""),
+                        output.replace("scale=2", "scale=1"), output.replace("Metal", "Dx12"),
+                        output.replace("idle_bytes=2000", "idle_bytes=3000"),
+                        output.replace("home_bytes=2000", "home_bytes=0")]:
+            with patch.object(perf.subprocess, "check_output", side_effect=[output, invalid]):
+                with self.assertRaises(ValueError):
+                    perf.memory_pairs(programs, 1, {})
+
     def test_window_series_rejects_missing_duplicate_and_invalid_frames(self):
         output = "".join(f"{k} n={n} p50=10 p95=22 p99=30 max=40 over_60hz_budget=0\n"
                          for k, n in perf.FRAME_COUNTS.items())

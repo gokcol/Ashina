@@ -12,6 +12,10 @@ pub(super) struct Locked {
     rx: Option<mpsc::Receiver<Result<security::Opened, String>>>,
 }
 impl Locked {
+    pub(super) fn byte_len(&self) -> usize {
+        self.encrypted.len()
+    }
+
     pub fn new(encrypted: Arc<[u8]>) -> Self {
         Self {
             encrypted,

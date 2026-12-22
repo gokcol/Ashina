@@ -3217,3 +3217,89 @@ fn automation_preview_opens_an_independent_unsaved_tab() {
         assert!(app.tabs[..app.active].iter().all(|t| t.path != copy.path));
     }
 }
+
+#[test]
+#[ignore = "Renders Home performance with synthetic documents"]
+fn home_performance_preview() {
+    let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").expect("Set MYPDF_PREVIEW_DIR"));
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, size) in [
+        ("performance", vec2(1200., 820.)),
+        ("performance-small", vec2(720., 480.)),
+    ] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let mut preview = Preview {
+            size: Some(size),
+            ..Default::default()
+        };
+        for (i, name) in [
+            "Project brief",
+            "Site plans",
+            "Annual review of operating expenses and revenue projections",
+            "Research notes",
+            "Appendix",
+            "Field survey",
+            "Proposal",
+            "Schedule",
+        ]
+        .iter()
+        .enumerate()
+        {
+            app.open_memory(
+                format!("{name}.pdf").into(),
+                content::edit_benchmark::load_pdf::report(6, (i as u32 + 1) * 280),
+                &ctx,
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            preview.capture(&mut app, &ctx);
+            if app
+                .tabs
+                .iter()
+                .all(|tab| tab.index_done && tab.pending.is_empty())
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.show_home();
+        preview.settle(&mut app, &ctx);
+        let output = preview.capture(&mut app, &ctx);
+        let r = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Performance"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let pos = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
+        for pressed in [true, false] {
+            preview.capture_with(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        preview.settle(&mut app, &ctx);
+        assert!(app.memory.performance.is_some());
+        let output = preview.capture(&mut app, &ctx);
+        preview.save(&ctx, output, &root.join(format!("{name}.png")));
+    }
+}

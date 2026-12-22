@@ -34,6 +34,7 @@ mod mac_touch;
 #[cfg(target_os = "macos")]
 mod mac_updater;
 mod manipulation;
+mod memory;
 mod menu;
 mod navigate;
 mod navigation_editor;
@@ -131,6 +132,7 @@ struct Tab {
     has_destination: bool,
     disk_fingerprint: Option<mypdf_milestone0::file_save::Fingerprint>,
     worker: Worker,
+    visibility: memory::Visibility,
     bytes: Option<Arc<[u8]>>,
     pages: Vec<PageSize>,
     signed: bool,
@@ -444,6 +446,7 @@ pub struct Viewer {
     zen: Option<zen::Zen>,
     details: details::DetailsState,
     reading_memory: reading::Memory,
+    memory: memory::Activity,
     workspace: workspace::State,
     review: review::State,
     navigation_editor: Option<navigation_editor::Draft>,
@@ -537,6 +540,7 @@ impl Viewer {
             zen: None,
             details: details::DetailsState::new(),
             reading_memory: Default::default(),
+            memory: Default::default(),
             workspace: workspace::State::new(),
             review: review::State::default(),
             navigation_editor: None,
@@ -599,6 +603,7 @@ impl Viewer {
             disk_fingerprint: None,
             path,
             worker,
+            visibility: Default::default(),
             bytes: source,
             pages: vec![],
             signed: false,
@@ -1263,6 +1268,7 @@ impl Viewer {
                             tab.document_layout_key = None;
                             tab.workspace_view = None;
                         }
+                        tab.visibility = Default::default();
                         tab.text.resize_with(pages.len(), || None);
                         tab.pages = pages;
                         if tab.session.is_none() && !capabilities.encrypted {
@@ -2580,7 +2586,7 @@ impl Viewer {
                         && view.contains(pos) && ctx.layer_id_at(pos)==Some(ui.layer_id()){
                         enlarge=layout.shown.clone().find(|&page|layout.rects[page].contains(pos-canvas.min.to_vec2()));
                     }
-                    let nearby=viewport.expand(if grouped || switching {0.}else{300.});
+                    let nearby=viewport.expand(if grouped || switching || self.memory.idle {0.}else{300.});
                     for (page, rect) in layout.intersecting(nearby) {
                         let size = tab.pages[page];
                         let scale = layout.scale;
@@ -2937,6 +2943,7 @@ impl eframe::App for Viewer {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         self.restore_reading_panels();
+        let became_idle = self.prepare_memory(ctx, std::time::Instant::now());
         if !self.home.visible
             && self.comparison.is_none()
             && self.zen.is_none()
@@ -3106,6 +3113,9 @@ impl eframe::App for Viewer {
         self.workspace_window(ctx);
         self.review_window(ctx);
         self.navigation_editor_window(ctx);
+        if became_idle {
+            self.release_idle_memory(ctx);
+        }
         self.trim_cache();
         if !ctx.input(|i| i.raw.hovered_files.is_empty()) {
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop"));

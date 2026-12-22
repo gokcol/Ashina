@@ -668,6 +668,13 @@ impl EditorState {
             .sum()
     }
 
+    /// Leave images painted this frame alone, even on a busy page.
+    pub(super) fn release_hidden_artwork(&mut self, frame: u64) {
+        self.image_used.retain(|_, used| *used == frame);
+        self.images
+            .retain(|key, _| self.image_used.contains_key(key));
+    }
+
     /// Drop least-recently-used derived artwork textures before trimming undo.
     /// A zero budget releases every texture without touching the saved artwork.
     pub(super) fn trim_image_cache_to(&mut self, budget: usize) -> usize {
@@ -1428,12 +1435,11 @@ pub(super) fn install_annotation_font(ctx: &egui::Context) {
     let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
     fonts.families.insert(family.clone(), fallback);
     if let Ok(path) = mypdf_milestone0::document::default_font()
-        && let Ok(bytes) = std::fs::read(path)
+        && let Some(data) = mypdf_milestone0::render_fonts::catalogue_font(&path)
+            .map(egui::FontData::from_static)
+            .or_else(|| std::fs::read(path).ok().map(egui::FontData::from_owned))
     {
-        fonts.font_data.insert(
-            "annotation".into(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
+        fonts.font_data.insert("annotation".into(), Arc::new(data));
         fonts
             .families
             .get_mut(&family)
@@ -1441,11 +1447,11 @@ pub(super) fn install_annotation_font(ctx: &egui::Context) {
             .insert(0, "annotation".into());
     }
     for face in mypdf_milestone0::text_style::fonts() {
-        if let Ok(bytes) = std::fs::read(&face.path) {
+        if let Some(bytes) = mypdf_milestone0::render_fonts::catalogue_font(&face.path) {
             let name = face.ui_name();
             fonts
                 .font_data
-                .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
+                .insert(name.clone(), Arc::new(egui::FontData::from_static(bytes)));
             fonts
                 .families
                 .insert(egui::FontFamily::Name(name.clone().into()), vec![name]);

@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.7.1** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.7.2** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -13,6 +13,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - In Read mode, right-click or long-press a word or passage. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.
 - Home with file opening and drag-and-drop, tool shortcuts, recent documents, favorites and page previews.
 - Customize Home section order and visibility.
+- Open **Home → Performance** to see the memory Ashina uses. Open PDFs appear largest first, with estimates for each document and its edits, text index and cached page images. The figures refresh every two seconds while the window is open. A sleeping tab keeps your work and reading position.
 - Dock or float Navigation and Inspector independently. Move, resize or minimize either floating panel to its toolbar icon. The icons follow the current tab and tool. Ashina remembers each panel’s position, size and docking choice.
 - Choose a shared tint for floating panels in Settings → Appearance. Five colors adapt to light and dark modes. An outline highlights the active panel.
 - Page thumbnails, bookmarks/outline, document search, page navigation and reading history. Click a thumbnail and use ↑/↓ or Page Up/Page Down to browse one page at a time, or use the arrows beside the page count.

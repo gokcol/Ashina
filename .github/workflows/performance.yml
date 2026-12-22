@@ -7,6 +7,10 @@ on:
       - changelog.json
       - scripts/performance.py
       - benches/desktop_frames.rs
+      - benches/desktop_frames/**
+      - src/desktop/memory.rs
+      - src/desktop/memory/**
+      - src/render_fonts.rs
       - scripts/test-performance.py
       - src/viewer.rs
       - src/text_block.rs

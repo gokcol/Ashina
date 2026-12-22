@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.7.2",
+      "changes": [
+        "Open Home → Performance to see Ashina’s memory use and estimates for each PDF, including edits, search data and cached pages.",
+        "Inactive tabs release temporary rendering data while keeping your edits, undo history, search results and reading position.",
+        "Pages render with fewer temporary copies. Ashina also shares font data and releases temporary indexing resources when search indexing finishes."
+      ]
+    },
+    {
       "version": "3.7.1",
       "changes": [
         "On Mac, you can move the window again by dragging the Ashina logo, the name or an empty area of the tab bar. Dragging a document tab still reorders it.",
