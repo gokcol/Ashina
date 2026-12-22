@@ -1,6 +1,7 @@
 {
   "unreleased": [
-    "Home → Performance now refreshes every 15 seconds. Choose Shared & other to see how much memory fonts, thumbnails and other caches use."
+    "Home → Performance now charts memory use over the last five minutes while open. Hover or drag across the graph to inspect readings taken every 15 seconds.",
+    "Compare open PDFs with color-coded bars for edits, indexed text and cached pages. Choose Shared & other to see how much memory fonts, thumbnails and other caches use."
   ],
   "releases": [
     {

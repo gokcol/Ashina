@@ -14,6 +14,10 @@ The published 3.7.2 build sampled every two seconds while Performance was open. 
 
 The window takes a reading on opening, every 15 seconds while open and when the open tab count changes. Switching views reuses the same reading. Sampling does not read PDF files again, regenerate images, save changes, wake sleeping tabs or send measurements anywhere.
 
+The ring compares estimated PDF memory with the rest of the process. **Memory trend** keeps up to 21 time-stamped process readings from the last five minutes while the panel is open. Hover or drag over the graph to inspect a reading. Gaps indicate unavailable readings or long pauses. Closing Performance clears the history.
+
+The stacked bars in **Open PDFs** use the largest document as the scale. The bars in **Shared & other** use the shared total as the scale. If that total is unavailable or smaller than the sum of the categories, the panel keeps the available numbers and omits the percentages.
+
 Choose **Shared & other** to see the loaded interface and PDF font files, cached characters used to draw text, Home thumbnails and other images used by tools and previews. The image counts use texture dimensions and pixel sizes. They exclude current and previous page textures already counted in the PDF list. **Unattributed** is the remaining estimate, which may include window buffers, temporary work and memory retained for reuse. A busy font cache is skipped until the next refresh, with a dash for the unavailable amounts.
 
 **Whole app** gives a second view of the same process. On Mac, live heap allocations measure data still allocated through the system allocator. Metal reports graphics allocations on the active device. Windows shows private and shareable parts of the working set when the system provides both. These readings can include PDF data and app caches, so adding them to the first set of numbers would double-count memory.

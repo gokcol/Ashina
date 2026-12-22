@@ -3,6 +3,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+mod charts;
 mod diagnostics;
 mod process;
 
