@@ -1,7 +1,7 @@
 //! Process totals and independent readings. Heap and graphics allocations can
 //! include both document data and app caches. Never add them to the estimates.
 #[derive(Default)]
-pub(super) struct Reading {
+pub(in crate::desktop) struct Reading {
     pub total: Option<u64>,
     pub details: Option<[(&'static str, Option<u64>); 2]>,
 }
@@ -32,7 +32,7 @@ pub(super) fn read(device: Option<&wgpu::Device>) -> Reading {
 }
 
 #[cfg(windows)]
-pub(super) fn read(_: Option<&wgpu::Device>) -> Reading {
+pub(in crate::desktop) fn read(_: Option<&wgpu::Device>) -> Reading {
     use windows_sys::Win32::System::{
         ProcessStatus::{
             GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
@@ -81,7 +81,7 @@ pub(super) fn read(_: Option<&wgpu::Device>) -> Reading {
 }
 
 #[cfg(target_os = "macos")]
-fn footprint() -> Option<u64> {
+pub(in crate::desktop) fn footprint() -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
     // SAFETY: the storage matches the requested version. Read only on success.
     unsafe {

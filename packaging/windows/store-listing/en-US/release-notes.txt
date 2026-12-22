@@ -1,5 +1,5 @@
-Ashina PDF Editor 3.7.2
+Ashina PDF Editor 3.7.3
 
-• Open Home → Performance to see Ashina’s memory use and estimates for each PDF, including edits, search data and cached pages.
-• Inactive tabs release temporary rendering data while keeping your edits, undo history, search results and reading position.
-• Pages render with fewer temporary copies. Ashina also shares font data and releases temporary indexing resources when search indexing finishes.
+• Open Home → Performance to see how much memory your PDFs use. Compare documents with color-coded bars for PDF data and edits, indexed text and cached pages.
+• Hover or drag across the graph to inspect up to five minutes of memory readings. Performance refreshes every 15 seconds while open and clears the graph when you close it.
+• Choose Shared & other to see how much memory fonts, thumbnails and other caches use. The breakdown also shows how much memory remains unattributed.

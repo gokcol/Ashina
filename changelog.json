@@ -1,9 +1,14 @@
 {
-  "unreleased": [
-    "Home → Performance now charts memory use over the last five minutes while open. Hover or drag across the graph to inspect readings taken every 15 seconds.",
-    "Compare open PDFs with color-coded bars for edits, indexed text and cached pages. Choose Shared & other to see how much memory fonts, thumbnails and other caches use."
-  ],
+  "unreleased": [],
   "releases": [
+    {
+      "version": "3.7.3",
+      "changes": [
+        "Open Home → Performance to see how much memory your PDFs use. Compare documents with color-coded bars for PDF data and edits, indexed text and cached pages.",
+        "Hover or drag across the graph to inspect up to five minutes of memory readings. Performance refreshes every 15 seconds while open and clears the graph when you close it.",
+        "Choose Shared & other to see how much memory fonts, thumbnails and other caches use. The breakdown also shows how much memory remains unattributed."
+      ]
+    },
     {
       "version": "3.7.2",
       "changes": [

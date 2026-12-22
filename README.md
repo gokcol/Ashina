@@ -2,7 +2,7 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.7.2** (Mac build **300**) reduces temporary memory use during rendering and releases unused data in background tabs. **Home → Performance** shows the app’s memory use and a breakdown by PDF. See the [reliability checks](docs/reliability-3.7.2.md).
+**Ashina** is a native PDF reader and editor for macOS and Windows. In **Ashina 3.7.3** (Mac build **303**), open **Home → Performance** to compare the memory used by each PDF, inspect a five-minute trend and see how much memory goes to fonts, thumbnails and other caches. [How to read the charts](docs/reliability-3.7.2.md#updated-performance-view-after-372)
 
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
