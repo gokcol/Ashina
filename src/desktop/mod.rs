@@ -2991,6 +2991,7 @@ impl eframe::App for Viewer {
         }
         if self.home.visible {
             self.home_screen(ctx);
+            self.performance_window(ctx, frame.wgpu_render_state().map(|state| &state.device));
         } else if self.comparison.is_some() {
             self.compare_screen(ctx);
         } else if self.zen.is_some() {

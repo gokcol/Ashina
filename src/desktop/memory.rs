@@ -4,6 +4,7 @@ use super::*;
 use std::time::{Duration, Instant};
 
 mod diagnostics;
+mod process;
 
 const QUIET: Duration = Duration::from_secs(8);
 const SLEEP: Duration = Duration::from_secs(12);
@@ -13,7 +14,7 @@ pub(super) struct Activity {
     view: Option<(u64, usize, f32)>,
     deadline: Option<Instant>,
     pub(super) idle: bool,
-    pub(super) performance: Option<diagnostics::Snapshot>,
+    pub(super) performance: Option<diagnostics::Panel>,
 }
 
 #[derive(Default)]
@@ -174,56 +175,6 @@ impl Viewer {
             .release_hidden_artwork(ctx.cumulative_frame_nr());
         mypdf_milestone0::render_fonts::release_unused_fonts();
     }
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn footprint() -> Option<u64> {
-    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
-    // SAFETY: the storage matches the requested version. Read only on success.
-    unsafe {
-        let result = libc::proc_pid_rusage(
-            libc::getpid(),
-            libc::RUSAGE_INFO_V2,
-            info.as_mut_ptr().cast(),
-        );
-        (result == 0).then(|| info.assume_init().ri_phys_footprint)
-    }
-}
-
-#[cfg(windows)]
-pub(super) fn footprint() -> Option<u64> {
-    use windows_sys::Win32::System::{
-        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-        Threading::GetCurrentProcess,
-    };
-    let mut info = std::mem::MaybeUninit::<PROCESS_MEMORY_COUNTERS>::uninit();
-    // SAFETY: this is our own process and the buffer and byte count match.
-    unsafe {
-        let result = GetProcessMemoryInfo(
-            GetCurrentProcess(),
-            info.as_mut_ptr(),
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        );
-        (result != 0).then(|| info.assume_init().WorkingSetSize as u64)
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn footprint() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmRSS:"))?
-        .split_whitespace()
-        .next()?
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(1024)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-pub(super) fn footprint() -> Option<u64> {
-    None
 }
 
 #[cfg(test)]

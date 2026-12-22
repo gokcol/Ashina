@@ -14,17 +14,17 @@ use std::{
 const MAX_FONT_BYTES: u64 = 80 * 1024 * 1024;
 const FONT_CACHE_BYTES: usize = 160 * 1024 * 1024;
 type Resolved = (FontData, u32);
+type CatalogueEntry = OnceLock<Option<Box<[u8]>>>;
+static CATALOGUE: OnceLock<HashMap<PathBuf, CatalogueEntry>> = OnceLock::new();
 
 /// Only the fixed editor catalogue is process-wide. Both the PDF resolver
 /// and egui can borrow these bytes without retaining a copy per font/context.
 pub fn catalogue_font(path: &std::path::Path) -> Option<&'static [u8]> {
-    type Entry = OnceLock<Option<Box<[u8]>>>;
-    static FILES: OnceLock<HashMap<PathBuf, Entry>> = OnceLock::new();
-    FILES
+    CATALOGUE
         .get_or_init(|| {
             crate::text_style::fonts()
                 .iter()
-                .map(|face| (face.path.clone(), Entry::new()))
+                .map(|face| (face.path.clone(), CatalogueEntry::new()))
                 .collect()
         })
         .get(path)?
@@ -111,6 +111,12 @@ struct FontFiles {
     clock: u64,
 }
 impl FontFiles {
+    fn bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|(data, _)| data.as_ref().as_ref().len())
+            .sum()
+    }
     fn get(&mut self, path: &std::path::Path) -> Option<FontData> {
         let (data, used) = self.entries.get_mut(path)?;
         self.clock = self.clock.saturating_add(1);
@@ -123,14 +129,7 @@ impl FontFiles {
             return;
         }
         self.entries.remove(&path);
-        while self
-            .entries
-            .values()
-            .map(|(data, _)| data.as_ref().as_ref().len())
-            .sum::<usize>()
-            .saturating_add(size)
-            > budget
-        {
+        while self.bytes().saturating_add(size) > budget {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -149,16 +148,37 @@ static FONTS: OnceLock<SystemFonts> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static OFFICE: OnceLock<SystemFonts> = OnceLock::new();
 
-/// Avoid waiting on a background font load or starting a system scan on idle.
-pub fn release_unused_fonts() {
-    for fonts in [
+fn initialized_resolvers() -> impl Iterator<Item = &'static SystemFonts> {
+    [
         FONTS.get(),
         #[cfg(target_os = "macos")]
         OFFICE.get(),
     ]
     .into_iter()
     .flatten()
-    {
+}
+
+/// Font buffers already loaded for PDF display and editing. A collection is
+/// counted once regardless of how many faces borrow it. Never wait for I/O.
+pub fn cached_font_bytes() -> Option<usize> {
+    let mut bytes = crate::unicode_text::cached_font_bytes()?;
+    if let Some(entries) = CATALOGUE.get() {
+        bytes += entries
+            .values()
+            .filter_map(|entry| entry.get()?.as_ref())
+            .map(|data| data.len())
+            .sum::<usize>();
+    }
+    for fonts in initialized_resolvers() {
+        // The resolver borrows catalogue fonts without adding them to files.
+        bytes += fonts.files.try_lock().ok()?.bytes();
+    }
+    Some(bytes)
+}
+
+/// Avoid waiting on a background font load or starting a system scan on idle.
+pub fn release_unused_fonts() {
+    for fonts in initialized_resolvers() {
         if let Ok(mut files) = fonts.files.try_lock() {
             files
                 .entries
@@ -488,13 +508,6 @@ mod tests {
         assert_eq!(active.as_ref().as_ref(), &[1_u8; 6]);
         cache.insert("b.ttc".into(), b, 12);
         assert!(cache.get(std::path::Path::new("b.ttc")).is_some());
-        assert_eq!(
-            cache
-                .entries
-                .values()
-                .map(|(data, _)| data.as_ref().as_ref().len())
-                .sum::<usize>(),
-            12
-        );
+        assert_eq!(cache.bytes(), 12);
     }
 }

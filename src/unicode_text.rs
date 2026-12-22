@@ -128,11 +128,26 @@ fn file_of(info: &fontdb::FaceInfo) -> Option<PathBuf> {
         fontdb::Source::Binary(_) => None,
     }
 }
+static FILES: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>> = OnceLock::new();
+
+pub(crate) fn cached_font_bytes() -> Option<usize> {
+    let Some(files) = FILES.get() else {
+        return Some(0);
+    };
+    Some(
+        files
+            .try_lock()
+            .ok()?
+            .values()
+            .map(|data| data.capacity())
+            .sum(),
+    )
+}
+
 /// Load a face once per process; file data is shared between collection members.
 fn load(path: &Path, index: u32) -> Option<Arc<Face>> {
     type Cache = Mutex<HashMap<(PathBuf, u32), Option<Arc<Face>>>>;
     static FACES: OnceLock<Cache> = OnceLock::new();
-    static FILES: OnceLock<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>> = OnceLock::new();
     let key = (path.to_path_buf(), index);
     if let Some(face) = FACES
         .get_or_init(Default::default)

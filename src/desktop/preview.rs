@@ -3268,38 +3268,40 @@ fn home_performance_preview() {
         }
         app.show_home();
         preview.settle(&mut app, &ctx);
-        let output = preview.capture(&mut app, &ctx);
-        let r = output
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .unwrap()
-            .nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("Performance"))
-            .unwrap()
-            .1
-            .bounds()
-            .unwrap();
-        let pos = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
-        for pressed in [true, false] {
-            preview.capture_with(
-                &mut app,
-                &ctx,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
+        for (button, suffix) in [("Performance", ""), ("Shared & other", "-shared")] {
+            let output = preview.capture(&mut app, &ctx);
+            let r = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(button))
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap();
+            let pos = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
+            for pressed in [true, false] {
+                preview.capture_with(
+                    &mut app,
+                    &ctx,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            preview.settle(&mut app, &ctx);
+            assert!(app.memory.performance.is_some());
+            let output = preview.capture(&mut app, &ctx);
+            preview.save(&ctx, output, &root.join(format!("{name}{suffix}.png")));
         }
-        preview.settle(&mut app, &ctx);
-        assert!(app.memory.performance.is_some());
-        let output = preview.capture(&mut app, &ctx);
-        preview.save(&ctx, output, &root.join(format!("{name}.png")));
     }
 }
