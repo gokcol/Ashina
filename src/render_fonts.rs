@@ -15,6 +15,27 @@ const MAX_FONT_BYTES: u64 = 80 * 1024 * 1024;
 const FONT_CACHE_BYTES: usize = 160 * 1024 * 1024;
 type Resolved = (FontData, u32);
 
+/// Only the fixed editor catalogue is process-wide. Both the PDF resolver
+/// and egui can borrow these bytes without retaining a copy per font/context.
+pub fn catalogue_font(path: &std::path::Path) -> Option<&'static [u8]> {
+    type Entry = OnceLock<Option<Box<[u8]>>>;
+    static FILES: OnceLock<HashMap<PathBuf, Entry>> = OnceLock::new();
+    FILES
+        .get_or_init(|| {
+            crate::text_style::fonts()
+                .iter()
+                .map(|face| (face.path.clone(), Entry::new()))
+                .collect()
+        })
+        .get(path)?
+        .get_or_init(|| {
+            crate::convert::read_bounded(path, MAX_FONT_BYTES)
+                .ok()
+                .map(Vec::into_boxed_slice)
+        })
+        .as_deref()
+}
+
 /// Use the same resolver for rasterization, indexing and extraction. PDF text
 /// positioning is preserved. Font substitution cannot reconstruct missing
 /// encodings/Unicode maps or add shaping that an original PDF omitted.
@@ -31,13 +52,13 @@ pub fn settings() -> InterpreterSettings {
                 _ => continue,
             };
             let slot = family + usize::from(face.bold) + 2 * usize::from(face.italic);
-            let Ok(bytes) = crate::convert::read_bounded(&face.path, MAX_FONT_BYTES) else {
+            let Some(bytes) = catalogue_font(&face.path) else {
                 continue;
             };
             // Validate the face rather than hard-coding one language. Installed
             // Unicode alternatives also cover Greek, Cyrillic, Hebrew and Arabic
             // where those glyphs are supplied by the chosen font.
-            if ttf_parser::Face::parse(&bytes, 0).is_ok_and(|font| {
+            if ttf_parser::Face::parse(bytes, 0).is_ok_and(|font| {
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
                     .chars()
                     .all(|character| font.glyph_index(character).is_some())
@@ -124,8 +145,29 @@ impl FontFiles {
         self.entries.insert(path, (data, self.clock));
     }
 }
+static FONTS: OnceLock<SystemFonts> = OnceLock::new();
+#[cfg(target_os = "macos")]
+static OFFICE: OnceLock<SystemFonts> = OnceLock::new();
+
+/// Avoid waiting on a background font load or starting a system scan on idle.
+pub fn release_unused_fonts() {
+    for fonts in [
+        FONTS.get(),
+        #[cfg(target_os = "macos")]
+        OFFICE.get(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(mut files) = fonts.files.try_lock() {
+            files
+                .entries
+                .retain(|_, (bytes, _)| Arc::strong_count(bytes) > 1);
+        }
+    }
+}
+
 fn system_fonts() -> &'static SystemFonts {
-    static FONTS: OnceLock<SystemFonts> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut database = fontdb::Database::new();
         #[cfg(target_os = "android")]
@@ -145,7 +187,9 @@ impl SystemFonts {
             fontdb::Source::File(path) => {
                 let mut files = self.files.lock().unwrap_or_else(|error| error.into_inner());
                 if let Some(data) = files.get(path) {
-                    data.clone()
+                    data
+                } else if let Some(bytes) = catalogue_font(path) {
+                    Arc::new(bytes)
                 } else {
                     let bytes = crate::convert::read_bounded(path, MAX_FONT_BYTES).ok()?;
                     if !usable_face(&bytes, info.index, required) {
@@ -242,7 +286,6 @@ pub(crate) fn exact_font(name: &str) -> Option<Resolved> {
     // only its font resources when present, never its documents or preferences.
     #[cfg(target_os = "macos")]
     {
-        static OFFICE: OnceLock<SystemFonts> = OnceLock::new();
         let fonts = OFFICE.get_or_init(|| {
             let mut database = fontdb::Database::new();
             let directory =

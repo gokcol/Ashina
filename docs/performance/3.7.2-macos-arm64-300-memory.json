@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "workload": "desktop_memory_15_documents",
+  "host": {
+    "os": "Darwin",
+    "measure": "physical footprint",
+    "backend": "Metal",
+    "arch": "aarch64",
+    "scale": 2.0
+  },
+  "revisions": {
+    "base": "3.7.1-mac",
+    "candidate": "3.7.2-mac"
+  },
+  "samples": [
+    {
+      "base": {
+        "home_bytes": 326861904,
+        "three_bytes": 541754616,
+        "loaded_bytes": 709133656,
+        "idle_bytes": 700581208,
+        "raster_bytes": 121864960,
+        "resume_us": 8759,
+        "closed_bytes": 571901248,
+        "sampled_high_bytes": 739378544
+      },
+      "candidate": {
+        "home_bytes": 286049312,
+        "three_bytes": 452150400,
+        "loaded_bytes": 617055504,
+        "idle_bytes": 592692496,
+        "raster_bytes": 91398720,
+        "resume_us": 24614,
+        "closed_bytes": 496174328,
+        "sampled_high_bytes": 648889616
+      }
+    },
+    {
+      "candidate": {
+        "home_bytes": 286180336,
+        "three_bytes": 452478080,
+        "loaded_bytes": 615417056,
+        "idle_bytes": 575014136,
+        "raster_bytes": 91398720,
+        "resume_us": 8282,
+        "closed_bytes": 478627064,
+        "sampled_high_bytes": 644941048
+      },
+      "base": {
+        "home_bytes": 333939768,
+        "three_bytes": 530957488,
+        "loaded_bytes": 695436584,
+        "idle_bytes": 689440040,
+        "raster_bytes": 121864960,
+        "resume_us": 8266,
+        "closed_bytes": 556991760,
+        "sampled_high_bytes": 725566784
+      }
+    },
+    {
+      "base": {
+        "home_bytes": 334546000,
+        "three_bytes": 531956936,
+        "loaded_bytes": 695878952,
+        "idle_bytes": 690160936,
+        "raster_bytes": 121864960,
+        "resume_us": 8482,
+        "closed_bytes": 562185488,
+        "sampled_high_bytes": 725714240
+      },
+      "candidate": {
+        "home_bytes": 302646304,
+        "three_bytes": 470336640,
+        "loaded_bytes": 633619704,
+        "idle_bytes": 593052920,
+        "raster_bytes": 91398720,
+        "resume_us": 11716,
+        "closed_bytes": 342852832,
+        "sampled_high_bytes": 663946512
+      }
+    },
+    {
+      "candidate": {
+        "home_bytes": 302400544,
+        "three_bytes": 467321984,
+        "loaded_bytes": 634619152,
+        "idle_bytes": 594068752,
+        "raster_bytes": 91398720,
+        "resume_us": 11806,
+        "closed_bytes": 497550584,
+        "sampled_high_bytes": 664847656
+      },
+      "base": {
+        "home_bytes": 334464056,
+        "three_bytes": 546342064,
+        "loaded_bytes": 713409856,
+        "idle_bytes": 700220736,
+        "raster_bytes": 121864960,
+        "resume_us": 7601,
+        "closed_bytes": 571950376,
+        "sampled_high_bytes": 743523696
+      }
+    },
+    {
+      "base": {
+        "home_bytes": 334627872,
+        "three_bytes": 532956312,
+        "loaded_bytes": 697664784,
+        "idle_bytes": 691995920,
+        "raster_bytes": 121864960,
+        "resume_us": 8413,
+        "closed_bytes": 563315984,
+        "sampled_high_bytes": 727926056
+      },
+      "candidate": {
+        "home_bytes": 294700040,
+        "three_bytes": 451462296,
+        "loaded_bytes": 620954920,
+        "idle_bytes": 580453672,
+        "raster_bytes": 91398720,
+        "resume_us": 8158,
+        "closed_bytes": 483968272,
+        "sampled_high_bytes": 650528040
+      }
+    }
+  ],
+  "summary": {
+    "closed_bytes": {
+      "base": 563315984,
+      "candidate": 483968272,
+      "change_pct": -14.09,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "home_bytes": {
+      "base": 334464056,
+      "candidate": 294700040,
+      "change_pct": -11.89,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "idle_bytes": {
+      "base": 691995920,
+      "candidate": 592692496,
+      "change_pct": -14.35,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "loaded_bytes": {
+      "base": 697664784,
+      "candidate": 620954920,
+      "change_pct": -11.0,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "raster_bytes": {
+      "base": 121864960,
+      "candidate": 91398720,
+      "change_pct": -25.0,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "resume_us": {
+      "base": 8413,
+      "candidate": 11716,
+      "change_pct": 39.26,
+      "slower_pairs": 3,
+      "status": "review"
+    },
+    "sampled_high_bytes": {
+      "base": 727926056,
+      "candidate": 650528040,
+      "change_pct": -10.63,
+      "slower_pairs": 0,
+      "status": "ok"
+    },
+    "three_bytes": {
+      "base": 532956312,
+      "candidate": 452478080,
+      "change_pct": -15.1,
+      "slower_pairs": 0,
+      "status": "ok"
+    }
+  }
+}

@@ -421,6 +421,7 @@ pub(super) enum Icon {
     Check,
     Warning,
     Info,
+    Performance,
     HeaderFooter,
     History,
     Redact,
@@ -808,6 +809,11 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[[0.12, 0.26], [0.88, 0.26]]);
             fill_box([0.1, 0.42], [0.9, 0.62], 0.03, color);
             line(&[[0.12, 0.78], [0.62, 0.78]]);
+        }
+        Icon::Performance => {
+            for (x, top) in [(0.12, 0.55), (0.41, 0.12), (0.70, 0.34)] {
+                fill_box([x, top], [x + 0.18, 0.88], 0.055, color);
+            }
         }
         Icon::History => {
             line(&arc([0.5, 0.52], 0.36, 0., 360.));

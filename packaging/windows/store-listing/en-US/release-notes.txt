@@ -1,5 +1,5 @@
-Ashina PDF Editor 3.7.1
+Ashina PDF Editor 3.7.2
 
-• Selecting and moving densely hatched or dotted shapes is faster. Dragging images also avoids repeated processing of the same artwork.
-• Autosave handles busy tabs in turn. If a recovery copy fails, the warning identifies the affected document and stays visible when another tab saves.
-• Recovery can list available copies even when another session folder cannot be read. Undo history accounts for more of the memory used by drawings and replies.
+• Open Home → Performance to see Ashina’s memory use and estimates for each PDF, including edits, search data and cached pages.
+• Inactive tabs release temporary rendering data while keeping your edits, undo history, search results and reading position.
+• Pages render with fewer temporary copies. Ashina also shares font data and releases temporary indexing resources when search indexing finishes.

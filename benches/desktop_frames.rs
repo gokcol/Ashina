@@ -10,9 +10,23 @@ use std::time::{Duration, Instant};
 // file associations, Jump Lists, recent documents or automatic updater.
 #[allow(dead_code, unused_imports)]
 mod desktop {
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) mod memory_probe {
+        include!("desktop_frames/memory.rs");
+    }
+
+    fn test_window(cc: &eframe::CreationContext<'_>) -> Viewer {
+        let app = Viewer::new(cc, vec![]);
+        #[cfg(target_os = "macos")]
+        assert!(
+            app.window_drag.is_none(),
+            "the standard test title bar must remain draggable"
+        );
+        app
+    }
 
     pub(super) fn fixture(cc: &eframe::CreationContext<'_>, full_backdrop: bool) -> Viewer {
-        let mut app = Viewer::new(cc, vec![]);
+        let mut app = test_window(cc);
         if full_backdrop {
             app.software_renderer = false;
         }
@@ -278,7 +292,8 @@ impl eframe::App for Probe {
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let manual = args.iter().any(|x| x == "--manual");
-    if !manual && !args.iter().any(|x| x == "--scripted") {
+    let memory = args.iter().any(|x| x == "--memory");
+    if !manual && !memory && !args.iter().any(|x| x == "--scripted") {
         return Ok(());
     }
     #[cfg(not(test))]
@@ -305,6 +320,12 @@ fn main() -> anyhow::Result<()> {
         },
         ..Default::default()
     };
+    if memory {
+        #[cfg(any(target_os = "macos", windows))]
+        return desktop::memory_probe::run(options);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        anyhow::bail!("The native memory probe requires macOS or Windows");
+    }
     let full_backdrop = args.iter().any(|arg| arg == "--full-backdrop");
     println!(
         "arch={} requested_queue={:?}",
@@ -313,7 +334,11 @@ fn main() -> anyhow::Result<()> {
     );
     let (stop, rx) = std::sync::mpsc::channel::<()>();
     eframe::run_native(
-        "Ashina frame test",
+        if manual {
+            "Ashina frame test"
+        } else {
+            "Ashina · Automated frame test"
+        },
         options,
         Box::new(move |cc| {
             let state = cc.wgpu_render_state.as_ref().unwrap();

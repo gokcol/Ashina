@@ -1,6 +1,6 @@
 [package]
 name = "mypdf-milestone0"
-version = "3.7.1"
+version = "3.7.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 default-run = "ashina"
@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-epaint = { version = "0.33.3", default-features = false }
+epaint = { version = "0.33.3", default-features = false, features = ["bytemuck"] }
 clap = { version = "4", features = ["derive"] }
 hayro = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp", "ico", "pnm", "tga"] }
@@ -70,6 +70,7 @@ opt-level = 2
 opt-level = 2
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"
@@ -85,7 +86,7 @@ windows-collections = "0.2.0"
 windows-future = { version = "0.2.1", features = ["std"] }
 raw-window-handle = "0.6"
 windows = { version = "0.61.3", features = ["ApplicationModel", "ApplicationModel_DataTransfer", "Services_Store", "Storage_Streams", "Win32_System_WinRT", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_Packaging_Appx"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"

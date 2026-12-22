@@ -517,6 +517,13 @@ impl TextDevice {
                 }),
             }
         }
+        // The index survives as long as the tab. Discard growth capacity
+        // after reading order and style merging, off the UI thread.
+        self.result.glyphs.shrink_to_fit();
+        self.result.spans.shrink_to_fit();
+        self.result.lines.shrink_to_fit();
+        self.result.text.shrink_to_fit();
+        self.result.corrections.shrink_to_fit();
         self.result
     }
 }
@@ -788,10 +795,15 @@ pub enum Event {
     Failed(String),
 }
 
+enum RenderCommand {
+    Page(RasterKey),
+    ReleaseCache,
+}
+
 /// The parser and its non-Send caches stay on their worker thread.
 pub struct Worker {
     pub events: mpsc::Receiver<Event>,
-    commands: mpsc::SyncSender<RasterKey>,
+    commands: mpsc::SyncSender<RenderCommand>,
     disk_hash: Arc<std::sync::OnceLock<crate::file_save::Fingerprint>>,
     alive: Arc<AtomicBool>,
 }
@@ -903,7 +915,13 @@ impl Worker {
         self.disk_hash.get().copied()
     }
     pub fn request(&self, key: RasterKey) -> bool {
-        self.commands.try_send(key).is_ok()
+        self.commands.try_send(RenderCommand::Page(key)).is_ok()
+    }
+
+    /// Keep the parsed PDF and original file fingerprint. Only disposable
+    /// renderer state is rebuilt on the next request. Never block the UI.
+    pub fn release_render_cache(&self) {
+        let _ = self.commands.try_send(RenderCommand::ReleaseCache);
     }
 }
 
@@ -940,7 +958,7 @@ fn read_input(path: &Path) -> Result<Arc<[u8]>> {
 }
 fn run_worker(
     mut bytes: Arc<[u8]>,
-    rx: &mpsc::Receiver<RasterKey>,
+    rx: &mpsc::Receiver<RenderCommand>,
     alive: &AtomicBool,
     send: &impl Fn(Event),
     restricted: Option<RestrictedView>,
@@ -1041,8 +1059,8 @@ fn run_worker(
         editing_warning,
         recovered,
     });
-    let render_cache = hayro::RenderCache::new();
-    let text_cache = interpret::InterpreterCache::new();
+    let mut render_cache = hayro::RenderCache::new();
+    let mut text_cache = allow_copy.then(interpret::InterpreterCache::new);
     let mut indexed = if allow_copy { 0 } else { pages.len() };
     let mut index_bytes = 0;
     let mut index_limited = false;
@@ -1081,6 +1099,9 @@ fn run_worker(
             batch_bytes = 0;
         }
         if !index_finished && done {
+            // The UI owns the searchable index now. The interpreter's PDF
+            // objects and font programs are only needed while building it.
+            drop(text_cache.take());
             index_limited |= indexed < pdf.pages().len();
             send(Event::IndexFinished {
                 limited: index_limited,
@@ -1090,13 +1111,16 @@ fn run_worker(
         let request = if !index_finished {
             rx.try_recv().ok()
         } else {
-            match rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                Ok(key) => Some(key),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(_) => None,
-            }
+            // Dropping Worker disconnects this channel. Idle tabs need no
+            // periodic polling, even when the last page has finished indexing.
+            let Ok(command) = rx.recv() else { break };
+            Some(command)
         };
-        if let Some(key) = request {
+        if let Some(command) = request {
+            let RenderCommand::Page(key) = command else {
+                render_cache = hayro::RenderCache::new();
+                continue;
+            };
             let Some(page) = pdf.pages().get(key.page) else {
                 continue;
             };
@@ -1114,33 +1138,19 @@ fn run_worker(
                 });
                 continue;
             }
-            let raster = hayro::render(
-                page,
-                &render_cache,
-                &crate::render_fonts::settings(),
-                &hayro::RenderSettings::default(),
-                &hayro::PixmapSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    bg_color: hayro::vello_cpu::color::palette::css::WHITE,
-                },
-            );
+            let image = render_display_page(page, &render_cache, scale);
             if !alive.load(Ordering::Relaxed) {
                 break;
             }
-            let image = epaint::ColorImage::from_rgba_premultiplied(
-                [raster.width() as usize, raster.height() as usize],
-                raster.data_as_u8_slice(),
-            );
-            // The bounded event channel may block while the window is busy.
-            // Don't hold a second full-resolution bitmap during that wait.
-            drop(raster);
             send(Event::Raster { key, image });
         } else if !index_finished {
             if batch.is_empty() {
                 batch_start = std::time::Instant::now();
             }
-            let text = extract_page(&pdf.pages()[indexed], &text_cache);
+            let text = extract_page(
+                &pdf.pages()[indexed],
+                text_cache.as_ref().expect("indexing"),
+            );
             let bytes = text.text.len()
                 + text.glyphs.len() * std::mem::size_of::<GlyphBox>()
                 + text.lines.len() * std::mem::size_of::<TextLine>()
@@ -1164,6 +1174,44 @@ fn run_worker(
         }
     }
     Ok(())
+}
+
+/// Render into the final premultiplied RGBA buffer instead of allocating a
+/// pixmap and a second full-size copy for egui. Match Hayro's render() scale,
+/// page transform, crop and background exactly (see the pixel parity test).
+fn render_display_page<'a>(
+    page: &'a hayro::hayro_syntax::page::Page<'a>,
+    cache: &hayro::RenderCache<'a>,
+    scale: f32,
+) -> epaint::ColorImage {
+    use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
+    let (w, h) = page.render_dimensions();
+    let (width, height) = ((w * scale) as u16, (h * scale) as u16);
+    let mut ctx = RenderContext::new(width, height);
+    let transform =
+        hayro::kurbo::Affine::scale(f64::from(scale)) * page.initial_transform(true).to_kurbo();
+    hayro::render_into(
+        page,
+        cache,
+        &crate::render_fonts::settings(),
+        &hayro::RenderSettings::default(),
+        &mut ctx,
+        transform,
+    );
+    ctx.flush();
+    let mut image =
+        epaint::ColorImage::filled([width.into(), height.into()], epaint::Color32::TRANSPARENT);
+    let target =
+        PixmapMut::new(width, height, image.as_raw_mut()).expect("matching page dimensions");
+    ctx.render_with(
+        target,
+        &mut Resources::default(),
+        RasterizerSettings {
+            target_init: TargetInit::Clear(hayro::vello_cpu::color::palette::css::WHITE),
+            ..Default::default()
+        },
+    );
+    image
 }
 
 /// Bound pixel density in the worker; callers may still display larger pages.
@@ -1220,7 +1268,7 @@ impl PageRenderer {
         );
         Ok((
             [raster.width() as usize, raster.height() as usize],
-            raster.data_as_u8_slice().to_vec(),
+            raster.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied),
         ))
     }
 }

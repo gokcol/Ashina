@@ -170,6 +170,9 @@ DRAWING_WORKLOAD = "dense_fill_interaction_cost"
 DRAWING_FIELDS = {"selection_us", "paint_paths_us"}
 SCAN_WORKLOAD = "thousand_distinct_scans"
 FRAME_WORKLOAD = "desktop_frames_p95"
+MEMORY_WORKLOAD = "desktop_memory_15_documents"
+MEMORY_FIELDS = {"home_bytes", "three_bytes", "loaded_bytes", "idle_bytes",
+                 "closed_bytes", "sampled_high_bytes", "raster_bytes", "resume_us"}
 SCAN_FIELDS = {"loaded_ms", "first_raster_ms", "closed_ms"}
 
 
@@ -202,6 +205,8 @@ def compare(pairs, *, workload="cpu"):
     fields = pairs[0]["base"].keys()
     if workload == FRAME_WORKLOAD:
         expected = FRAME_COUNTS.keys()
+    elif workload == MEMORY_WORKLOAD:
+        expected = MEMORY_FIELDS
     elif workload == DRAWING_WORKLOAD:
         expected = DRAWING_FIELDS
     elif workload == SCAN_WORKLOAD:
@@ -244,6 +249,36 @@ def report(output, host, revisions, pairs, *, workload="cpu"):
             print(f"::{level}::{metric} changed by {row['change_pct']:+.2f}% "
                   f"({row['slower_pairs']}/{len(pairs)} pairs over 10%)")
     return int(any(row["status"] == "regression" for row in summary.values()))
+
+
+def memory_pairs(programs, count, host):
+    """Compare native footprints on one machine, display scale and backend."""
+    pairs = []
+    adapter = None
+    for i in range(count):
+        pair = {}
+        for key in (("candidate", "base") if i % 2 else ("base", "candidate")):
+            output = subprocess.check_output([str(programs[key]), "--memory"],
+                                             text=True, encoding="utf-8", timeout=120)
+            device = re.findall(r"^backend=(\w+) arch=(\w+)$", output, re.M)
+            scale = re.findall(r"\bscale=([\d.]+)", output)
+            if len(device) != 1 or len(scale) != 1 or not float(scale[0]) > 0:
+                raise ValueError("Missing display configuration")
+            current = dict(backend=device[0][0], arch=device[0][1], scale=float(scale[0]))
+            if adapter and adapter != current:
+                raise ValueError("Display configuration changed")
+            adapter = current
+            fields = re.findall(r"\b(\w+_bytes|resume_us)=(\d+)\b", output)
+            values = {k: int(v) for k, v in fields}
+            if (values.keys() != MEMORY_FIELDS or len(fields) != len(values)
+                    or min(values.values()) <= 0
+                    or max(v for k, v in values.items() if k.endswith("_bytes")) > values["sampled_high_bytes"]
+                    or values["raster_bytes"] > 128 * 1024 * 1024):
+                raise ValueError("Invalid native memory sample")
+            pair[key] = values
+        pairs.append(pair)
+    host.update(adapter)
+    return pairs
 
 
 def window_pairs(programs, count, *, graphics=None, host=None):
@@ -289,6 +324,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--windowed", action="store_true",
                       help="Compare two prebuilt desktop_frames executables on a visible desktop")
+    mode.add_argument("--memory", action="store_true",
+                      help="Compare two desktop_frames executables with 15 synthetic PDFs")
     mode.add_argument("--scans", action="store_true",
                       help="Compare two prebuilt scan_workload test executables")
     mode.add_argument("--windows-graphics", choices=["queue", "combined"],
@@ -311,6 +348,14 @@ def main():
     roots = dict(base=args.base.resolve(), candidate=args.candidate.resolve())
     if roots["base"] == roots["candidate"]:
         parser.error("Use different checkouts or executables")
+    if args.memory:
+        if not all(path.is_file() for path in roots.values()):
+            parser.error("Supply two desktop_frames executables for --memory")
+        host = dict(os=platform.system(), measure="physical footprint" if sys.platform == "darwin"
+                    else "working set")
+        samples = memory_pairs(roots, args.pairs, host)
+        return report(args.output, host, {k: v.name for k, v in roots.items()},
+                      samples, workload=MEMORY_WORKLOAD)
     if args.scans:
         if not all(path.is_file() for path in roots.values()):
             parser.error("Supply two scan_workload executables for --scans")
