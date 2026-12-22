@@ -1,5 +1,7 @@
 {
-  "unreleased": [],
+  "unreleased": [
+    "Home → Performance now refreshes every 15 seconds. Choose Shared & other to see how much memory fonts, thumbnails and other caches use."
+  ],
   "releases": [
     {
       "version": "3.7.2",

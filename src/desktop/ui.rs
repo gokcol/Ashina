@@ -39,6 +39,7 @@ pub(super) const BOLD: &str = "ui-bold";
 
 type Face = Option<(&'static [u8], u32)>;
 struct UiFaces {
+    file_bytes: usize,
     sans: Face,
     strong: Face,
     bold: Face,
@@ -46,9 +47,14 @@ struct UiFaces {
     fallback: Face,
 }
 
+static FACES: OnceLock<UiFaces> = OnceLock::new();
+
+pub(super) fn loaded_ui_font_bytes() -> usize {
+    FACES.get().map_or(0, |faces| faces.file_bytes)
+}
+
 /// System UI faces, read once per process and shared by every egui context.
 fn ui_faces() -> &'static UiFaces {
-    static FACES: OnceLock<UiFaces> = OnceLock::new();
     FACES.get_or_init(|| {
         let mut files: Vec<(&str, &'static [u8])> = vec![];
         let mut face = |candidates: &[(&'static str, u32)]| -> Face {
@@ -82,6 +88,7 @@ fn ui_faces() -> &'static UiFaces {
                 ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", 0),
                 ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
             ]),
+            file_bytes: files.iter().map(|(_, bytes)| bytes.len()).sum(),
         }
     })
 }

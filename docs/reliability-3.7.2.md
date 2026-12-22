@@ -6,9 +6,19 @@ Open **Home → Performance**. The first number comes from the operating system.
 
 The list sorts open PDFs by estimated memory. **PDF & edits** includes the current source and retained undo and redo data. The editor counts shared PDF and image buffers once within each editing session. **Text** includes the search index, glyph locations, styles and matches. **Page cache** estimates the size of cached page and thumbnail pixels. It can include graphics memory that the operating system accounts for separately.
 
-**Shared & other** is the difference between the process reading and the estimated PDF total. It can include fonts, the window, graphics and temporary allocations. Some resources can be shared across tabs, and some allocations can be outside the working set. If the process reading is unavailable or smaller than the estimates, the remaining amount is shown as a dash. Closing a PDF may release a different amount.
+**Shared & other** is the difference between the process reading and the estimated PDF total. Some resources can be shared across tabs, and some allocations can be outside the working set. If the process reading is unavailable or smaller than the estimates, the remaining amount is shown as a dash. Closing a PDF may release a different amount.
 
-The window reads existing data every two seconds while open. It does not read PDF files again, regenerate images, save changes, wake sleeping tabs or send measurements anywhere. In the local debug test, 100 samples across 15 synthetic 40-page documents had a 95th percentile collection time of 0.075 ms. The snapshot held about 1.7 KiB of counters, labels and paths, excluding allocator overhead and interface rendering. Longer filenames can increase that figure.
+The published 3.7.2 build sampled every two seconds while Performance was open. In the original local debug test, 100 samples across 15 synthetic 40-page documents had a 95th percentile collection time of 0.075 ms. The snapshot held about 1.7 KiB of counters, labels and paths, excluding allocator overhead and interface rendering. Longer filenames can increase that figure.
+
+### Updated Performance view after 3.7.2
+
+The window takes a reading on opening, every 15 seconds while open and when the open tab count changes. Switching views reuses the same reading. Sampling does not read PDF files again, regenerate images, save changes, wake sleeping tabs or send measurements anywhere.
+
+Choose **Shared & other** to see the loaded interface and PDF font files, cached characters used to draw text, Home thumbnails and other images used by tools and previews. The image counts use texture dimensions and pixel sizes. They exclude current and previous page textures already counted in the PDF list. **Unattributed** is the remaining estimate, which may include window buffers, temporary work and memory retained for reuse. A busy font cache is skipped until the next refresh, with a dash for the unavailable amounts.
+
+**Whole app** gives a second view of the same process. On Mac, live heap allocations measure data still allocated through the system allocator. Metal reports graphics allocations on the active device. Windows shows private and shareable parts of the working set when the system provides both. These readings can include PDF data and app caches, so adding them to the first set of numbers would double-count memory.
+
+With the new readings and Metal enabled, the same 100-sample debug test measured 0.117 ms at the 95th percentile and 1,866 bytes of snapshot storage. This measures collection only. A separate test allocated an 8 MiB graphics buffer and confirmed that Metal reported the increase.
 
 ## Cache policy
 
@@ -81,6 +91,7 @@ cargo test --locked --test viewer_memory
 cargo test --locked --bin ashina memory_
 cargo test --locked --bin ashina home_performance_does_not_wake
 cargo test --locked --bin ashina performance_refresh_cost -- --ignored --nocapture
+cargo test --locked --bin ashina performance_metal_reads_live_allocations -- --ignored --nocapture
 ```
 
 The comparison rejects incomplete runs and mismatched memory-test architectures, graphics backends and display scales. A median increase over 10% requires review. It fails the comparison if the increase also exceeds 10% in at least four out of five pairs. Hosted checks compile the windowed workload. Actual desktop measurements require a display.

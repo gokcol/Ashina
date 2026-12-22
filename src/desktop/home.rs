@@ -398,7 +398,6 @@ impl Viewer {
             self.home_action(action, ctx);
         }
         self.home_import_window(ctx);
-        self.performance_window(ctx);
     }
     fn home_action(&mut self, action: HomeAction, ctx: &egui::Context) {
         match action {
@@ -1342,6 +1341,9 @@ mod tests {
             &ctx,
             "Open a PDF to see its estimated memory use here.",
         );
+        home_control(&mut app, &ctx, "Updates every 15 seconds");
+        home_click(&mut app, &ctx, "Shared & other");
+        home_control(&mut app, &ctx, "Unattributed");
         home_click(&mut app, &ctx, "Close performance");
         assert!(app.memory.performance.is_none());
         app.new_blank(&ctx);
@@ -1354,6 +1356,9 @@ mod tests {
         app.prepare_memory(&ctx, Instant::now() + Duration::from_secs(30));
         home_click(&mut app, &ctx, "Performance");
         home_control(&mut app, &ctx, "Sleeping");
+        home_click(&mut app, &ctx, "Shared & other");
+        home_control(&mut app, &ctx, "Home thumbnails");
+        home_click(&mut app, &ctx, "Open PDFs (1)");
         let name = app.tabs[0].name();
         home_control(&mut app, &ctx, &name);
         home_click(&mut app, &ctx, "Close performance");
