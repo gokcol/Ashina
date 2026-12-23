@@ -1,7 +1,6 @@
-Ashina PDF Editor 3.8.1
+Ashina PDF Editor 3.8.2
 
-• Editing existing PDF text preserves more of the original spacing, including aligned numbers and indented lines.
-• Ashina checks for edits that would shift nearby text or lose page content and stops before changing the document.
-• Saving an edit preserves supported inline images, including images whose first pixel could be mistaken for a space.
-• Pages with repeated images such as logos and backgrounds render faster. Batch exports reuse resources within a limited memory budget.
-• Edit mode gives clearer guidance for blank pages and scans, and keeps review comments separate from editable page text.
+• The X in Settings is easier to click or tap and stays in place while you scroll.
+• In Settings → Appearance → Document tabs, use the minus and plus buttons or type a number to set the maximum open tabs. The default is 32.
+• Connecting a touchscreen keeps your chosen toolbar spacing. Touch targets default to Standard. Larger targets are available for object handles.
+• The Microsoft Store edition opens the Ashina PDF Editor page directly in the Store app when an update is available.

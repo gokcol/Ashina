@@ -2,6 +2,16 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.8.2",
+      "changes": [
+        "The X in Settings is easier to click or tap and stays in place while you scroll.",
+        "In Settings → Appearance → Document tabs, use the minus and plus buttons or type a number to set the maximum open tabs. The default is 32.",
+        "Connecting a touchscreen keeps your chosen toolbar spacing. Touch targets default to Standard. Larger targets are available for object handles.",
+        "The Microsoft Store edition opens the Ashina PDF Editor page directly in the Store app when an update is available.",
+        "On supported Macs, Ashina detects the touchscreen at startup so Settings → Touch is available before your first tap."
+      ]
+    },
+    {
       "version": "3.8.1",
       "changes": [
         "Editing existing PDF text preserves more of the original spacing, including aligned numbers and indented lines.",

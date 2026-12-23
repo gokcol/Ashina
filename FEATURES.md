@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.1** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.8.2** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -10,7 +10,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 - On Windows, use the menu button beside Home or press F10. Choose **Show menu bar** to restore the full row. Ashina remembers the setting. Alt shortcuts such as Alt+F still open individual menus.
 - Reorder tabs, use named groups and restore a workspace. Ashina suggests grouping once when you reach ten tabs.
-- In **Settings → Appearance → Document tabs**, set the tab limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
+- In **Settings → Appearance → Document tabs**, use − and + or type a limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
 - In Read mode, right-click or long-press a word or passage. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.
 - Home with file opening and drag-and-drop, tool shortcuts, recent documents, favorites and page previews.
 - Customize Home section order and visibility.
@@ -95,7 +95,8 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 ## Touch interaction
 
-- Automatic detection based on touch capabilities reported by the operating system.
+- Automatic mode checks for a touchscreen on Windows and supported Macs at startup. A trackpad alone leaves the Touch tab hidden.
+- Touch targets default to **Standard**. Choose **Large** or **Extra large** to make object handles easier to grab. The toolbar keeps the spacing you chose in Appearance.
 - Settings for automatic, touch-oriented or mouse-oriented operation.
 - Optional finger drawing in Draw mode.
 - Long-press context actions and a contextual floating toolbar.
@@ -183,7 +184,7 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 - Distinct selected modes and tools, contextual settings icons and configurable interface density.
 - Reusable text/artwork styles, keyboard shortcuts and Find a Tool.
 - Save, Save As, Undo, Redo and document history where supported. Ashina verifies temporary output before replacing files and checks each autosave before replacing the previous recovery copy.
-- Mac update checks use GitHub releases; Windows Store installations receive updates through Microsoft Store.
+- Mac update checks use GitHub releases. In the Microsoft Store edition, **Update through Microsoft Store** opens Ashina PDF Editor in the Store app. Direct Windows downloads continue to use GitHub.
 - Local document processing and libraries. Optional translation features and external conversion have their own platform/service requirements.
 
 ## Practical limits
