@@ -2,7 +2,11 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.8.1** (Mac build **310**) improves text editing and speeds up pages with repeated images.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.8.2** (Mac build **312**) improves Settings, touch input and Windows updates.
+
+- Close **Settings** with the X at the top right. In **Appearance → Document tabs**, tap − or + or type a new tab limit.
+- On Windows and supported Macs, Ashina detects touchscreen hardware at startup and keeps your preferred toolbar spacing.
+- The [Microsoft Store edition](https://apps.microsoft.com/detail/9MXR0WLW42XT) opens Ashina’s product page in the Store app when an update is available.
 
 - **Edit** preserves more of the spacing in aligned numbers and indented lines. Ashina checks for edits that would move nearby text or remove other page content.
 - Ashina reuses images that appear on multiple pages to speed up **reading and exporting**. It limits how much memory those images can use. [See the test results](docs/reliability-3.8.1.md).
@@ -17,9 +21,9 @@
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
-[Latest public downloads · Ashina 3.8.1](https://github.com/gokcol/Ashina/releases/tag/v3.8.1) · [Feature guide](FEATURES.md)
+[Latest public downloads · Ashina 3.8.2](https://github.com/gokcol/Ashina/releases/tag/v3.8.2) · [Feature guide](FEATURES.md)
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.8.1/Ashina-3.8.1.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.8.2/Ashina-3.8.2.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -73,10 +77,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.8.1) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.8.2) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.8.1-Setup-arm64.exe` or `Ashina-3.8.1-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.8.1-Setup.exe` or `Ashina-3.8.1-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · `Ashina-3.8.2-Setup-arm64.exe` or `Ashina-3.8.2-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · `Ashina-3.8.2-Setup.exe` or `Ashina-3.8.2-windows-x64.zip` for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
@@ -309,7 +313,7 @@ With **Use my default digital signature** selected, choose **Sign → Quick Sign
 
 Settings groups **Ink signatures**, **Digital signatures**, **Digital IDs** and **Trusted** as tabs under **Signatures**, with **Appearance** as the second main section.
 
-**Touch drawing:** In **Draw**, click the touch icon to the left of Select to open the right-hand touch settings, then turn on **Draw with finger** to draw with one finger; leave it off to pan with one finger. Two fingers still pan and pinch to zoom. Mouse drawing is independent of this setting. In Read, Edit, or Draw with finger drawing off, hold still for about half a second to open the page context menu. **Floating toolbar** in the touch settings opens a movable palette with large tool and color buttons, stroke width, Undo, and Redo; its position can be reset from the touch panel. Finger drawing is off by default and your choice is saved locally. In Automatic mode, **Settings → Touch** appears when Ashina detects a Windows touch digitizer or receives direct touchscreen input. When the Touch tab is hidden, **Settings → Appearance → Input mode** offers Automatic, Touch, and Mouse only. Touch settings include larger button/handle targets, long-press delay, finger-stroke smoothing, and contextual gesture hints. Manual Touch mode keeps the controls accessible even when device detection is unavailable.
+**Touch drawing:** In **Draw**, click the touch icon to the left of Select to open the right-hand touch settings, then turn on **Draw with finger** to draw with one finger; leave it off to pan with one finger. Two fingers still pan and pinch to zoom. Mouse drawing is independent of this setting. In Read, Edit, or Draw with finger drawing off, hold still for about half a second to open the page context menu. **Floating toolbar** in the touch settings opens a movable palette with large tool and color buttons, stroke width, Undo, and Redo; its position can be reset from the touch panel. Finger drawing is off by default and your choice is saved locally. In Automatic mode, **Settings → Touch** appears when Ashina detects a Windows touch digitizer, finds a touch-capable Mac display or receives direct touchscreen input. When the Touch tab is hidden, **Settings → Appearance → Input mode** offers Automatic, Touch, and Mouse only. Touch targets default to Standard. Larger targets make object handles easier to grab without expanding the toolbar. You can also adjust long-press delay, stroke smoothing and gesture hints. Manual Touch mode keeps the controls accessible even when device detection is unavailable.
 
 **Appearance:** Settings → Appearance offers visual previews for **Studio** (the default: a white workspace, blue accents and charcoal tabs), **Sage** (soft greens and warm neutrals), **Graphite**, **Glacier** and **Calico**, applied immediately without changing the toolbar layout or icon positions. Each style supports **Match System**, **Light** and **Dark**; these are also available from View → Appearance or the half-circle button at the right of the tab bar. Match System follows macOS as it changes. Style and light/dark preferences are remembered independently in `interface.json` in the data folder. **Icon colors** shows live icon previews for **Selective accents** (default), **Color families**, and **Soft duotone** (tinted tiles and filled details), independently of the visual style. Icon positions, labels, warning colors and annotation color indicators stay unchanged. Document pages, thumbnails and artwork previews retain their original colors.
 
