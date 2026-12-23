@@ -4,6 +4,38 @@ use mypdf_milestone0::updates::{self as release, Channel, Report};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+fn open_microsoft_store(owner: Option<isize>) -> Result<(), String> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    // egui's OpenUrl is a browser action. Dispatch this fixed protocol URI
+    // through Windows so the registered Store app receives it directly.
+    let uri: Vec<_> = release::STORE_URL.encode_utf16().chain([0]).collect();
+    // SAFETY: eframe owns the optional HWND, and both strings are NUL-terminated
+    // and valid throughout this synchronous call on the UI thread.
+    let result = unsafe {
+        ShellExecuteW(
+            owner.unwrap_or_default() as *mut _,
+            windows_sys::w!("open"),
+            uri.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result <= 32 {
+        return Err(format!(
+            "Windows could not open Microsoft Store (code {result}). Open the Store and find Ashina PDF Editor in your Library."
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_microsoft_store(_: Option<isize>) -> Result<(), String> {
+    Err("Microsoft Store updates are available on Windows.".into())
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
@@ -224,6 +256,14 @@ impl State {
         }
     }
     fn window(&mut self, ctx: &egui::Context, unsaved: bool) {
+        self.window_with_store(ctx, unsaved, open_microsoft_store);
+    }
+    fn window_with_store(
+        &mut self,
+        ctx: &egui::Context,
+        unsaved: bool,
+        open_store: impl FnOnce(Option<isize>) -> Result<(), String>,
+    ) {
         self.poll(ctx);
         if self.notification && !self.open {
             egui::Area::new(egui::Id::new("update_notification"))
@@ -255,6 +295,7 @@ impl State {
         let mut changed = false;
         let width = ui::dialog_width(ctx, 620.);
         let mut install = false;
+        let mut launch_store = false;
         egui::Window::new("Ashina updates")
             .open(&mut open).collapsible(false).resizable(false)
             .default_width(width).default_pos(ctx.content_rect().center() - vec2(width / 2., 240.))
@@ -268,7 +309,7 @@ impl State {
                     ui.vertical(|ui| {
                         let title = if self.notes { "What's New in Ashina" }
                             else if self.pending.is_some() { "Checking for updates…" }
-                            else if self.error.is_some() { "Couldn't check for updates" }
+                            else if self.error.is_some() { "Update unavailable" }
                             else if self.report.as_ref().is_some_and(|r| r.available.is_some()) { "A new version of Ashina is available!" }
                             else if self.report.is_some() { "You're up to date" }
                             else { "Keep Ashina up to date" };
@@ -338,7 +379,13 @@ impl State {
                             let mac = matches!(report.channel, Channel::MacArm | Channel::MacIntel);
                             let label = if store { "Update through Microsoft Store" } else if mac { "Download and Install…" } else { "Download Windows update" };
                             if ui.add_enabled(!store || !unsaved, ui::ActionButton::new(Icon::Export, label).primary()).clicked() {
-                                if mac { install = true; } else { ctx.open_url(egui::OpenUrl::new_tab(&update.url)); }
+                                match report.channel {
+                                    Channel::Store => launch_store = true,
+                                    Channel::MacArm | Channel::MacIntel => install = true,
+                                    Channel::Windows | Channel::WindowsArm => {
+                                        ctx.open_url(egui::OpenUrl::new_tab(&update.url));
+                                    }
+                                }
                             }
                         }
                         check = ui.add_enabled(self.pending.is_none(), ui::ActionButton::new(Icon::Redo, "Check now")).clicked();
@@ -347,6 +394,10 @@ impl State {
                 ui.add_space(4.);
             });
         open &= !close;
+        if launch_store {
+            self.error = open_store(self.window_handle).err();
+            ctx.request_repaint();
+        }
         if install {
             self.begin_install(ctx, false);
         }
@@ -396,6 +447,69 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_update_buttons_use_the_installed_channel() {
+        use super::super::tests::{click_event, test_button_center};
+        for channel in [Channel::Store, Channel::Windows, Channel::WindowsArm] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut state = State::default();
+            state.preview_available(channel);
+            state.window_handle = Some(123);
+            let store = channel == Channel::Store;
+            let label = if store {
+                "Update through Microsoft Store"
+            } else {
+                "Download Windows update"
+            };
+            let mut calls = 0;
+            let mut urls = Vec::new();
+            let mut frame = |events| {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 900.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        state.window_with_store(ctx, false, |owner| {
+                            assert_eq!(owner, Some(123));
+                            calls += 1;
+                            Err("Store unavailable".into())
+                        })
+                    },
+                );
+                for command in &output.platform_output.commands {
+                    if let egui::OutputCommand::OpenUrl(url) = command {
+                        urls.push(url.url.clone());
+                    }
+                }
+                output
+            };
+            for _ in 0..4 {
+                frame(vec![]);
+            }
+            let at = test_button_center(&frame(vec![]), label);
+            for pressed in [true, false] {
+                frame(click_event(at, pressed));
+            }
+            if store {
+                assert_eq!(calls, 1);
+                assert!(urls.is_empty() && state.open);
+                assert_eq!(state.error.as_deref(), Some("Store unavailable"));
+            } else {
+                assert_eq!(calls, 0);
+                assert_eq!(urls, [channel.url()]);
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Opens Ashina PDF Editor in the native Microsoft Store for manual verification"]
+    fn windows_live_store_product_page() {
+        open_microsoft_store(None).unwrap();
+    }
+
     #[test]
     fn close_button_dismisses_and_marks_notes_seen() {
         let ctx = egui::Context::default();

@@ -615,7 +615,8 @@ pub(super) fn handle_radius(compact: f32) -> f32 {
     compact.max(touch_target() / 6.)
 }
 pub(super) fn comfortable() -> bool {
-    density() == Density::Comfortable || touch_target() > 0.
+    // Detecting a display or switching input devices must never reflow the UI.
+    density() == Density::Comfortable
 }
 pub(super) fn set_density(density: Density) {
     DENSITY.with(|value| value.set(density));

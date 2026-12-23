@@ -88,13 +88,35 @@ impl State {
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Maximum open tabs");
             let mut value = self.tab_limit;
-            if ui
-                .add(egui::Slider::new(&mut value, 1..=MAX_TAB_LIMIT).integer())
-                .labelled_by(label.id)
-                .changed()
-            {
-                self.set_tab_limit(value);
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = ui::control_gap(2.);
+                if ui
+                    .add_enabled(
+                        value > 1,
+                        ActionButton::new(Icon::Minus, "Decrease tab limit").compact(),
+                    )
+                    .clicked()
+                {
+                    value -= 1;
+                }
+                ui::numeric_value(
+                    ui,
+                    egui::DragValue::new(&mut value)
+                        .range(1..=MAX_TAB_LIMIT)
+                        .speed(0.2),
+                )
+                .labelled_by(label.id);
+                if ui
+                    .add_enabled(
+                        value < MAX_TAB_LIMIT,
+                        ActionButton::new(Icon::Plus, "Increase tab limit").compact(),
+                    )
+                    .clicked()
+                {
+                    value += 1;
+                }
+            });
+            self.set_tab_limit(value);
             if self.tab_limit != DEFAULT_TAB_LIMIT && ui.small_button("Reset to 32").clicked() {
                 self.tab_limit = DEFAULT_TAB_LIMIT;
             }
@@ -367,6 +389,46 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_limit_stepper_changes_resets_and_stops_at_bounds() {
+        use super::super::tests::{click_event, test_button_center};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = State::new();
+        let frame = |state: &mut State, events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| state.tab_settings(ui, 3));
+                },
+            )
+        };
+        let click = |state: &mut State, label| {
+            frame(state, vec![]);
+            let pos = test_button_center(&frame(state, vec![]), label);
+            for pressed in [true, false] {
+                frame(state, click_event(pos, pressed));
+            }
+        };
+        click(&mut state, "Increase tab limit");
+        assert_eq!(state.tab_limit, DEFAULT_TAB_LIMIT + 1);
+        click(&mut state, "Decrease tab limit");
+        assert_eq!(state.tab_limit, DEFAULT_TAB_LIMIT);
+        for (limit, label) in [
+            (1, "Decrease tab limit"),
+            (MAX_TAB_LIMIT, "Increase tab limit"),
+        ] {
+            state.set_tab_limit(limit);
+            click(&mut state, label);
+            assert_eq!(state.tab_limit, limit);
+            click(&mut state, "Reset to 32");
+            assert_eq!(state.tab_limit, DEFAULT_TAB_LIMIT);
+        }
+    }
+
     #[test]
     fn limits_are_global_and_lowering_one_never_discards_open_edits() {
         let ctx = egui::Context::default();
