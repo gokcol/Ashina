@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.2** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.8.3** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -39,7 +39,8 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Edit rotated and mirrored text in place; adjust rotation in the properties panel, including ±15° and Reset.
 - First click outside finishes the current text edit; another click starts the next action.
 - Match nearby text styling and save reusable styles.
-- Select supported existing page images; replace, move, resize, rotate or delete them.
+- In **Edit → Image**, select a supported image on the page or in the list to replace, move, resize, rotate or delete it. The image follows its outline as you drag.
+- Reapply opacity, blur and border settings from the original image until you save. At 0% opacity, select the invisible image in the list to bring it back before saving. After Save or Save As, the saved appearance becomes the starting point for new edits. Use Redact for sensitive material.
 - Insert images with proportional page fitting; use opacity, image borders, blur and local background removal where supported.
 - Create and edit tables, including detected bordered tables: cells, rows, columns, merged cells, sizing, formatting, templates and spreadsheet paste.
 - Inspect and change PDF title, author, subject, keywords, creator and producer; synchronize supported Info/XMP metadata.
