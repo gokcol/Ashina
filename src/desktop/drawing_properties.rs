@@ -78,7 +78,12 @@ pub(super) fn tool_kind(tool: Tool) -> Option<Kind> {
 
 /// Returns the active numeric editor, so the inspector keeps its existing
 /// live-edit / Undo transaction and does not steal the arrow keys from a field.
-pub(super) fn controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Option<egui::Id> {
+pub(super) fn controls(
+    ui: &mut egui::Ui,
+    kind: &Kind,
+    style: &mut Style,
+    generic: bool,
+) -> Option<egui::Id> {
     let mut focus = None;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(6., 5.);
@@ -110,6 +115,27 @@ pub(super) fn controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Opt
         });
         stroke_styles(ui, &mut style.stroke);
         focus = line_ending_controls(ui, kind, style).or(focus);
+        if !generic && kind.supports_rounded_corners() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Corners").size(12.).color(theme::muted()));
+                ui.spacing_mut().slider_width = (ui.available_width() - 60.).max(40.);
+                let slider = ui::numeric_slider(
+                    ui,
+                    egui::Slider::new(&mut style.corner_rounding, 0..=100).suffix("%"),
+                );
+                slider.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), "Corners")
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::new("drawing_corner_slider"), slider.rect)
+                });
+                if slider.has_focus() {
+                    focus = Some(slider.id);
+                }
+                slider.on_hover_text("Round the corners. Set to 0% to restore the original shape.");
+            });
+        }
         if kind.supports_pattern_fill() {
             focus = fill_choices(ui, style).or(focus);
         }
@@ -136,6 +162,9 @@ pub(super) fn controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Opt
 pub(super) fn apply_group_fill(a: &mut Annotation, before: &Style, after: &Style) {
     if !a.kind.supports_pattern_fill() {
         return;
+    }
+    if a.kind.supports_rounded_corners() && before.corner_rounding != after.corner_rounding {
+        a.style.corner_rounding = after.corner_rounding;
     }
     let changed_pattern =
         before.fill_pattern != after.fill_pattern || before.fill.is_none() && after.fill.is_some();
@@ -986,7 +1015,7 @@ mod tests {
                     .fixed_pos(pos2(12., 12.))
                     .show(ctx, |ui| {
                         ui.set_width(198.);
-                        controls(ui, kind, style);
+                        controls(ui, kind, style, false);
                         assert!(
                             ui.min_rect().width() <= 198.1,
                             "Head controls must fit the existing narrow panel: {:?}",
@@ -1524,7 +1553,7 @@ mod tests {
                             .fixed_pos(pos2(12., 12.))
                             .show(ctx, |ui| {
                                 ui.set_width(198.);
-                                controls(ui, &Kind::Rectangle, style);
+                                controls(ui, &Kind::Rectangle, style, false);
                                 assert!(
                                     ui.min_rect().width() <= 198.1,
                                     "Controls expanded to {:?}",
@@ -1978,7 +2007,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_drawing_pattern_changes_live_and_undo_restores_original() {
+    fn selected_drawing_fill_and_corners_change_live_and_undo_restores_original() {
         let ctx = egui::Context::default();
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
         app.new_blank(&ctx);
@@ -2027,9 +2056,56 @@ mod tests {
             FillPattern::Crosshatch
         );
         assert!(session.annotations[0].style.fill.is_some());
-        session.undo();
-        assert_eq!(session.annotations, vec![original]);
+        let filled = session.annotations.clone();
+        frame(&mut app, vec![]);
+        let slider = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("drawing_corner_slider")))
+            .unwrap();
+        frame(&mut app, pointer(slider.center(), true));
+        frame(&mut app, pointer(slider.center(), false));
+        let session = app.tabs[0].session.as_mut().unwrap();
+        let rounding = session.annotations[0].style.corner_rounding;
+        assert!((1..100).contains(&rounding));
+        let saved =
+            ann::load(&lopdf::Document::load_mem(&session.snapshot_bytes().unwrap()).unwrap());
+        assert_eq!(saved[0].style.corner_rounding, rounding);
+        app.editor_undo(false);
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations, filled);
+        app.editor_undo(false);
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().annotations,
+            vec![original]
+        );
         assert!(app.editor.mode == Mode::Draw);
+    }
+
+    #[test]
+    fn group_corner_changes_only_touch_shapes_with_corners() {
+        let after = Style {
+            corner_rounding: 70,
+            ..Default::default()
+        };
+        for tool in [
+            Tool::Rectangle,
+            Tool::Polygon,
+            Tool::Ellipse,
+            Tool::Polyline,
+            Tool::Line,
+        ] {
+            let mut a = Annotation::new(
+                0,
+                [0., 0., 90., 70.],
+                tool_kind(tool).unwrap(),
+                Style::default(),
+            );
+            apply_group_fill(&mut a, &Style::default(), &after);
+            let expected = if matches!(tool, Tool::Rectangle | Tool::Polygon) {
+                70
+            } else {
+                0
+            };
+            assert_eq!(a.style.corner_rounding, expected);
+        }
     }
 
     #[test]

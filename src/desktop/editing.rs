@@ -3558,9 +3558,10 @@ impl Viewer {
                             });
                             if let Some(styles::Preset::Drawing(style))=styles::panel(ui,styles::Preset::Drawing(first.style.clone())) { apply(&mut changed,&|a|a.style=style.clone()); }
                             if marks.iter().all(|a| drawing_properties::supports(&a.kind)) {
-                                let preview = marks.iter().find(|a| a.kind.supports_pattern_fill()).unwrap_or(&first);
+                                let preview = marks.iter().find(|a| a.kind.supports_rounded_corners())
+                                    .or_else(|| marks.iter().find(|a| a.kind.supports_pattern_fill())).unwrap_or(&first);
                                 let mut style = preview.style.clone();
-                                focus |= drawing_properties::controls(ui, &preview.kind, &mut style).is_some();
+                                focus |= drawing_properties::controls(ui, &preview.kind, &mut style, false).is_some();
                                 if style != preview.style {
                                     apply(&mut changed, &|a| {
                                         if style.color != preview.style.color { a.style.color = style.color; }
@@ -3898,7 +3899,8 @@ impl Viewer {
                         {
                             if let Kind::Callout { text_color, .. } = &mut kind { *text_color = self.editor.callout_text_color; }
                             if let Some(styles::Preset::Drawing(style)) = styles::panel(ui, styles::Preset::Drawing(self.editor.style.clone())) { self.editor.style = style; }
-                            self.editor.text_editing |= drawing_properties::controls(ui, &kind, &mut self.editor.style).is_some();
+                            let generic = matches!(self.editor.tool, Tool::Select | Tool::Lasso);
+                            self.editor.text_editing |= drawing_properties::controls(ui, &kind, &mut self.editor.style, generic).is_some();
                             if self.editor.tool == Tool::Callout {
                                 let mut sample = Annotation::new(0, [0., 0., 240., 120.], kind, self.editor.style.clone());
                                 if let Kind::Callout { text_color, .. } = &mut sample.kind { *text_color = self.editor.callout_text_color; }
@@ -4005,7 +4007,7 @@ impl Viewer {
                                     background::Target::Annotation { tab: tab.id, id: a.id.clone(), revision: tab.session.as_ref().unwrap().revision() }, png.clone()));
                             }
                             if drawing_properties::supports(&a.kind) {
-                                property_focus = drawing_properties::controls(ui, &a.kind, &mut a.style).or(property_focus);
+                                property_focus = drawing_properties::controls(ui, &a.kind, &mut a.style, false).or(property_focus);
                                 if matches!(a.kind, Kind::Callout { .. }) {
                                     property_focus = callout_properties::controls(ui, a).or(property_focus);
                                 }
