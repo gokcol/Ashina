@@ -1,6 +1,7 @@
 //! Native content inspector, AcroForm panel, and local conversion workflows.
 use super::*;
 use mypdf_milestone0::{
+    annotations::PreparedDocument,
     content,
     convert::{self, Format},
     document, form_design, forms, text_block, text_order,
@@ -67,6 +68,14 @@ struct BlockDraft {
     initial_layout: Vec<mypdf_milestone0::rich_text::LineLayout>,
 }
 impl BlockDraft {
+    // A round trip through screen coordinates can leave sub-pixel rounding
+    // differences. They must not turn a cancelled move into a PDF rewrite.
+    fn placement_changed(&self, [x, y, right, _]: [f32; 4]) -> bool {
+        (x - self.initial_origin[0]).abs() > 0.001
+            || (y - self.initial_origin[1]).abs() > 0.001
+            || (right - self.initial.3).abs() > 0.001
+    }
+
     // Measuring a moved block for overlap must not reformat it on the next frame.
     fn needs_layout(&self, text_changed: bool, [x, y, r, b]: [f32; 4]) -> bool {
         text_changed
@@ -217,13 +226,7 @@ impl InlineText {
     fn changed(&self) -> bool {
         self.text != self.original
             || matches!(&self.target, InlineTarget::Block(b)
-                if self.rect[2] != b.initial.3 || self.rect[3] != b.initial.4
-                    || b.rotation != b.initial_rotation
-                    || b.spans != b.initial_spans
-                    || b.layout != b.initial_layout
-                    || [self.rect[0], self.rect[1]] != b.initial_origin
-                    || b.alignment != b.initial_alignment
-                    || b.preserve_layout == b.layout.is_empty())
+                if b.placement_changed(self.rect) || b.needs_layout(false, self.rect))
     }
 }
 
@@ -239,7 +242,7 @@ pub(super) struct Inspection {
 struct AppliedChange {
     id: u64,
     revision: u64,
-    bytes: Vec<u8>,
+    document: PreparedDocument,
     appearance: Option<image_effects::Applied>,
     note: Option<String>,
     recorded: Option<mypdf_milestone0::automation::Step>,
@@ -408,6 +411,7 @@ pub(super) struct ContentState {
     new_alignment: Alignment,
     new_placed: bool,
     pub(super) new_commit: bool,
+    text_owns_pointer: bool,
     inserting_text: bool,
     pub(super) exit_text_tool: bool,
     next_text: Option<(u64, usize, [f32; 2])>,
@@ -859,10 +863,76 @@ impl ContentState {
             .unwrap_or(0);
         self.new_size = 22.;
     }
+    /// Decide ownership at press time, before any page handles input. A fast
+    /// drag can deliver only a release at the new location, which egui may
+    /// report as a click on a different page or outside the previous bounds.
+    pub(super) fn track_text_pointer(
+        &mut self,
+        ui: &egui::Ui,
+        tab: u64,
+        layout: &reading::Layout,
+        canvas: Rect,
+    ) {
+        if !self.text_editor_active() {
+            self.text_owns_pointer = false;
+            return;
+        }
+        let (press, active) = ui.input(|i| {
+            (
+                primary_press(i),
+                i.pointer.primary_down() || i.pointer.primary_released(),
+            )
+        });
+        if !active {
+            self.text_owns_pointer = false;
+            return;
+        }
+        let Some(pos) = press else { return };
+        self.text_owns_pointer = false;
+        let (page, [left, top, right, bottom], transformed) =
+            if let Some(draft) = self.existing.as_ref().filter(|draft| draft.key.0 == tab) {
+                let layer = draft.transformed_preview();
+                (
+                    draft.key.2,
+                    layer.as_ref().map_or(draft.rect, |a| a.bounds()),
+                    layer,
+                )
+            } else if let Some((_, page)) = self
+                .add_target
+                .filter(|(id, _)| *id == tab && self.new_placed)
+            {
+                let [x, y, w, h] = self.new_rect;
+                (page, [x, y, x + w, y + h], None)
+            } else {
+                return;
+            };
+        if let Some(rect) = layout
+            .rects
+            .get(page)
+            .filter(|_| layout.shown.contains(&page))
+        {
+            let page_rect = rect.translate(canvas.min.to_vec2());
+            let bounds = Rect::from_min_max(
+                page_rect.min + vec2(left, top) * layout.scale,
+                page_rect.min + vec2(right, bottom) * layout.scale,
+            );
+            let handles = transformed.as_ref().map_or_else(
+                || [bounds.left_center(), bounds.right_center()],
+                |a| text_width_centers(a, page_rect, layout.scale),
+            );
+            self.text_owns_pointer = (bounds.expand(8.).contains(pos)
+                || handles
+                    .into_iter()
+                    .any(|c| text_width_target(c).contains(pos)))
+                && ui.clip_rect().contains(pos)
+                && ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+        }
+    }
+
     /// A click away from the open text editor: keep changes, or close an
     /// untouched selection without rewriting anything.
     pub(super) fn click_outside(&mut self, tab: u64) {
-        if self.busy {
+        if self.busy || self.text_owns_pointer {
             return;
         }
         if self.existing.as_ref().is_some_and(|e| e.key.0 == tab)
@@ -992,8 +1062,7 @@ impl ContentState {
             (
                 draft.key.0 == tab
                     && matches!(&draft.target, InlineTarget::Block(block)
-                    if [draft.rect[0], draft.rect[1]] != block.initial_origin
-                        || draft.rect[2] != block.initial.3),
+                    if block.placement_changed(draft.rect)),
                 egui::Id::new((tab, draft.key.2, "inline_existing_text")),
             )
         } else if let Some((id, page)) = self.add_target {
@@ -1083,6 +1152,7 @@ impl ContentState {
             new_alignment: Alignment::Left,
             new_placed: false,
             new_commit: false,
+            text_owns_pointer: false,
             inserting_text: false,
             exit_text_tool: false,
             next_text: None,
@@ -1253,7 +1323,7 @@ impl Viewer {
                 Ok(AppliedChange {
                     id,
                     revision,
-                    bytes,
+                    document,
                     appearance,
                     note,
                     recorded,
@@ -1267,13 +1337,8 @@ impl Viewer {
                             self.status=Some(("The document changed during processing. Select the object again and retry.".into(),true));
                             continue;
                         }
-                        let commit = if matches!(&self.content.after_text, Some(AfterText::Undo(target, _)) if *target == id)
-                        {
-                            s.commit_document_requiring_undo(bytes)
-                        } else {
-                            s.commit_document(bytes)
-                        };
-                        match commit {
+                        let require_undo = matches!(&self.content.after_text, Some(AfterText::Undo(target, _)) if *target == id);
+                        match s.commit_prepared_document(document, require_undo) {
                             Ok(()) => {
                                 if let Some((field, input)) = field_input {
                                     self.forms.value_applied(id, field, &input);
@@ -1886,7 +1951,7 @@ impl Viewer {
                     Ok(AppliedChange {
                         id,
                         revision,
-                        bytes: result,
+                        document: PreparedDocument::from_bytes(result)?,
                         appearance,
                         note,
                         recorded,
@@ -3921,21 +3986,24 @@ struct TextMoveGesture {
     pointer: egui::Pos2,
 }
 
+fn primary_press(input: &egui::InputState) -> Option<egui::Pos2> {
+    input.events.iter().find_map(|event| match event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            ..
+        } => Some(*pos),
+        _ => None,
+    })
+}
+
 /// egui clears press_origin/total_drag_delta on release. Keep our own origin,
 /// including a fast press/move/release delivered together between paint frames.
 fn text_move_start(ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
     let (press, released, origin) = ui.input(|input| {
-        let press = input.events.iter().find_map(|event| match event {
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                ..
-            } => Some(*pos),
-            _ => None,
-        });
         (
-            press,
+            primary_press(input),
             input.pointer.primary_released(),
             input.pointer.press_origin(),
         )
@@ -3970,15 +4038,7 @@ fn text_body_move(
 ) -> Option<(egui::Pos2, bool)> {
     let (press, origin, pointer, down, released, shift) = ui.input(|i| {
         (
-            i.events.iter().find_map(|e| match e {
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    ..
-                } => Some(*pos),
-                _ => None,
-            }),
+            primary_press(i),
             i.pointer.press_origin(),
             i.pointer.interact_pos(),
             i.pointer.primary_down(),
@@ -4092,6 +4152,10 @@ fn text_width_cursor(rotation: f32) -> egui::CursorIcon {
     }
 }
 
+fn text_width_target(center: egui::Pos2) -> Rect {
+    Rect::from_center_size(center, egui::Vec2::splat(ui::target_size(18.)))
+}
+
 fn text_width_interaction(
     ui: &egui::Ui,
     a: &mypdf_milestone0::annotations::Annotation,
@@ -4105,24 +4169,10 @@ fn text_width_interaction(
     for (edge, center) in text_width_centers(a, page, scale).into_iter().enumerate() {
         let id = id.with(edge);
         let response = ui
-            .interact(
-                Rect::from_center_size(center, vec2(ui::target_size(18.), ui::target_size(18.))),
-                id,
-                egui::Sense::drag(),
-            )
+            .interact(text_width_target(center), id, egui::Sense::drag())
             .on_hover_cursor(cursor)
             .on_hover_text("Resize text width; height follows the lines");
-        let press = ui.input(|i| {
-            i.events.iter().find_map(|event| match event {
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    ..
-                } => Some(*pos),
-                _ => None,
-            })
-        });
+        let press = ui.input(primary_press);
         let over = |p: egui::Pos2| {
             response.rect.contains(p)
                 && ui.clip_rect().contains(p)
@@ -4215,17 +4265,7 @@ fn text_body_hit(
     scale: f32,
 ) -> bool {
     ui.input(|i| {
-        i.events
-            .iter()
-            .find_map(|event| match event {
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    ..
-                } => Some(*pos),
-                _ => None,
-            })
+        primary_press(i)
             .or(i.pointer.press_origin())
             .or(i.pointer.interact_pos())
     })
@@ -4233,8 +4273,8 @@ fn text_body_hit(
         let q = (p - page.min) / scale;
         a.contains([q.x, q.y])
             && text_width_centers(a, page, scale)
-                .iter()
-                .all(|c| c.distance(p) > ui::target_size(9.))
+                .into_iter()
+                .all(|c| !text_width_target(c).contains(p))
     })
 }
 
@@ -4501,12 +4541,13 @@ fn existing_overlay(
         )
     };
     let body_move_id = egui::Id::new((tab.id, page, "existing_text_body_move"));
-    let needs_hit_test = state.existing.as_ref().is_none_or(|draft| {
-        draft.key != key
-            || state.area_mode
-            || ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
-                && ui.data(|data| data.get_temp::<TextBodyGesture>(body_move_id).is_none())
-    });
+    let needs_hit_test = !state.text_owns_pointer
+        && state.existing.as_ref().is_none_or(|draft| {
+            draft.key != key
+                || state.area_mode
+                || ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+                    && ui.data(|data| data.get_temp::<TextBodyGesture>(body_move_id).is_none())
+        });
     if let Some((pending_key, point)) = state.pending_text_hit
         && pending_key == key
         && state
@@ -4536,6 +4577,7 @@ fn existing_overlay(
     );
     if !state.busy
         && !state.loading
+        && !state.text_owns_pointer
         && state.marquee.is_none()
         && let Some(origin) = text_move_start(ui, &background)
         && (background.drag_started()
@@ -6731,7 +6773,8 @@ mod tests {
             .send(Ok(AppliedChange {
                 id: app.tabs[0].id,
                 revision,
-                bytes: convert::blank(400., 400.).unwrap(),
+                document: PreparedDocument::from_bytes(convert::blank(400., 400.).unwrap())
+                    .unwrap(),
                 appearance: None,
                 note: None,
                 recorded: None,
@@ -8611,6 +8654,7 @@ mod tests {
             page.min + vec2(block.rect[2], block.rect[3]) * scale,
         );
 
+        let original_rect = block.rect;
         // Only the replaced words are masked; lines, boxes and images around them stay.
         fn white_rects(shape: &egui::Shape, out: &mut Vec<Rect>) {
             match shape {
@@ -8630,6 +8674,58 @@ mod tests {
                 .iter()
                 .any(|m| m.intersect(area).area() > area.area() * 0.6),
             "the block area is not painted over: {masks:?} vs {area:?}"
+        );
+
+        // The area editor must keep the pointer even if the release arrives
+        // outside its last painted bounds. A real outside click still applies it.
+        let at = area.center();
+        let moved = at + vec2(15., 110.);
+        for (index, events) in [
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+            vec![egui::Event::PointerMoved(moved)],
+            vec![button(moved, false)],
+            vec![button(moved, true)],
+            vec![button(at, false)],
+            vec![
+                button(at, true),
+                egui::Event::PointerMoved(moved),
+                button(moved, false),
+            ],
+            vec![button(moved, true), button(at, false)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            frame(&mut app, events);
+            assert!(
+                !app.content.busy && app.content.existing.is_some(),
+                "event {index} unexpectedly ended the drag: {:?}",
+                app.status
+            );
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+            let current = app.content.existing.as_ref().unwrap().rect;
+            let expected = if matches!(index, 1..=3 | 5) {
+                moved - at
+            } else {
+                egui::Vec2::ZERO
+            };
+            let actual = vec2(current[0] - original_rect[0], current[1] - original_rect[1]) * scale;
+            assert!(
+                (actual - expected).length() < 0.01,
+                "event {index}: {actual:?}"
+            );
+        }
+        let returned = app.content.existing.as_ref().unwrap();
+        assert!(
+            returned
+                .rect
+                .iter()
+                .zip(original_rect)
+                .all(|(a, b)| (a - b).abs() < 0.001)
+        );
+        assert!(
+            !returned.changed(),
+            "returning to the origin should leave the PDF untouched"
         );
 
         // A click on the gray surround or on empty page space closes an untouched block.

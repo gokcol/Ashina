@@ -22,8 +22,32 @@ pub fn editable(bytes: &[u8]) -> Result<Document> {
     );
     Ok(doc)
 }
+/// Keep exactly the objects reachable from the trailer. The default pruning
+/// pass scans the growing list of visited IDs for every reference. A long book
+/// can have tens of thousands of objects, including shared fonts and cycles.
+pub(crate) fn prune_unreferenced(doc: &mut Document) {
+    let mut live = HashSet::with_capacity(doc.objects.len());
+    let mut pending: Vec<_> = doc.trailer.iter().map(|(_, value)| value).collect();
+    while let Some(object) = pending.pop() {
+        match object {
+            Object::Reference(id) => {
+                if live.insert(*id)
+                    && let Some(target) = doc.objects.get(id)
+                {
+                    pending.push(target);
+                }
+            }
+            Object::Array(items) => pending.extend(items),
+            Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, value)| value)),
+            Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    doc.objects.retain(|id, _| live.contains(id));
+}
+
 pub fn serialize(doc: &mut Document) -> Result<Vec<u8>> {
-    doc.prune_objects();
+    prune_unreferenced(doc);
     doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     doc.trailer.remove(b"Prev");
     doc.trailer.remove(b"XRefStm");

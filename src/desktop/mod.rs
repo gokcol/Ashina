@@ -2570,6 +2570,7 @@ impl Viewer {
                 let output = scroll.show_viewport(ui, |ui, viewport| {
                     let (canvas, canvas_response) =
                         ui.allocate_exact_size(canvas_size, egui::Sense::click());
+                    self.content.track_text_pointer(ui, tab.id, &layout, canvas);
                     if canvas_response.clicked()
                         && matches!(self.editor.mode, editing::Mode::Read | editing::Mode::Draw | editing::Mode::Annotate)
                         && let Some(pointer) = canvas_response.interact_pointer_pos()

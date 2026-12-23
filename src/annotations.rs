@@ -949,6 +949,26 @@ struct Snapshot {
     name: Option<String>,
     focus: Option<(usize, Option<Box2>)>,
 }
+/// A checked edit result. Keep the bytes and their decoded annotations together
+/// so the UI can accept a worker result without reopening the PDF on its thread.
+pub struct PreparedDocument {
+    source: Arc<[u8]>,
+    annotations: Vec<Annotation>,
+}
+
+impl PreparedDocument {
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        let doc = Document::load_mem(&bytes)?;
+        ensure!(inspect(&doc).rewritable(), "Page result is not editable");
+        let annotations = load(&doc);
+        drop(doc);
+        Ok(Self {
+            source: bytes.into(),
+            annotations,
+        })
+    }
+}
+
 pub struct Session {
     pub source: Arc<[u8]>,
     pub annotations: Vec<Annotation>,
@@ -1130,10 +1150,27 @@ impl Session {
         require_undo: bool,
     ) -> Result<()> {
         ensure!(self.editable, "This document is read-only");
-        let doc = Document::load_mem(&bytes)?;
-        ensure!(inspect(&doc).rewritable(), "Page result is not editable");
-        let annotations = load(&doc);
-        let source: Arc<[u8]> = bytes.into();
+        self.commit_prepared_with_budget(PreparedDocument::from_bytes(bytes)?, budget, require_undo)
+    }
+    /// Call only after checking that the session still has the worker's revision.
+    pub fn commit_prepared_document(
+        &mut self,
+        document: PreparedDocument,
+        require_undo: bool,
+    ) -> Result<()> {
+        self.commit_prepared_with_budget(document, 384 * 1024 * 1024, require_undo)
+    }
+    fn commit_prepared_with_budget(
+        &mut self,
+        document: PreparedDocument,
+        budget: usize,
+        require_undo: bool,
+    ) -> Result<()> {
+        ensure!(self.editable, "This document is read-only");
+        let PreparedDocument {
+            source,
+            annotations,
+        } = document;
         if require_undo {
             let required = Self::buffer_bytes([
                 (&self.source, self.annotations.as_slice()),
@@ -3506,7 +3543,7 @@ pub(crate) fn write_parsed(
             .set("Annots", Object::Array(list));
     }
     // Remove superseded managed appearances/fonts so repeated edits do not grow forever.
-    doc.prune_objects();
+    crate::content::prune_unreferenced(&mut doc);
     doc.trailer.remove(b"Prev");
     doc.trailer.remove(b"XRefStm");
     doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
