@@ -34,13 +34,23 @@ impl<'a> XObject<'a> {
     ) -> Option<Self> {
         let dict = stream.dict();
         match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
-            IMAGE => Some(Self::ImageXObject(ImageXObject::new(
-                stream,
-                resolve_cs,
-                warning_sink,
-                cache,
-                transfer_function,
-            )?)),
+            IMAGE => {
+                // The same XObject can resolve a named colour space differently
+                // on each page. Inline images never pass through this branch.
+                let mut reusable = transfer_function.is_none();
+                let mut image = ImageXObject::new(
+                    stream,
+                    |name| {
+                        reusable = false;
+                        resolve_cs(name)
+                    },
+                    warning_sink,
+                    cache,
+                    transfer_function,
+                )?;
+                image.reusable = reusable;
+                Some(Self::ImageXObject(image))
+            }
             FORM => Some(Self::FormXObject(FormXObject::new(stream)?)),
             _ => None,
         }

@@ -287,6 +287,13 @@ impl XRef {
         let trailer_data = TrailerData::dummy();
 
         let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
+            #[cfg(feature = "std")]
+            cache_id: {
+                use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+                static NEXT: AtomicUsize = AtomicUsize::new(1);
+                NEXT.fetch_update(Relaxed, Relaxed, |id| id.checked_add(1))
+                    .ok()
+            },
             data: Arc::new(Data::new(data)),
             map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
             decryptor: Arc::new(Decryptor::None),
@@ -403,6 +410,16 @@ impl XRef {
         match &self.0 {
             Inner::Dummy => unreachable!(),
             Inner::Some(r) => &r.metadata,
+        }
+    }
+
+    /// Process-local namespace for an immutable parse. Reopening an edited
+    /// document must not reuse pixels just because object numbers match.
+    #[cfg(feature = "std")]
+    pub fn cache_id(&self) -> Option<usize> {
+        match &self.0 {
+            Inner::Dummy => None,
+            Inner::Some(r) => r.cache_id,
         }
     }
 
@@ -669,6 +686,8 @@ impl TrailerData {
 
 #[derive(Debug, Clone)]
 struct SomeRepr {
+    #[cfg(feature = "std")]
+    cache_id: Option<usize>,
     data: Arc<Data>,
     map: Arc<RwLock<MapRepr>>,
     metadata: Arc<Metadata>,

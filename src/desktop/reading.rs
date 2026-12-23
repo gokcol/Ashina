@@ -486,6 +486,18 @@ mod tests {
                                 expected,
                                 "{mode:?} {page}"
                             );
+                            if mode == PageLayout::Continuous && size.y > 0. {
+                                let mut best = current;
+                                let mut largest = 0.;
+                                for (index, rect) in expected {
+                                    let height = rect.intersect(view).height();
+                                    if height > largest {
+                                        best = index;
+                                        largest = height;
+                                    }
+                                }
+                                assert_eq!(layout.visible_page(view, current, mode), best);
+                            }
                         }
                     }
                     assert_eq!(layout.page_at(r.center().to_vec2()), page);

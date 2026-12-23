@@ -1,5 +1,6 @@
 """Unit checks for the paired benchmark runner. No timing or special hardware needed."""
 import json
+import statistics
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -20,6 +21,29 @@ def pairs(values):
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_reader_medians_exclude_each_warmup(self):
+        # Cross-reader captures use per-process warmups and a distinct format
+        # from the paired desktop performance gates.
+        folder = Path(__file__).resolve().parents[1] / "docs" / "performance" / "readers"
+        for path in folder.glob("*-images.json"):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(set(data["workloads"]), {"text", "blank", "scan", "both", "shared120", "unique120"})
+            for name, case in data["workloads"].items():
+                with self.subTest(report=path.name, case=name):
+                    self.assertEqual(case["matching_page_outputs"], 240)
+                    self.assertEqual(len(case["runs"]), 4)
+                    for reader in ("before", "after", "apple"):
+                        runs = [r[reader] for r in case["runs"]]
+                        expected = {"peak_rss_bytes": statistics.median(r["peak_rss_bytes"] for r in runs)}
+                        for mode in (("pdfkit",) if reader == "apple" else ("display", "export")):
+                            samples = [r["samples"][mode] for r in runs]
+                            self.assertTrue(all(len(s) == 8 for s in samples))
+                            expected[mode] = {
+                                key: statistics.median(row[i] for series in samples for row in series[1:])
+                                for i, key in enumerate(("first_us", "all_us"))
+                            }
+                        self.assertEqual(case["medians"][reader], expected)
+
     def test_stored_baselines_reproduce_their_verdicts(self):
         folder = Path(__file__).resolve().parents[1] / "docs" / "performance"
         paths = sorted(folder.glob("*.json"))

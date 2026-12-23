@@ -16,7 +16,10 @@ use lopdf::{
 use std::collections::HashMap;
 
 pub fn runs(bytes: &[u8], page: u32) -> Result<Vec<crate::document::TextRun>> {
-    let mut runs = crate::document::text_runs(bytes, page)?;
+    let mut doc = lopdf::Document::load_mem(bytes)?;
+    let id = *doc.get_pages().get(&page).context("Page not found")?;
+    let source = doc.get_and_decode_page_content(id)?;
+    let mut runs = crate::document::text_runs_from(&doc, id, &source)?;
     if runs.is_empty() {
         return Ok(runs);
     }
@@ -24,9 +27,6 @@ pub fn runs(bytes: &[u8], page: u32) -> Result<Vec<crate::document::TextRun>> {
         runs.len() <= 20_000,
         "This page has too many text objects for editing"
     );
-    let mut doc = lopdf::Document::load_mem(bytes)?;
-    let id = *doc.get_pages().get(&page).context("Page not found")?;
-    let source = doc.get_and_decode_page_content(id)?;
     let ids: HashMap<_, _> = runs
         .iter()
         .enumerate()

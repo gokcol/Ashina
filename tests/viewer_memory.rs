@@ -40,7 +40,8 @@ fn sleeping_and_waking_preserve_every_display_pixel() {
                 thumbnail: scale == 27,
             };
             let (size, pixels) = reference.render(page, key.factor()).unwrap();
-            for _ in 0..2 {
+            // First sight, admission, cache hit, then a cold render after sleep.
+            for pass in 0..4 {
                 assert!(worker.request(key));
                 let Event::Raster {
                     key: received,
@@ -55,8 +56,48 @@ fn sleeping_and_waking_preserve_every_display_pixel() {
                     image.as_raw() == pixels.as_slice(),
                     "page {page} at {scale}%"
                 );
-                worker.release_render_cache();
+                if pass == 2 {
+                    worker.release_render_cache();
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn export_window_rollover_preserves_text_and_scan_pixels() {
+    let bytes = load_pdf::report(35, 192);
+    let source = PageRenderer::new(&bytes).unwrap();
+    let mut batch = source.batch();
+    for page in 0..35 {
+        let scale = [0.47, 0.73, 1.0][page % 3];
+        let expected = PageRenderer::new(&bytes)
+            .unwrap()
+            .render(page, scale)
+            .unwrap();
+        assert!(
+            batch.render(page, scale).unwrap() == expected,
+            "page {page}"
+        );
+    }
+}
+
+#[test]
+fn png_and_jpeg_batches_match_single_page_exports_byte_for_byte() {
+    use mypdf_milestone0::convert::{Format, export_images};
+    let bytes = load_pdf::report(18, 384);
+    let pages: Vec<_> = (0..18).collect();
+    for format in [Format::Png, Format::Jpeg] {
+        let dir = tempfile::tempdir().unwrap();
+        let all = dir.path().join("batch");
+        export_images(&bytes, &pages, format, 72., &all).unwrap();
+        for page in [0, 2, 15, 16, 17] {
+            let single = dir.path().join(page.to_string());
+            export_images(&bytes, &[page], format, 72., &single).unwrap();
+            let name = format!("page-{}.{}", page + 1, format.extension());
+            let expected = std::fs::read(single.join(&name)).unwrap();
+            let actual = std::fs::read(all.join(&name)).unwrap();
+            assert!(expected == actual, "{name}");
         }
     }
 }

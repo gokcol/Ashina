@@ -13,6 +13,8 @@ use kurbo::Affine;
 
 #[derive(Clone)]
 pub(crate) struct ImageXObject<'a> {
+    // Only indirect images with page-independent colour resolution may be reused.
+    pub(crate) reusable: bool,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) color_space: Option<ColorSpace>,
@@ -116,6 +118,7 @@ impl<'a> ImageXObject<'a> {
         }
 
         Some(Self {
+            reusable: false,
             width,
             cache: cache.clone(),
             height,

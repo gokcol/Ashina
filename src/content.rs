@@ -53,6 +53,54 @@ pub fn resources(doc: &Document, page: ObjectId) -> Result<Dictionary> {
         .as_dict()?
         .clone())
 }
+
+/// A reader may recover just a prefix of a damaged page. A writer must never
+/// replace the entire page with that prefix, or omit an unresolved stream.
+pub(crate) fn for_rewrite(doc: &Document, page: ObjectId) -> Result<Content> {
+    let page = doc.get_dictionary(page)?;
+    let empty = || Content { operations: vec![] };
+    let Ok(contents) = page.get(b"Contents") else {
+        return Ok(empty());
+    };
+    let contents = doc.dereference(contents)?.1;
+    let parts = match contents {
+        Object::Null => return Ok(empty()),
+        Object::Array(parts) => parts.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    let mut bytes = Vec::new();
+    for part in parts {
+        let stream = doc.dereference(part)?.1.as_stream()?;
+        let remaining = (crate::viewer::MAX_FILE_BYTES as usize)
+            .checked_sub(bytes.len() + 1)
+            .context("Page is too large to edit safely.")?;
+        if stream.dict.has(b"Filter") {
+            ensure!(!stream.filters()?.is_empty(), "Missing page filter");
+            bytes.extend(
+                stream
+                    .decompressed_content_with_limit(remaining)
+                    .context("Could not read the entire page. The original is unchanged.")?,
+            );
+        } else {
+            ensure!(
+                stream.content.len() <= remaining,
+                "Page is too large to edit safely."
+            );
+            bytes.extend_from_slice(&stream.content);
+        }
+        bytes.push(b'\n');
+    }
+    let content = Content::decode_strict(&bytes)
+        .context("Part of this page could not be read. The original is unchanged.")?;
+    ensure!(
+        content
+            .operations
+            .iter()
+            .all(|op| op.operator != "BI" || !op.operands.is_empty()),
+        "This page contains an image that cannot be preserved during editing. The original is unchanged."
+    );
+    Ok(content)
+}
 #[derive(Clone, Debug)]
 pub struct ImageObject {
     pub index: usize,
@@ -178,7 +226,7 @@ pub fn add_text_styled(
     resources.set("Font", fonts);
     // Isolate even an unbalanced original CTM/text state by requiring balanced
     // q/Q and text objects, then wrapping original content in a fresh q/Q pair.
-    let old = doc.get_and_decode_page_content(id)?;
+    let old = for_rewrite(&doc, id)?;
     let mut depth = 0usize;
     let mut in_text = false;
     for op in &old.operations {
@@ -535,7 +583,7 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
         .find(|i| i.index == index)
         .context("Image no longer exists")?;
     let id = *doc.get_pages().get(&page).context("Page missing")?;
-    let mut content = doc.get_and_decode_page_content(id)?;
+    let mut content = for_rewrite(&doc, id)?;
     match edit {
         ImageEdit::Delete => {
             content.operations.remove(index);
@@ -668,7 +716,7 @@ pub fn add_image(bytes: &[u8], page: u32, rect: [f32; 4], image: &[u8]) -> Resul
     };
     xo.set(name.as_str(), image_id);
     res.set("XObject", xo);
-    let old = doc.get_and_decode_page_content(id)?;
+    let old = for_rewrite(&doc, id)?;
     let mut depth = 0usize;
     for op in &old.operations {
         match op.operator.as_str() {

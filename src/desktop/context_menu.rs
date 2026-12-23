@@ -898,6 +898,14 @@ pub(super) fn run_candidates(key: Key, runs: &[document::TextRun]) -> Vec<Inline
     }
     drafts
 }
+pub(super) fn editable_layer(a: &Annotation, page: usize) -> bool {
+    a.page == page
+        && !a.object.hidden
+        && !a.object.locked
+        && a.object.text.is_some()
+        && matches!(a.kind, Kind::Text { .. })
+}
+
 pub(super) fn candidates(state: &ContentState, tab: &Tab, page: usize) -> Vec<InlineText> {
     let Some(s) = &tab.session else { return vec![] };
     let key = (tab.id, s.revision(), page);
@@ -907,12 +915,8 @@ pub(super) fn candidates(state: &ContentState, tab: &Tab, page: usize) -> Vec<In
     {
         drafts = run_candidates(key, runs);
     }
-    for a in s.annotations.iter().filter(|a| {
-        a.page == page && !a.object.hidden && !a.object.locked && a.object.text.is_some()
-    }) {
-        if let Kind::Text { .. } = &a.kind {
-            drafts.push(annotation_candidate(a, key));
-        }
+    for a in s.annotations.iter().filter(|a| editable_layer(a, page)) {
+        drafts.push(annotation_candidate(a, key));
     }
     drafts
 }

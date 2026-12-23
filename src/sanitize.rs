@@ -92,7 +92,8 @@ pub fn prepare(
         // Render only the visible page, then build a new object graph containing
         // image pixels. No source strings, streams, attachments or revisions survive.
         let input = crate::content::serialize(&mut doc)?;
-        let renderer = crate::viewer::PageRenderer::new(&input)?;
+        let source = crate::viewer::PageRenderer::new(&input)?;
+        let mut renderer = source.batch();
         let geometry = crate::annotations::page_geometry(&input)?;
         let mut fresh = Document::with_version("1.7");
         let parent = fresh.new_object_id();

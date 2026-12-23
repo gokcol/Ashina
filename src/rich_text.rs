@@ -715,7 +715,7 @@ fn add_with_layout(
         );
     }
     resources.set("Font", fonts);
-    let old = doc.get_and_decode_page_content(id)?;
+    let old = crate::content::for_rewrite(&doc, id)?;
     let mut depth = 0;
     let mut text_open = false;
     for op in &old.operations {

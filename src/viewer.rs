@@ -1227,11 +1227,48 @@ pub fn raster_key(page: usize, size: PageSize, desired: f32, thumbnail: bool) ->
     }
 }
 
-/// A parsed document reused by sequential exports. Raster buffers and render
-/// caches stay local to each page, bounding memory for large documents.
+/// A parsed document and bounded image cache for one immutable source.
+/// Full-page buffers always belong to the caller.
 pub struct PageRenderer {
     pdf: Pdf,
+    images: hayro::ImageCache,
 }
+
+/// Scoped font and outline reuse for a sequence of pages from the same PDF.
+/// Keeping the borrow here avoids a self-referential document or global cache.
+pub struct PageBatch<'a> {
+    pdf: &'a Pdf,
+    resources: ExportCache<'a>,
+}
+
+pub(crate) struct ExportCache<'a> {
+    images: hayro::ImageCache,
+    cache: hayro::RenderCache<'a>,
+    remaining: usize,
+}
+
+impl<'a> ExportCache<'a> {
+    // Drop borrowed fonts and glyph paths regularly even on very long jobs.
+    const WINDOW: usize = 16;
+
+    pub(crate) fn new(images: hayro::ImageCache) -> Self {
+        Self {
+            cache: hayro::RenderCache::with_images(&images),
+            images,
+            remaining: Self::WINDOW,
+        }
+    }
+
+    pub(crate) fn next_page(&mut self) -> &hayro::RenderCache<'a> {
+        if self.remaining == 0 {
+            self.cache = hayro::RenderCache::with_images(&self.images);
+            self.remaining = Self::WINDOW;
+        }
+        self.remaining -= 1;
+        &self.cache
+    }
+}
+
 impl PageRenderer {
     pub fn new(bytes: &[u8]) -> Result<Self> {
         let rendering = lopdf::Document::load_mem(bytes)
@@ -1239,6 +1276,7 @@ impl PageRenderer {
             .and_then(|mut doc| image_render_copy(&mut doc));
         Ok(Self {
             pdf: open_render_pdf(rendering, || Pdf::new(bytes.to_vec()))?,
+            images: hayro::ImageCache::default(),
         })
     }
     pub(crate) fn page_sizes(&self) -> impl Iterator<Item = PageSize> + '_ {
@@ -1247,7 +1285,20 @@ impl PageRenderer {
             PageSize { width, height }
         })
     }
+    pub fn batch(&self) -> PageBatch<'_> {
+        PageBatch {
+            pdf: &self.pdf,
+            resources: ExportCache::new(self.images.clone()),
+        }
+    }
+
     pub fn render(&self, page: usize, scale: f32) -> Result<([usize; 2], Vec<u8>)> {
+        self.batch().render(page, scale)
+    }
+}
+
+impl PageBatch<'_> {
+    pub fn render(&mut self, page: usize, scale: f32) -> Result<([usize; 2], Vec<u8>)> {
         anyhow::ensure!(scale.is_finite() && scale > 0., "Invalid page render scale");
         let page = self.pdf.pages().get(page).context("Page not found")?;
         let (width, height) = page.render_dimensions();
@@ -1257,7 +1308,7 @@ impl PageRenderer {
             .max(0.001);
         let raster = hayro::render(
             page,
-            &hayro::RenderCache::new(),
+            self.resources.next_page(),
             &crate::render_fonts::settings(),
             &hayro::RenderSettings::default(),
             &hayro::PixmapSettings {

@@ -111,7 +111,10 @@ impl Viewer {
             Mode::Edit if self.content.area_mode => {
                 "Drag around text to edit several lines together"
             }
-            Mode::Edit => "Click text or an image to edit · Esc returns to selection",
+            Mode::Edit if self.content.loading => "Checking this page…",
+            Mode::Edit => self
+                .empty_page_hint()
+                .unwrap_or("Click text or an image to edit · Esc returns to selection"),
             Mode::Annotate | Mode::Draw => match self.editor.tool {
                 Tool::Select => {
                     "Click an object to select · Click outside to deselect · Arrow keys nudge"

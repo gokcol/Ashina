@@ -353,6 +353,8 @@ impl Job {
             .clone()
             .map(|page| fit_page(sizes[page], area, dpi))
             .collect::<Result<Vec<_>>>()?;
+        let source = viewer::PageRenderer::new(bytes)?;
+        let mut renderer = source.batch();
         let info = DOCINFOW {
             cbSize: std::mem::size_of::<DOCINFOW>() as i32,
             lpszDocName: name.as_ptr(),
@@ -372,7 +374,8 @@ impl Job {
             // Up to 300 dpi at the physical printed size, one page at a time.
             let scale =
                 (target[2] as f32 / dpi[0] as f32 * 300.0 / sizes[page].width).min(300.0 / 72.0);
-            let (size, mut pixels) = viewer::render_page(bytes, page, scale)
+            let (size, mut pixels) = renderer
+                .render(page, scale)
                 .with_context(|| format!("Could not render page {}", page + 1))?;
             ensure!(
                 unsafe { StartPage(dc) } > 0,

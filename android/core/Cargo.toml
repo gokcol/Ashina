@@ -18,6 +18,7 @@ serde_json = "1"
 jni = "0.21.1"
 
 [patch.crates-io]
+hayro = { path = "../../vendor/hayro" }
 lopdf = { path = "../../vendor/lopdf" }
 hayro-syntax = { path = "../../vendor/hayro-syntax" }
 underskrift = { path = "../../vendor/underskrift" }

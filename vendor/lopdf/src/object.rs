@@ -31,6 +31,9 @@ pub struct Stream {
     pub allows_compression: bool,
     /// Stream data's position in PDF file.
     pub start_position: Option<usize>,
+    /// Preserve the ambiguous ID separator. Some readers treat the LF of
+    /// a CRLF pair as the first pixel of an inline image.
+    pub inline_image_crlf: bool,
 }
 
 /// Basic PDF object types defined in an enum.
@@ -784,6 +787,7 @@ impl Stream {
             content,
             allows_compression: true,
             start_position: None,
+            inline_image_crlf: false,
         }
     }
 
@@ -793,6 +797,7 @@ impl Stream {
             content: vec![],
             allows_compression: true,
             start_position: Some(position),
+            inline_image_crlf: false,
         }
     }
 
