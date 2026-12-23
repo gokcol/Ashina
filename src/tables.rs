@@ -970,7 +970,7 @@ pub fn write(bytes: &[u8], page: u32, table: &Table) -> Result<Vec<u8>> {
     );
     let mut doc = crate::content::editable(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
-    let original = doc.get_and_decode_page_content(id)?;
+    let original = crate::content::for_rewrite(&doc, id)?;
     let mut kept = Vec::new();
     let mut skip = 0usize;
     for op in original.operations {
@@ -1295,7 +1295,7 @@ fn style_marks(bytes: &[u8], page: u32) -> Result<Vec<([f32; 4], CellStyle)>> {
 fn paint_cell_style(bytes: &[u8], page: u32, rect: [f32; 4], style: &CellStyle) -> Result<Vec<u8>> {
     let mut doc = crate::content::editable(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
-    let content = doc.get_and_decode_page_content(id)?;
+    let content = crate::content::for_rewrite(&doc, id)?;
     let mut kept = vec![];
     let mut skip = 0usize;
     for op in content.operations {
@@ -1849,7 +1849,7 @@ fn remove_embedded(bytes: &[u8], page: u32, table: &Table) -> Result<Vec<u8>> {
     }
     let mut doc = crate::content::editable(&source)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
-    let content = doc.get_and_decode_page_content(id)?;
+    let content = crate::content::for_rewrite(&doc, id)?;
     let mut kept = vec![];
     let mut skip = 0usize;
     if own {

@@ -24,14 +24,13 @@ impl Document {
         Ok(Self { renderer, sizes })
     }
     fn anchors(&self, advance: &mut impl FnMut() -> Result<()>) -> Result<Vec<[u8; 32]>> {
+        let mut renderer = self.renderer.batch();
         self.sizes
             .iter()
             .enumerate()
             .map(|(i, p)| {
                 advance()?;
-                let (_, rgba) = self
-                    .renderer
-                    .render(i, (160. / p.width.max(p.height)).min(1.))?;
+                let (_, rgba) = renderer.render(i, (160. / p.width.max(p.height)).min(1.))?;
                 Ok(Sha256::new()
                     .chain_update(p.width.to_le_bytes())
                     .chain_update(p.height.to_le_bytes())
@@ -181,6 +180,8 @@ pub fn compare(
         aligned(&old.anchors(&mut tick)?, &new.anchors(&mut tick)?)
     };
     let mut changes = vec![];
+    let mut before = old.renderer.batch();
+    let mut after = new.renderer.batch();
     for (n, &(i, j)) in pairs.iter().enumerate() {
         ensure!(progress(n, pairs.len()), "Comparison cancelled");
         let whole = |kind| Change {
@@ -194,8 +195,8 @@ pub fn compare(
             (Some(i), Some(j)) if old.sizes[i] == new.sizes[j] => {
                 let p = old.sizes[i];
                 let scale = (1800. / p.width.max(p.height)).min(2.);
-                let (size, first) = old.renderer.render(i, scale)?;
-                let (next, second) = new.renderer.render(j, scale)?;
+                let (size, first) = before.render(i, scale)?;
+                let (next, second) = after.render(j, scale)?;
                 ensure!(
                     size == next
                         && size[0] > 0

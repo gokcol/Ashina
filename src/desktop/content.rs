@@ -3007,18 +3007,39 @@ impl Viewer {
             }
         }
     }
+    // Use the same page, revision and text layers as canvas hit testing.
+    // A scan may contain invisible OCR text, and notes belong to Annotate.
+    pub(super) fn empty_page_hint(&self) -> Option<&'static str> {
+        let tab = self.tabs.get(self.active)?;
+        let session = tab.session.as_ref()?;
+        let info = self.fresh_inspection().filter(|i| i.key.2 == tab.page)?;
+        if !session.editable
+            || info.text.as_ref().ok()?.iter().any(|r| r.rect.is_some())
+            || session
+                .annotations
+                .iter()
+                .any(|a| context::editable_layer(a, tab.page))
+        {
+            return None;
+        }
+        Some(
+            if info.images.as_ref().is_ok_and(|images| !images.is_empty()) {
+                "Choose Text to type over an image. To search a scan, use Recognize Text."
+            } else {
+                "Choose Text, then click where you want to type."
+            },
+        )
+    }
+
     fn existing_text_panel(&mut self, ctx: &egui::Context) {
         let current = self.tabs.get(self.active).map(|t| (t.id, t.page));
-        let has_text_layer = self.tabs.get(self.active).is_some_and(|tab| {
-            tab.session.as_ref().is_some_and(|session| {
-                session.annotations.iter().any(|a| {
-                    a.page == tab.page
-                        && !a.object.hidden
-                        && !a.object.locked
-                        && matches!(a.kind, mypdf_milestone0::annotations::Kind::Text { .. })
-                })
-            })
-        });
+        let empty_hint = self.empty_page_hint();
+        let inspection = self
+            .fresh_inspection()
+            .filter(|i| current.is_some_and(|(_, page)| i.key.2 == page));
+        let inspection_error = inspection
+            .and_then(|info| info.text.as_ref().err())
+            .cloned();
         let page_size = self
             .tabs
             .get(self.active)
@@ -3120,19 +3141,25 @@ impl Viewer {
                             }
                         }
                     } else {
-                        let empty = !has_text_layer && self.content.inspection.as_ref().is_some_and(|info| info.text.as_ref().is_ok_and(|runs| runs.is_empty()));
-                        if empty {
+                        if self.content.loading {
+                            ui.spinner();
+                            ui.weak("Checking this page…");
+                        } else if let Some(error) = &inspection_error {
+                            ui.label(RichText::new(error).small().color(theme::muted()));
+                        } else if let Some(hint) = empty_hint {
                             ui.label(RichText::new("No editable text on this page.").size(15.).color(theme::ink()));
-                            ui.label(RichText::new("Click an image to edit it, or add a text block.").color(theme::muted()));
+                            ui.label(RichText::new(hint).color(theme::muted()));
                             add_text = ui.add_enabled(editable, ActionButton::new(Icon::Text, "Text").primary()).clicked();
-                        } else {
-                            ui.label(RichText::new(if self.content.area_mode { "Drag a rectangle around the text you want to edit together." } else { "Click text or an image on the page to edit it." }).size(15.).color(theme::ink()));
+                        } else if self.content.area_mode {
+                            ui.label("Drag around the lines you want to edit together.");
+                        } else if editable {
+                            ui.label(RichText::new("Click text or an image to edit it.").size(15.).color(theme::ink()));
                             ui.add_space(12.);
-                            ui.label(RichText::new("Drag around text to edit several lines.").color(theme::muted()));
+                            ui.label(RichText::new("Drag around several lines to edit them together. Choose Text to add new text.").color(theme::muted()));
+                        } else if !self.content.busy && !self.organizer.busy {
+                            ui.weak("This PDF is read-only.");
                         }
                         if let Some(hint) = &self.content.selection_hint { ui.add_space(12.); ui.label(RichText::new(hint).color(theme::muted())); }
-                        if self.content.loading { ui.add_space(12.); ui.spinner(); }
-                        if let Some(info) = &self.content.inspection && let Err(e) = &info.text { ui.add_space(12.); ui.label(RichText::new(e).small().color(theme::muted())); }
                     }
                     if self.content.busy { ui.spinner(); ui.label("Applying text…"); }
                 });
@@ -9649,6 +9676,53 @@ mod tests {
         assert_eq!(app.content.format, Format::Jpeg);
         assert!(!app.inspector);
         app.content.busy = false;
+    }
+
+    #[test]
+    fn edit_hint_matches_the_current_page_and_ignores_annotation_boxes() {
+        use mypdf_milestone0::annotations::{Annotation, Kind};
+        let (mut app, _, source) = keyboard_fixture();
+        let tab = &mut app.tabs[0];
+        let session = tab.session.as_mut().unwrap();
+        session.annotations.push(Annotation::new(
+            0,
+            [12., 12., 130., 64.],
+            Kind::Text {
+                text: "A review note".into(),
+            },
+            Default::default(),
+        ));
+        let key = (tab.id, session.revision(), 0);
+        app.content.inspection = Some(Inspection {
+            key,
+            guides: Default::default(),
+            text: Ok(vec![]),
+            images: Ok(vec![]),
+            fields: Ok(vec![]),
+            designed: Ok(vec![]),
+        });
+        assert!(app.empty_page_hint().unwrap().contains("Choose Text"));
+        let info = app.content.inspection.as_mut().unwrap();
+        info.images = Ok(vec![content::ImageObject {
+            index: 0,
+            name: "Page".into(),
+            pixels: [400, 500],
+            rect: [0., 0., 400., 500.],
+            matrix: [400., 0., 0., 500., 0., 0.],
+        }]);
+        assert!(app.empty_page_hint().unwrap().contains("Recognize Text"));
+        for stale in [
+            (key.0, key.1, 1),
+            (key.0, key.1 + 1, 0),
+            (key.0 + 1, key.1, 0),
+        ] {
+            app.content.inspection.as_mut().unwrap().key = stale;
+            assert_eq!(app.empty_page_hint(), None);
+        }
+        let info = app.content.inspection.as_mut().unwrap();
+        info.key = key;
+        info.text = Ok(mypdf_milestone0::text_geometry::runs(&source, 1).unwrap());
+        assert_eq!(app.empty_page_hint(), None);
     }
 
     #[test]

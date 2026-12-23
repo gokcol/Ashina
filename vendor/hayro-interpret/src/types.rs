@@ -70,6 +70,16 @@ impl CacheKey for StencilImage<'_, '_> {
 pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>);
 
 impl RasterImage<'_> {
+    /// Identity within this PDF, only when pixels are independent of page resources.
+    /// A dictionary hash alone cannot distinguish two scans with different bytes.
+    pub fn reusable_id(&self) -> Option<hayro_syntax::object::ObjectIdentifier> {
+        self.0
+            .stream()
+            .dict()
+            .obj_id()
+            .filter(|id| self.0.reusable && id.obj_number > 0)
+    }
+
     /// Perform some operation with the RGB and alpha channel of the image.
     ///
     /// The second argument allows you to give the image decoder a hint for

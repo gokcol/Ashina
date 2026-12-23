@@ -1,6 +1,6 @@
 [package]
 name = "mypdf-milestone0"
-version = "3.8.0"
+version = "3.8.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 default-run = "ashina"
@@ -100,6 +100,7 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 weezl = "0.2.1"
 
 [patch.crates-io]
+hayro = { path = "vendor/hayro" }
 lopdf = { path = "vendor/lopdf" }
 hayro-syntax = { path = "vendor/hayro-syntax" }
 underskrift = { path = "vendor/underskrift" }

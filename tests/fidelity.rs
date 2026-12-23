@@ -336,6 +336,31 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
     Ok(())
 }
 
+fn check_signature_in_poppler(path: &Path, whole_file: bool) -> Result<()> {
+    if std::env::var_os("ASHINA_CHECK_POPPLER").is_none() {
+        return Ok(());
+    }
+    // This is a disposable test identity. Verify the signed bytes offline,
+    // without asking a certificate authority to vouch for the signer.
+    let result = Command::new("pdfsig")
+        .env("LC_ALL", "C")
+        .args(["-nocert", "-no-ocsp"])
+        .arg(path)
+        .output()?;
+    let report = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && report.contains("Signature is Valid"),
+        "{report} {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        report.contains("Total document signed"),
+        whole_file,
+        "{report}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn repeated_signed_review_preserves_original_signature_and_multilingual_thread() -> Result<()>
 {
@@ -347,6 +372,7 @@ async fn repeated_signed_review_preserves_original_signature_and_multilingual_th
     let signer = identity::FileSigner::load(&identity.pkcs12, "fixture-password", None)?;
     let signed = signing::sign(&original()?, &signer, "ReviewSignature", false).await?;
     file_save::write(&path, &signed, None)?;
+    check_signature_in_poppler(&path, true)?;
     let fields = forms::fields(&signed)?;
     let invisible = fields.iter().find(|f| f.name == "ReviewSignature").unwrap();
     assert!(matches!(
@@ -405,6 +431,15 @@ async fn repeated_signed_review_preserves_original_signature_and_multilingual_th
                 .iter()
                 .any(|f| f.name == "Code" && f.value == "AB-123")
         );
+    }
+    check_signature_in_poppler(&path, false)?;
+    // Opt in to manual inspection in other readers. Only synthetic documents
+    // leave the temporary directory, never the disposable signing identity.
+    if let Some(dir) = std::env::var_os("ASHINA_REVIEW_OUTPUT") {
+        let dir = Path::new(&dir);
+        fs::create_dir_all(dir)?;
+        file_save::write_new(&dir.join("signed.pdf"), &signed)?;
+        file_save::write_new(&dir.join("reviewed.pdf"), &fs::read(&path)?)?;
     }
     Ok(())
 }
@@ -508,5 +543,181 @@ fn grouped_fills_and_multilingual_replies_survive_undo_and_repeated_saves() -> R
             assert!(altered > 500, "missing fill at {left}");
         }
     }
+    Ok(())
+}
+
+// Both pages use the same streams, including an indirect Contents array.
+// Treat page two as a control, not a second copy to be edited.
+fn shared_content(ops: &[u8]) -> Result<Vec<u8>> {
+    let mut doc = Document::load_mem(&original()?)?;
+    let pages = doc.get_pages();
+    let painting = doc.get_dictionary(pages[&1])?.get(b"Contents")?.clone();
+    let extra = doc.add_object(Stream::new(dictionary! {}, ops.to_vec()));
+    let array = doc.add_object(Object::Array(vec![painting, extra.into()]));
+    for page in pages.values() {
+        doc.get_dictionary_mut(*page)?.set("Contents", array);
+    }
+    content::serialize(&mut doc)
+}
+
+#[test]
+fn native_edit_preserves_positioned_numbers_and_shared_streams() -> Result<()> {
+    use mypdf_milestone0::{document, text_geometry};
+    let bytes =
+        shared_content(b"BT /F1 18 Tf 40 325 Td [-700 (1) -400 (234) -400] TJ (EUR) Tj ET")?;
+    let before = text_geometry::runs(&bytes, 1)?;
+    let edited = document::replace_run(&bytes, 1, "1234", "1235")?;
+    let after = text_geometry::runs(&edited, 1)?;
+    assert_eq!(after[1].text, "1235");
+    assert_eq!(
+        after[1].layout.as_ref().unwrap().origin,
+        before[1].layout.as_ref().unwrap().origin
+    );
+    assert_eq!(after[2].rect, before[2].rect, "the currency label moved");
+    assert_eq!(document::text_runs(&edited, 2)?[1].text, "1234");
+    check_semantics(&edited)?;
+    Ok(())
+}
+
+#[test]
+fn native_edit_keeps_indent_when_the_word_length_changes() -> Result<()> {
+    use mypdf_milestone0::{document, text_geometry};
+    let source = shared_content(
+        b"BT /F1 18 Tf 40 325 Td [-500 (Ne) 60 (w) -125] TJ 0 -32 Td (Fixed) Tj ET",
+    )?;
+    let original = text_geometry::runs(&source, 1)?;
+    let mut saved = source;
+    for (before, after) in [("New", "Confirmed"), ("Confirmed", "OK")] {
+        saved = document::replace_run(&saved, 1, before, after)?;
+        let runs = text_geometry::runs(&saved, 1)?;
+        assert_eq!(runs[1].text, after);
+        assert_eq!(
+            runs[1].layout.as_ref().unwrap().origin,
+            original[1].layout.as_ref().unwrap().origin
+        );
+        assert_eq!(runs[2].rect, original[2].rect);
+        let doc = Document::load_mem(&saved)?;
+        let ops = doc.get_and_decode_page_content(doc.get_pages()[&1])?;
+        let parts = ops.operations[runs[1].operator_index].operands[0].as_array()?;
+        assert_eq!(parts.first().unwrap().as_i64()?, -500);
+        assert_eq!(parts.last().unwrap().as_i64()?, -125);
+        assert_eq!(document::text_runs(&saved, 2)?[1].text, "New");
+    }
+    Ok(())
+}
+
+#[test]
+fn native_edit_keeps_inline_art_and_reopens_in_independent_reader() -> Result<()> {
+    use mypdf_milestone0::document;
+    for image in [
+        &b"BI /W 2 /H 1 /CS /RGB /BPC 8 ID\n\x20\xff\x01\x02\x03\x04\nEI"[..],
+        b"BI /W 2 /H 1 /CS /RGB /BPC 8 /F /AHx ID\n20ff01020304>\nEI",
+        b"BI /W 4 /H 1 /CS /G /BPC 8 /F [/A85] ID\nz~>\nEI",
+        b"BI /W 8 /H 1 /IM true ID\r\n\x00\nEI",
+    ] {
+        let ops = [
+            &b"q 75 0 0 40 260 260 cm "[..],
+            image,
+            b" Q\nBT /F1 18 Tf 40 325 Td (Status A) Tj ET",
+        ]
+        .concat();
+        let source = shared_content(&ops)?;
+        let edited = document::replace_run(&source, 1, "Status A", "Status B")?;
+        let saved = annotations::export(&edited, &[])?;
+        assert_eq!(document::text_runs(&saved, 1)?[1].text, "Status B");
+        assert_eq!(document::text_runs(&saved, 2)?[1].text, "Status A");
+        check_semantics(&saved)?;
+        if std::env::var_os("ASHINA_CHECK_POPPLER").is_some() {
+            let dir = tempfile::tempdir()?;
+            let original = dir.path().join("original.pdf");
+            let output = dir.path().join("edited.pdf");
+            fs::write(&original, &source)?;
+            fs::write(&output, &saved)?;
+            let before = render(&original, 1)?;
+            let after = render(&output, 1)?;
+            assert_eq!(before.dimensions(), after.dimensions());
+            assert_ne!(before.get_pixel(270, 218).0, [255; 3]);
+            let mut changes = 0;
+            for (x, y, pixel) in before.enumerate_pixels() {
+                if after.get_pixel(x, y) != pixel {
+                    assert!(
+                        (88..125).contains(&x) && (155..185).contains(&y),
+                        "changed outside edit at {x},{y} on {:?}",
+                        String::from_utf8_lossy(image)
+                    );
+                    changes += 1;
+                }
+            }
+            assert!(changes > 0);
+            assert_eq!(render(&original, 2)?.as_raw(), render(&output, 2)?.as_raw());
+        }
+    }
+    Ok(())
+}
+
+proptest::proptest! {
+    #[test]
+    fn inline_pixels_survive_content_round_trip(
+        pixels in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
+        lead in proptest::sample::select(vec![0, 9, 10, 12, 13, 32, 255u8]),
+        separator in proptest::sample::select(vec![" ", "\n", "\r\n"]),
+    ) {
+        use lopdf::content::Content;
+        // An apparent end marker inside the samples must not truncate a row.
+        let samples = [&[lead][..], &pixels, b" EI "].concat();
+        let header = format!("q BI /W {} /H 1 /BPC 8 /CS /G ID{separator}", samples.len());
+        let bytes = [header.as_bytes(), &samples, b"\nEI Q"].concat();
+        let encoded = Content::decode_strict(&bytes).unwrap().encode().unwrap();
+        let ops = Content::decode_strict(&encoded).unwrap().operations;
+        proptest::prop_assert_eq!(ops.len(), 3);
+        proptest::prop_assert_eq!(&ops[1].operands[0].as_stream().unwrap().content, &samples);
+        proptest::prop_assert_eq!(&ops[2].operator, "Q");
+    }
+}
+
+#[test]
+fn native_edit_refuses_to_discard_unparsed_page_tail() -> Result<()> {
+    let source =
+        shared_content(b"BT /F1 18 Tf 40 325 Td (Status A) Tj ET\n[broken\n0 0 55 55 re f")?;
+    assert!(mypdf_milestone0::document::replace_run(&source, 1, "Status A", "Status B").is_err());
+    assert!(content::add_text(&source, 1, "new", EDIT, 14., [0.; 3]).is_err());
+    Ok(())
+}
+
+#[test]
+fn native_edit_protects_neighboring_words_and_clipping_paths() -> Result<()> {
+    use mypdf_milestone0::document;
+    let parts = shared_content(b"BT /F1 18 Tf 40 325 Td (item) Tj 0.2 g ( price) Tj ET")?;
+    let error = document::replace_run(&parts, 1, "item", "expanded description").unwrap_err();
+    assert!(error.to_string().contains("complete line"), "{error}");
+    let mask = shared_content(b"q BT /F1 18 Tf 40 325 Td 7 Tr (mask) Tj ET 0 0 250 350 re f Q")?;
+    assert!(document::replace_run(&mask, 1, "mask", "change").is_err());
+    let safe =
+        shared_content(b"q BT 7 Tr ET Q BT /F1 18 Tf 40 325 Td (item) Tj 0 -20 Td (price) Tj ET")?;
+    document::replace_run(&safe, 1, "item", "expanded description")?;
+    Ok(())
+}
+
+#[test]
+fn native_edit_stops_when_a_stream_would_be_skipped() -> Result<()> {
+    use mypdf_milestone0::document;
+    let original = shared_content(b"BT /F1 18 Tf 40 325 Td (Source) Tj ET")?;
+    for broken in [
+        Object::Reference((999, 0)),
+        Object::Integer(13),
+        Object::Array(vec![]),
+    ] {
+        let mut doc = Document::load_mem(&original)?;
+        let contents = doc
+            .get_dictionary(doc.get_pages()[&1])?
+            .get(b"Contents")?
+            .as_reference()?;
+        doc.get_object_mut(contents)?.as_array_mut()?.push(broken);
+        let input = content::serialize(&mut doc)?;
+        assert!(document::replace_run(&input, 1, "Source", "Updated").is_err());
+    }
+    let inline =
+        shared_content(b"BT /F1 18 Tf 40 325 Td (Source) Tj ET BI /F /Unknown ID opaque EI Q")?;
+    assert!(document::replace_run(&inline, 1, "Source", "Updated").is_err());
     Ok(())
 }

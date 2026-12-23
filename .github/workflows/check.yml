@@ -33,12 +33,14 @@ jobs:
         run: |
           cargo test --locked --manifest-path android/core/Cargo.toml --target-dir target --lib
           cargo test --locked --manifest-path ipad/core/Cargo.toml --target-dir target --lib
-      - name: Verify encryption and round-trip fidelity with Poppler
+      - name: Verify encryption and round-trip fidelity with Poppler and PDFKit
         if: runner.os == 'macOS'
         run: |
           command -v pdfinfo >/dev/null || brew install poppler
           ASHINA_CHECK_POPPLER=1 cargo test --locked --test reliability standard_security_handler_credentials_and_saved_permissions
-          ASHINA_CHECK_POPPLER=1 cargo test --locked --test fidelity
+          review="$(mktemp -d)"
+          ASHINA_CHECK_POPPLER=1 ASHINA_REVIEW_OUTPUT="$review" cargo test --locked --test fidelity
+          swift scripts/check-apple-reader.swift "$review/signed.pdf" "$review/reviewed.pdf"
       - name: Compile the iPad bridge for the simulator
         if: runner.os == 'macOS'
         run: |

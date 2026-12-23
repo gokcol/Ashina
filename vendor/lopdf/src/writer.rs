@@ -273,6 +273,7 @@ impl Document {
             allows_compression: true,
             content: stream,
             start_position: None,
+            inline_image_crlf: false,
         });
         // Insert Cross Reference Stream as an `Object` to the end of the PDF.
         // The `Object` is not added to `Document` because it is generated every time you save.

@@ -85,7 +85,8 @@ fn base_signature(bytes: &[u8]) -> Result<(Vec<[f32; 4]>, String)> {
             .set("Annots", retained);
     }
     let base = content::serialize(&mut doc)?;
-    let renderer = crate::viewer::PageRenderer::new(&base)?;
+    let source = crate::viewer::PageRenderer::new(&base)?;
+    let mut renderer = source.batch();
     let mut digest = Sha256::new();
     for (i, rect) in geometry.iter().enumerate() {
         for value in rect {
@@ -294,7 +295,8 @@ pub fn pdf_summary(
     let font = PdfFont::embed(&mut d, &all_text)?;
     let pages = d.new_object_id();
     let mut kids = vec![];
-    let renderer = crate::viewer::PageRenderer::new(bytes)?;
+    let source = crate::viewer::PageRenderer::new(bytes)?;
+    let mut renderer = source.batch();
     let mut previews = std::collections::HashMap::new();
     for (i, (a, description)) in marks.iter().zip(&descriptions).enumerate() {
         ensure!(progress(i, marks.len()), "Summary cancelled");

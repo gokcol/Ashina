@@ -2,6 +2,16 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.8.1",
+      "changes": [
+        "Editing existing PDF text preserves more of the original spacing, including aligned numbers and indented lines.",
+        "Ashina checks for edits that would shift nearby text or lose page content and stops before changing the document.",
+        "Saving an edit preserves supported inline images, including images whose first pixel could be mistaken for a space.",
+        "Pages with repeated images such as logos and backgrounds render faster. Batch exports reuse resources within a limited memory budget.",
+        "Edit mode gives clearer guidance for blank pages and scans, and keeps review comments separate from editable page text."
+      ]
+    },
+    {
       "version": "3.8.0",
       "changes": [
         "Draw → Eraser now has two choices. Ink trims strokes. Objects previews lines, arrows and shapes in red. Release to remove them, press Esc to cancel, or undo a whole swipe at once.",

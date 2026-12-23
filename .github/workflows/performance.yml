@@ -13,6 +13,11 @@ on:
       - src/render_fonts.rs
       - scripts/test-performance.py
       - src/viewer.rs
+      - vendor/hayro/**
+      - vendor/hayro-interpret/**
+      - vendor/hayro-syntax/**
+      - tests/image_cache.rs
+      - tests/reader_comparison.rs
       - src/text_block.rs
       - src/text_layer.rs
       - src/annotations.rs

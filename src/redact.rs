@@ -393,7 +393,7 @@ fn precise(
         .get(&(number as u32))
         .context("Page not found")?;
     let fonts = doc.get_page_fonts(id)?;
-    let mut operations = doc.get_and_decode_page_content(id)?.operations;
+    let mut operations = crate::content::for_rewrite(&doc, id)?.operations;
     let run_of: HashMap<usize, usize> = runs
         .iter()
         .enumerate()
@@ -862,10 +862,12 @@ pub fn flatten_document(bytes: &[u8], dpi: f32) -> Result<(Vec<u8>, usize)> {
     let mut doc = crate::content::editable(bytes)?;
     let geometry = crate::annotations::page_geometry(bytes)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
+    let source = crate::viewer::PageRenderer::new(bytes)?;
+    let mut renderer = source.batch();
     for (page, id) in pages.iter().enumerate() {
         let (size, transform) = *geometry.get(page).context("Page geometry missing")?;
         // Rendering includes each annotation's and field's appearance.
-        let (pixels, rgba) = crate::viewer::render_page(bytes, page, dpi / 72.)?;
+        let (pixels, rgba) = renderer.render(page, dpi / 72.)?;
         image_page(&mut doc, *id, size, transform, pixels, rgba)?;
         doc.get_dictionary_mut(*id)?.remove(b"Annots");
     }

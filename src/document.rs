@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use hayro::{PixmapSettings, RenderCache, RenderSettings, hayro_syntax::Pdf};
+use hayro::{PixmapSettings, RenderSettings, hayro_syntax::Pdf};
 use lopdf::{
     Dictionary, Document, Object, Stream, StringFormat,
     content::{Content, Operation},
@@ -188,22 +188,59 @@ fn unicode_codes_mapped(name: &[u8], text: &str) -> bool {
     })
 }
 
-fn replace_vertical_array(op: &mut Operation, codes: &[u8]) -> Result<()> {
+fn positioned_span(parts: &[Object]) -> (usize, usize) {
+    let ink = |part: &Object| part.as_str().is_ok_and(|s| !s.is_empty());
+    let start = parts.iter().position(ink).unwrap_or(parts.len());
+    let end = parts.iter().rposition(ink).map_or(start, |i| i + 1);
+    (start, end)
+}
+
+/// Keep the positioning numbers in a TJ array when character boundaries
+/// are known. Never split a variable-length character code by byte count.
+fn replace_positioned(op: &mut Operation, codes: &[u8], width: usize) -> Result<()> {
     let array = op.operands[0].as_array_mut()?;
     let mut rest = codes;
     for obj in array {
         if let Object::String(data, _) = obj {
             ensure!(
-                data.len().is_multiple_of(2) && data.len() <= rest.len(),
-                "Unsupported vertical glyph spacing"
+                data.len().is_multiple_of(width) && data.len() <= rest.len(),
+                "Unsupported glyph spacing"
             );
             let len = data.len();
             data.copy_from_slice(&rest[..len]);
             rest = &rest[data.len()..];
         }
     }
-    ensure!(rest.is_empty(), "Vertical text length changed");
+    ensure!(rest.is_empty(), "Positioned text length changed");
     Ok(())
+}
+
+// The next show can rely on this run's advance, even across changes of
+// font or color. A new line or an explicit text matrix breaks the dependency.
+fn dependent_show(ops: &[Operation], index: usize) -> Option<usize> {
+    for (i, op) in ops.iter().enumerate().skip(index + 1) {
+        match op.operator.as_str() {
+            "Tj" | "TJ"
+                if shown_bytes(op)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|b| !b.is_empty()) =>
+            {
+                return Some(i);
+            }
+            "BT" | "ET" | "Tm" | "Td" | "TD" | "T*" | "'" | "\"" => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn show_bounds(bytes: &[u8], page: u32, index: usize) -> Result<[f32; 4]> {
+    crate::text_geometry::runs(bytes, page)?
+        .into_iter()
+        .find(|run| run.operator_index == index)
+        .and_then(|run| run.rect)
+        .context("Cannot verify neighboring text. Select the complete line to edit it safely.")
 }
 
 pub fn text_runs(bytes: &[u8], page: u32) -> Result<Vec<TextRun>> {
@@ -212,12 +249,20 @@ pub fn text_runs(bytes: &[u8], page: u32) -> Result<Vec<TextRun>> {
         .get_pages()
         .get(&page)
         .context("page numbers start at 1")?;
+    let content = doc.get_and_decode_page_content(page_id)?;
+    text_runs_from(&doc, page_id, &content)
+}
+
+pub(crate) fn text_runs_from(
+    doc: &Document,
+    page_id: lopdf::ObjectId,
+    content: &Content,
+) -> Result<Vec<TextRun>> {
     let fonts = doc.get_page_fonts(page_id)?;
     let encodings = fonts
         .iter()
-        .map(|(name, font)| Ok((name.clone(), font.get_font_encoding(&doc)?)))
+        .map(|(name, font)| Ok((name.clone(), font.get_font_encoding(doc)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let content = doc.get_and_decode_page_content(page_id)?;
     let mut font = Vec::new();
     let mut size = 14.;
     let mut color = [0.; 3];
@@ -336,8 +381,8 @@ pub fn replace_text_object_reporting(
         .get_pages()
         .get(&page)
         .context("Page numbers start at 1")?;
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    let runs = text_runs(bytes, page)?;
+    let mut content = crate::content::for_rewrite(&doc, page_id)?;
+    let runs = text_runs_from(&doc, page_id, &content)?;
     let selected = runs
         .iter()
         .find(|r| r.operator_index == index)
@@ -357,7 +402,7 @@ pub fn replace_text_object_reporting(
         .filter(|r| r.font == selected.font)
         .flat_map(|r| r.text.chars())
         .collect();
-    let (own, vertical) = {
+    let (own, fixed_width) = {
         let fonts = doc.get_page_fonts(page_id)?;
         let font = fonts
             .get(selected.font.as_bytes())
@@ -391,20 +436,70 @@ pub fn replace_text_object_reporting(
             !vertical || reuse,
             "Cannot replace vertical text without its original font."
         );
-        (reuse.then_some(encoded), vertical)
+        let width = if vertical {
+            Some(2)
+        } else if matches!(
+            encoding,
+            lopdf::Encoding::OneByteEncoding(_)
+                | lopdf::Encoding::SimpleEncoding(b"WinAnsiEncoding")
+        ) {
+            Some(1)
+        } else {
+            None
+        };
+        (reuse.then_some(encoded), width)
     };
     let first = selected.operator_index;
+    let next = dependent_show(&content.operations, first);
+    let mut rise = 0.;
+    let mut mode = 0;
+    let mut saved = Vec::new();
+    for op in &content.operations[..first] {
+        match op.operator.as_str() {
+            "q" => saved.push((rise, mode)),
+            "Q" => (rise, mode) = saved.pop().context("Unbalanced graphics state")?,
+            "Ts" => {
+                rise = op
+                    .operands
+                    .first()
+                    .context("Missing text rise")?
+                    .as_float()?
+            }
+            "Tr" => {
+                mode = op
+                    .operands
+                    .first()
+                    .context("Missing text render mode")?
+                    .as_i64()?
+            }
+            _ => {}
+        }
+    }
+    ensure!(
+        mode < 4,
+        "Text used as a clipping mask cannot be replaced safely."
+    );
     let mut families = vec![];
     let mut painted = replacement.to_owned();
     let inserted = match own {
         Some(encoded) => {
             let op = &mut content.operations[first];
-            if vertical && op.operator == "TJ" && !encoded.is_empty() {
-                replace_vertical_array(op, &encoded)?;
+            if op.operator == "TJ"
+                && !encoded.is_empty()
+                && let Some(width) = fixed_width
+                && shown_bytes(op)?.is_some_and(|raw| raw.len() == encoded.len())
+            {
+                replace_positioned(op, &encoded, width)?;
             } else {
                 let value = Object::String(encoded, StringFormat::Hexadecimal);
                 match op.operator.as_str() {
-                    "TJ" => op.operands = vec![Object::Array(vec![value])],
+                    "TJ" => {
+                        // Keep the original start offset and final advance even
+                        // if a longer word requires replacing internal kerning.
+                        let parts = op.operands[0].as_array_mut()?;
+                        let (start, end) = positioned_span(parts);
+                        parts.splice(start..end, [value]);
+                    }
                     "\"" => op.operands[2] = value,
                     _ => op.operands[0] = value,
                 }
@@ -439,12 +534,6 @@ pub fn replace_text_object_reporting(
                 .collect();
             resources.set("Font", fonts);
             doc.get_dictionary_mut(page_id)?.set("Resources", resources);
-            let rise = content.operations[..first]
-                .iter()
-                .rev()
-                .find(|op| op.operator == "Ts")
-                .and_then(|op| op.operands.first()?.as_float().ok())
-                .unwrap_or(0.);
             let op = &content.operations[first];
             // Quote operators move to the next line (and set spacing) before showing.
             let mut ops = match op.operator.as_str() {
@@ -456,7 +545,22 @@ pub fn replace_text_object_reporting(
                 ],
                 _ => vec![],
             };
-            ops.extend(writer.operations(&line, &names, selected.size, 0., rise)?);
+            let mut shaped = writer.operations(&line, &names, selected.size, 0., rise)?;
+            if op.operator == "TJ" {
+                let parts = op.operands[0].as_array()?;
+                let (start, end) = positioned_span(parts);
+                if let Some(first) = shaped.iter_mut().find(|op| op.operator == "TJ") {
+                    first.operands[0]
+                        .as_array_mut()?
+                        .splice(..0, parts[..start].iter().cloned());
+                }
+                if let Some(last) = shaped.iter_mut().rev().find(|op| op.operator == "TJ") {
+                    last.operands[0]
+                        .as_array_mut()?
+                        .extend_from_slice(&parts[end..]);
+                }
+            }
+            ops.extend(shaped);
             ops.push(Operation::new(
                 "Tf",
                 vec![
@@ -484,6 +588,17 @@ pub fn replace_text_object_reporting(
         shown == painted,
         "Cannot verify the exact text in this font. The original is unchanged."
     );
+    if let Some(next) = next {
+        let before = show_bounds(bytes, page, next)?;
+        let after = show_bounds(&output, page, next + inserted - 1)?;
+        ensure!(
+            before
+                .into_iter()
+                .zip(after)
+                .all(|(a, b)| (a - b).abs() < 0.1),
+            "This edit would move nearby text. Select the complete line and try again."
+        );
+    }
     Ok((output, families))
 }
 
@@ -503,7 +618,7 @@ pub fn render(bytes: &[u8], out: &Path, scale: f32) -> Result<Vec<RenderEvidence
     );
     let pdf = Pdf::new(bytes.to_vec()).map_err(|e| anyhow::anyhow!("Hayro parse failed: {e:?}"))?;
     std::fs::create_dir_all(out)?;
-    let cache = RenderCache::new();
+    let mut cache = crate::viewer::ExportCache::new(hayro::ImageCache::default());
     let mut evidence = Vec::new();
     for (i, page) in pdf.pages().iter().enumerate() {
         let (w, h) = page.render_dimensions();
@@ -520,7 +635,7 @@ pub fn render(bytes: &[u8], out: &Path, scale: f32) -> Result<Vec<RenderEvidence
         let start = Instant::now();
         let pixmap = hayro::render(
             page,
-            &cache,
+            cache.next_page(),
             &crate::render_fonts::settings(),
             &RenderSettings::default(),
             &PixmapSettings {

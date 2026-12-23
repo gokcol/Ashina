@@ -99,7 +99,7 @@ fn replace_with_rotation(
         ensure!(selected.insert(*ordinal), "Duplicate text selection");
         operators.insert(run.operator_index);
     }
-    let mut content = doc.get_and_decode_page_content(id)?;
+    let mut content = crate::content::for_rewrite(&doc, id)?;
     crate::document::clear_replaced_text(&mut content.operations, &operators)?;
     let mut render_mode = 0;
     let mut stack = Vec::new();

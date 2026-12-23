@@ -1,0 +1,117 @@
+{
+  "host": {
+    "os": "Darwin",
+    "arch": "arm64",
+    "cpu": "arm",
+    "rust": "rustc 1.93.1 (01f6ddf75 2026-02-11)\nbinary: rustc\ncommit-hash: 01f6ddf7588f42ae2d7eb0a2f21d44e8e96674cf\ncommit-date: 2026-02-11\nhost: aarch64-apple-darwin\nrelease: 1.93.1\nLLVM version: 21.1.8"
+  },
+  "revisions": {
+    "base": "032a0991abf35d7cf46aecd9bda9ff652bc79f42",
+    "candidate": "3.8.1 local worktree based on f7dd95135a6b25dc51c9ba20653a0d726016081b"
+  },
+  "input_sha256": "9e85febdad26647163e6eedf6bb380d9089b3f4be56f3d2bd575cb16bd3321fe",
+  "dimensions": [
+    800,
+    1000
+  ],
+  "pages": 120,
+  "passes_excluded_from_medians": [
+    0
+  ],
+  "ashina": {
+    "raw": [
+      {
+        "pass_number": 0,
+        "first_us": 5179,
+        "all_us": 111611
+      },
+      {
+        "pass_number": 1,
+        "first_us": 1315,
+        "all_us": 104832
+      },
+      {
+        "pass_number": 2,
+        "first_us": 1375,
+        "all_us": 103326
+      },
+      {
+        "pass_number": 3,
+        "first_us": 1362,
+        "all_us": 103214
+      },
+      {
+        "pass_number": 4,
+        "first_us": 1428,
+        "all_us": 102319
+      },
+      {
+        "pass_number": 5,
+        "first_us": 1364,
+        "all_us": 100050
+      },
+      {
+        "pass_number": 6,
+        "first_us": 1415,
+        "all_us": 100486
+      },
+      {
+        "pass_number": 7,
+        "first_us": 1330,
+        "all_us": 101156
+      }
+    ],
+    "medians": {
+      "first_us": 1364,
+      "all_us": 102319
+    }
+  },
+  "pdfkit": {
+    "raw": [
+      {
+        "pass_number": 0,
+        "first_us": 14852,
+        "all_us": 42881
+      },
+      {
+        "pass_number": 1,
+        "first_us": 2492,
+        "all_us": 30141
+      },
+      {
+        "pass_number": 2,
+        "first_us": 3020,
+        "all_us": 31766
+      },
+      {
+        "pass_number": 3,
+        "first_us": 2400,
+        "all_us": 30822
+      },
+      {
+        "pass_number": 4,
+        "first_us": 2275,
+        "all_us": 30224
+      },
+      {
+        "pass_number": 5,
+        "first_us": 2487,
+        "all_us": 30182
+      },
+      {
+        "pass_number": 6,
+        "first_us": 2301,
+        "all_us": 29529
+      },
+      {
+        "pass_number": 7,
+        "first_us": 2528,
+        "all_us": 31189
+      }
+    ],
+    "medians": {
+      "first_us": 2487,
+      "all_us": 30224
+    }
+  }
+}

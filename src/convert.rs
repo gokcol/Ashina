@@ -222,7 +222,7 @@ pub fn export_images(
     let stage = tempfile::tempdir_in(parent)?;
     let pdf = hayro::hayro_syntax::Pdf::new(bytes.to_vec())
         .map_err(|e| anyhow::anyhow!("PDF conversion: {e:?}"))?;
-    let cache = hayro::RenderCache::new();
+    let mut cache = crate::viewer::ExportCache::new(hayro::ImageCache::default());
     let scale = dpi / 72.;
     let mut total = 0;
     for &p in pages {
@@ -235,7 +235,7 @@ pub fn export_images(
         );
         let pix = hayro::render(
             page,
-            &cache,
+            cache.next_page(),
             &crate::render_fonts::settings(),
             &hayro::RenderSettings::default(),
             &hayro::PixmapSettings {

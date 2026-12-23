@@ -217,6 +217,7 @@ impl Layout {
 
     /// Narrow a long strip by its monotone leading edges. Facing pages share
     /// a top but not necessarily a height, so retain the entire preceding row.
+    #[inline]
     pub(in crate::desktop) fn intersecting(
         &self,
         view: Rect,
@@ -242,6 +243,7 @@ impl Layout {
             .filter(move |(_, r)| r.is_positive() && r.intersects(view))
     }
 
+    #[inline]
     pub(in crate::desktop) fn visible_page(
         &self,
         view: Rect,
@@ -276,6 +278,11 @@ impl Layout {
         for (page, r) in self.intersecting(view) {
             let height = r.intersect(view).height();
             if height > largest {
+                // A jump can land entirely inside a different page. No later
+                // intersection can beat a full viewport, even in facing mode.
+                if height == view.height() {
+                    return page;
+                }
                 best = page;
                 largest = height;
             }
