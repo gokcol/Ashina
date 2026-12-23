@@ -1,5 +1,6 @@
 Ashina PDF Editor 3.7.4
 
+• Edit mode now recognizes text in PDFs that share fonts across pages, including documents created with dompdf.
 • On Windows, open the menu beside Home or press F10. Choose Show menu bar to restore the full row or Hide menu bar to reclaim the space. Ashina remembers your choice. Alt+F still opens File.
 • Digital signatures and Quick Sign record your local time and UTC offset. Dated previews, signed documents and signature details show the offset, including half hours such as UTC+05:30.
 • Settings and Appearance are on Home alongside Performance and Customize. Home has one Open Files button, leaving more space for document tabs.
