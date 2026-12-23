@@ -1,6 +1,29 @@
-//! Smooth filled annotation outlines without changing their PDF geometry.
+//! Smooth annotation outlines and fills without changing their PDF geometry.
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use mypdf_milestone0::annotations;
+
+/// Closed outlines need a join at the first vertex too. Drawing back to the
+/// first point with an open polyline leaves two butt caps and a missing corner.
+pub(super) fn paint_outline(
+    painter: &egui::Painter,
+    mut points: Vec<Pos2>,
+    closed: bool,
+    stroke: Stroke,
+) {
+    if closed {
+        // Polygons and wave strokes can already include the closing vertex.
+        // Skip zero-length edges before egui calculates its join normals.
+        points.dedup();
+        while points.len() > 2 && points[0].distance_sq(*points.last().unwrap()) < 1e-6 {
+            points.pop();
+        }
+    }
+    if closed && points.len() >= 3 {
+        painter.add(egui::Shape::closed_line(points, stroke));
+    } else if points.len() >= 2 {
+        painter.add(egui::Shape::line(points, stroke));
+    }
+}
 
 pub(super) fn paint_path_fill(
     painter: &egui::Painter,
@@ -114,6 +137,10 @@ mod tests {
     use egui::{Rect, pos2, vec2};
 
     fn tessellate(points: &[Pos2], ink: Color32, pixels_per_point: f32) -> Vec<egui::Mesh> {
+        meshes(pixels_per_point, |painter| paint_fill(painter, points, ink))
+    }
+
+    fn meshes(pixels_per_point: f32, paint: impl Fn(&egui::Painter)) -> Vec<egui::Mesh> {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(pixels_per_point);
         let output = ctx.run(
@@ -122,7 +149,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                paint_fill(&ctx.layer_painter(egui::LayerId::background()), points, ink);
+                paint(&ctx.layer_painter(egui::LayerId::background()));
             },
         );
         ctx.tessellate(output.shapes, output.pixels_per_point)
@@ -132,6 +159,75 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn thick_outlines_join_all_four_corners_regardless_of_start_and_winding() {
+        let mut corners = [
+            pos2(20., 20.),
+            pos2(100., 20.),
+            pos2(100., 100.),
+            pos2(20., 100.),
+        ];
+        for scale in [1., 1.5, 2.] {
+            for reverse in [false, true] {
+                if reverse {
+                    corners.reverse();
+                }
+                for repeated in [false, true] {
+                    for _ in 0..4 {
+                        corners.rotate_left(1);
+                        let mut points = corners.to_vec();
+                        if repeated {
+                            points.push(corners[0]);
+                        }
+                        let rendered = meshes(scale, |painter| {
+                            paint_outline(
+                                painter,
+                                points.clone(),
+                                true,
+                                Stroke::new(14., Color32::RED),
+                            );
+                        });
+                        for corner in corners {
+                            // The missing outside quadrant has no diagonal vertex
+                            // when the first and last segments have separate caps.
+                            let outer = corner + (corner - pos2(60., 60.)) * (7. / 40.);
+                            assert!(
+                                rendered
+                                    .iter()
+                                    .flat_map(|m| &m.vertices)
+                                    .any(|v| v.color == Color32::RED && v.pos.distance(outer) < 1.),
+                                "missing join at {corner:?} at {scale}x"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_strokes_keep_their_endpoints_and_unfinished_polygons_stay_open() {
+        for (closed, n) in [(false, 3), (true, 2)] {
+            let points = vec![pos2(20., 20.), pos2(90., 20.), pos2(90., 90.)];
+            let draw = |p: &egui::Painter| {
+                paint_outline(
+                    p,
+                    points[..n].to_vec(),
+                    closed,
+                    Stroke::new(10., Color32::RED),
+                )
+            };
+            let rendered = meshes(1., draw);
+            assert!(!rendered.is_empty());
+            assert!(
+                rendered
+                    .iter()
+                    .flat_map(|m| &m.vertices)
+                    .all(|v| v.pos.is_finite() && v.pos.x >= 19.)
+            );
+        }
     }
 
     #[test]

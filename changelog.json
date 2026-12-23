@@ -4,12 +4,13 @@
     {
       "version": "3.8.0",
       "changes": [
-        "In Draw, choose Eraser and switch between Ink and Objects. Brush over lines, arrows and shapes to preview them in red. Release to remove them or press Esc to cancel. One Undo restores the whole gesture.",
+        "Draw → Eraser now has two choices. Ink trims strokes. Objects previews lines, arrows and shapes in red. Release to remove them, press Esc to cancel, or undo a whole swipe at once.",
+        "Thick outlines now join cleanly at every corner, including in drawing previews.",
         "Edit mode now recognizes text in PDFs that share fonts across pages, including documents created with dompdf.",
-        "On Windows, open the menu beside Home or press F10. Choose Show menu bar to restore the full row or Hide menu bar to reclaim the space. Ashina remembers your choice. Alt+F still opens File.",
-        "Digital signatures and Quick Sign record your local time and UTC offset. Dated previews, signed documents and signature details show the offset, including half hours such as UTC+05:30.",
-        "Settings and Appearance are on Home alongside Performance and Customize. Home has one Open Files button, leaving more space for document tabs.",
-        "The eraser appears only in Draw, including on the floating touch toolbar. Leaving Draw turns it off."
+        "On Windows, open the menu beside Home or press F10. Choose Show menu bar to keep the full row visible. Ashina remembers your choice. Alt+F still opens File.",
+        "Digital Sign and Quick Sign show your local time with its UTC offset, including half-hour offsets such as UTC+05:30.",
+        "Settings and Appearance are on Home beside Performance and Customize. Home has a single Open Files button.",
+        "The eraser appears only in Draw, including on the floating touch toolbar."
       ]
     },
     {

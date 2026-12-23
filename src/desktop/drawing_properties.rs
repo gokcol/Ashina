@@ -788,20 +788,19 @@ pub(in crate::desktop) fn paint(painter: &egui::Painter, rect: Rect, kind: Kind,
                 );
             }
             Primitive::Path {
-                mut points,
+                points,
                 closed,
                 fill,
             } => {
                 if fill {
                     annotation_geometry::paint_path_fill(&painter, &a, points, point);
                 } else {
-                    if closed && let Some(first) = points.first().copied() {
-                        points.push(first);
-                    }
-                    painter.add(egui::Shape::line(
+                    annotation_geometry::paint_outline(
+                        &painter,
                         points.into_iter().map(point).collect(),
+                        closed,
                         Stroke::new(a.style.width * scale, color(a.style.color, a.style.opacity)),
-                    ));
+                    );
                 }
             }
             Primitive::Head {
@@ -840,7 +839,7 @@ pub(in crate::desktop) fn paint(painter: &egui::Painter, rect: Rect, kind: Kind,
 /// Endpoint heads are solid and use the stroke color independently of body fill.
 pub(super) fn paint_head(
     painter: &egui::Painter,
-    mut points: Vec<egui::Pos2>,
+    points: Vec<egui::Pos2>,
     closed: bool,
     fill: bool,
     width: f32,
@@ -852,10 +851,7 @@ pub(super) fn paint_head(
     if fill {
         annotation_geometry::paint_fill(painter, &points, ink);
     } else {
-        if closed {
-            points.push(points[0]);
-        }
-        painter.add(egui::Shape::line(points, Stroke::new(width, ink)));
+        annotation_geometry::paint_outline(painter, points, closed, Stroke::new(width, ink));
     }
 }
 
