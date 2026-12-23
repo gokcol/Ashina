@@ -392,14 +392,15 @@ impl Viewer {
             ui.spacing_mut().item_spacing.x = ui::control_gap(6.);
             let open = ActionButton::new(Icon::Open, "Open PDF");
             let settings = ActionButton::new(Icon::Settings, "Settings");
-            if ui
-                .add(if compact { open.compact() } else { open })
-                .on_hover_text(if cfg!(target_os = "macos") {
-                    "Open PDF · ⌘O"
-                } else {
-                    "Open PDF · Ctrl+O"
-                })
-                .clicked()
+            if !self.home.layout.sections.contains(&Section::Drop)
+                && ui
+                    .add(if compact { open.compact() } else { open })
+                    .on_hover_text(if cfg!(target_os = "macos") {
+                        "Open PDF · ⌘O"
+                    } else {
+                        "Open PDF · Ctrl+O"
+                    })
+                    .clicked()
             {
                 action = Some(HomeAction::Command("open"));
             }
@@ -549,6 +550,9 @@ fn home_customize(ui: &mut egui::Ui, home: &mut Home) {
             .min_size(vec2(96., 34.)),
     );
     egui::Popup::menu(&button)
+        // Hiding the drop area inserts a button before Customize. Keep this
+        // popup open across that change to the header's automatic widget IDs.
+        .id(egui::Id::new(("home_customize", ui.ctx().viewport_id())))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(
             egui::Frame::popup(ui.style())
@@ -1352,6 +1356,31 @@ mod tests {
         }
     }
     #[test]
+    fn home_has_one_open_action_even_if_the_drop_area_is_hidden() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        for show_drop in [true, false, true] {
+            if show_drop {
+                app.home.layout.move_to(Section::Drop, 0);
+            } else {
+                app.home.layout.hide(Section::Drop);
+            }
+            frame(&mut app, &ctx, 720., vec![]);
+            let nodes = frame(&mut app, &ctx, 720., vec![])
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes;
+            let open: Vec<_> = nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .filter(|label| matches!(*label, "Open PDF" | "Open Files"))
+                .collect();
+            assert_eq!(open, [if show_drop { "Open Files" } else { "Open PDF" }]);
+        }
+    }
+    #[test]
     fn home_header_routes_appearance_and_settings_without_opening_a_document() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -1664,13 +1693,7 @@ mod tests {
                     );
                     let mut right = 0.;
                     let mut center = None::<f64>;
-                    for label in [
-                        "Open PDF",
-                        "Settings",
-                        "Appearance",
-                        "Performance",
-                        "Customize",
-                    ] {
+                    for label in ["Settings", "Appearance", "Performance", "Customize"] {
                         let r = bounds(label, Role::Button);
                         let mid = (r.y0 + r.y1) / 2.;
                         assert!(
