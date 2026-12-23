@@ -10,6 +10,26 @@ use underskrift::{
 };
 
 mod templates;
+
+/// Freeze the local offset at signing, including any daylight-saving adjustment.
+pub type SigningTime = chrono::DateTime<chrono::FixedOffset>;
+
+pub fn signing_time_now() -> SigningTime {
+    chrono::Local::now().fixed_offset()
+}
+
+/// Only interpret full dates with a recorded zone. Never assume the reader's zone.
+pub fn parse_signing_time(raw: &str) -> Option<SigningTime> {
+    let date = raw.strip_prefix("D:")?;
+    let (digits, zone) = date.split_at_checked(14)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // Some writers also place an apostrophe after the offset minutes.
+    let zone = zone.trim_end_matches('\'').replace('\'', ":");
+    SigningTime::parse_from_str(&format!("{digits}{zone}"), "%Y%m%d%H%M%S%#z").ok()
+}
+
 pub use templates::{SignatureDesign, SignatureLanguage, SignatureTemplate};
 
 #[derive(Clone, Debug, Serialize)]
@@ -104,6 +124,7 @@ pub async fn sign(
     visible: bool,
 ) -> Result<Vec<u8>> {
     let before = checked_input(bytes, signer, field)?;
+    let now = signing_time_now();
     let config = visible.then(|| VisibleSignatureConfig {
         page: 0,
         rect: SignatureRect::Absolute {
@@ -114,7 +135,8 @@ pub async fn sign(
         },
         layout: SignatureLayout::TextOnly(TextConfig {
             lines: vec![
-                TextLine::new("MyPDF certificate signature"),
+                TextLine::new("Ashina certificate signature"),
+                TextLine::new(SignatureLanguage::English.date(now)),
                 TextLine::new(format!("Field: {field}")),
                 TextLine::new("Identity and integrity: see signature details"),
             ],
@@ -125,6 +147,7 @@ pub async fn sign(
     });
     let output = PdfSigner::new()
         .options(SigningOptions {
+            pdf_signing_time: Some(now),
             field_name: field.into(),
             digest_algorithm: signer.digest_algorithm(),
             visible_signature: config,
@@ -491,6 +514,13 @@ pub fn signature_artwork(request: &DesktopSigningRequest) -> Result<Vec<u8>> {
 }
 
 pub fn signature_appearance(request: &DesktopSigningRequest) -> Result<SignatureAppearance> {
+    signature_appearance_at(request, signing_time_now())
+}
+
+pub fn signature_appearance_at(
+    request: &DesktopSigningRequest,
+    now: SigningTime,
+) -> Result<SignatureAppearance> {
     use crate::annotations::{Annotation, Kind, Style};
     use lopdf::{Document, Object, Stream, dictionary};
     let rect = request
@@ -735,7 +765,6 @@ pub fn signature_appearance(request: &DesktopSigningRequest) -> Result<Signature
         })
     };
     let padding = request.transform.outer_padding.map(|p| p * k);
-    let now = time::OffsetDateTime::now_utc();
     let artwork = request.artwork.as_ref().filter(|_| {
         request.layout != AppearanceLayout::DetailsOnly
             && (request.layout == AppearanceLayout::ImageOnly
@@ -801,7 +830,11 @@ pub fn signature_appearance(request: &DesktopSigningRequest) -> Result<Signature
     }
     if request.show_date {
         lines.push(if language == SignatureLanguage::English {
-            format!("{} {:02}:{:02} UTC", now.date(), now.hour(), now.minute())
+            format!(
+                "{} {}",
+                now.format("%Y-%m-%d"),
+                templates::clock(now, false)
+            )
         } else {
             language.date(now)
         });
@@ -979,6 +1012,7 @@ pub async fn sign_custom(
 ) -> Result<Vec<u8>> {
     use hayro::hayro_interpret::TransformExt;
     let before = checked_input(bytes, signer, &request.field)?;
+    let now = signing_time_now();
     ensure!(
         request.name.len() <= 200 && request.reason.len() <= 1000 && request.location.len() <= 300,
         "Signature details are too long"
@@ -999,7 +1033,7 @@ pub async fn sign_custom(
                 && rect[3] <= h,
             "Signature rectangle must fit within the displayed page"
         );
-        let appearance = signature_appearance(request)?;
+        let appearance = signature_appearance_at(request, now)?;
         let rect = appearance.page_rect(rect);
         let data = signature_pdf_page(&appearance, page.rotation())?;
         let rect = page
@@ -1029,6 +1063,7 @@ pub async fn sign_custom(
     };
     let output = PdfSigner::new()
         .options(SigningOptions {
+            pdf_signing_time: Some(now),
             existing_field: empty_signature_field(bytes, &request.field),
             field_name: request.field.clone(),
             page: request.page as u32,

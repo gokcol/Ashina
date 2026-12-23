@@ -35,11 +35,24 @@ impl SigSubFilter {
 /// signature in `/Contents`. This must be large enough to hold the final
 /// CMS signature.
 pub fn build_sig_dict(sub_filter: SigSubFilter, contents_size: usize) -> Dictionary {
+    build_sig_dict_at(sub_filter, contents_size, chrono::Local::now().fixed_offset())
+}
+
+pub(crate) fn build_sig_dict_at(
+    sub_filter: SigSubFilter,
+    contents_size: usize,
+    signed_at: chrono::DateTime<chrono::FixedOffset>,
+) -> Dictionary {
     let mut dict = Dictionary::new();
     dict.set("Type", Object::Name(b"Sig".to_vec()));
-    // MyPDF milestone 0 patch: record the claimed local signing time in /M.
-    // PAdES keeps this out of CMS signed attributes; this is not a trusted TSA.
-    dict.set("M", Object::string_literal(chrono::Utc::now().format("D:%Y%m%d%H%M%SZ").to_string()));
+    // PDF /M records the claimed signing time, independently of a trusted timestamp.
+    let zone = if signed_at.offset().local_minus_utc() == 0 {
+        "Z".to_owned()
+    } else {
+        signed_at.format("%:z").to_string().replace(':', "'")
+    };
+    let date = format!("D:{}{zone}", signed_at.format("%Y%m%d%H%M%S"));
+    dict.set("M", Object::string_literal(date));
     dict.set("Filter", Object::Name(b"Adobe.PPKLite".to_vec()));
     dict.set(
         "SubFilter",

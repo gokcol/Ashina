@@ -118,12 +118,17 @@ async fn custom_appearance_signing_handles_all_page_rotations_and_unicode_metada
         };
         let png = signing::signature_artwork(&request).unwrap();
         assert_eq!(image::load_from_memory(&png).unwrap().width(), 650);
+        let started = signing::signing_time_now().timestamp();
         let signed = signing::sign_custom(&bytes, &signer, &request)
             .await
             .unwrap();
         assert!(signed.starts_with(&bytes));
         let report = signing::verify(&signed, None).unwrap();
         assert_eq!(report.len(), 1);
+        let at = signing::parse_signing_time(report[0].claimed_signing_time.as_deref().unwrap())
+            .unwrap();
+        assert!((started..=signing::signing_time_now().timestamp()).contains(&at.timestamp()));
+        assert_eq!(at.offset(), at.with_timezone(&chrono::Local).offset());
         assert!(
             report[0].digest_matches
                 && report[0].crypto_valid

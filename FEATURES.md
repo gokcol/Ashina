@@ -64,7 +64,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 ## Draw and arrange
 
-- Freehand pen, eraser, polylines and polygons.
+- Freehand pen, polylines and polygons. The eraser appears only in Draw, including on the floating touch toolbar.
 - Revision clouds for outlining areas that need review.
 - Rectangle, square, diamond, triangle, pentagon and hexagon shapes; ellipse, circle and semicircle variations.
 - Straight, dashed, dotted, dash-dot, wavy, double, elbow, stepped and curved line options.
@@ -132,6 +132,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Certificate-based digital signing, signature inspection and verification reporting.
 - Four digital signature templates with a live page preview and English, Turkish or German signing details.
 - Quick Sign with a chosen default identity and visual appearance.
+- Digital signatures, including Quick Sign, record the signer’s local time and UTC offset. Dated designs show both on the page.
 - Signing a copy keeps pending unsaved changes in the original tab and retains its recovery copy.
 - Supported signing and editing workflows preserve existing signed revisions; changes may affect a signature's document-modification status.
 - Open password-protected PDFs; save protected copies or remove protection when permitted.
