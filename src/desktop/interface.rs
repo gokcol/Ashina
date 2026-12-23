@@ -82,6 +82,13 @@ impl Viewer {
         if self.home.visible {
             return "Open a PDF or start with a blank page";
         }
+        if self
+            .tabs
+            .get(self.active)
+            .is_some_and(|tab| tab.xfa.is_some())
+        {
+            return "XFA form · View only";
+        }
         if !self.active_document_ready() {
             return match self.tabs.get(self.active) {
                 Some(tab) if tab.locked.is_some() => "Enter the document password to continue",

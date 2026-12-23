@@ -96,6 +96,7 @@ mod window_drag;
 mod window_fit;
 mod workbench;
 mod workspace;
+mod xfa;
 mod zen;
 use interface::{StatusContext, tab_caption};
 use ui::{ActionButton, Icon};
@@ -144,6 +145,7 @@ struct Tab {
     session: Option<mypdf_milestone0::annotations::Session>,
     capabilities: Option<mypdf_milestone0::annotations::Capabilities>,
     editing_warning: Option<String>,
+    xfa: Option<xfa::View>,
     selected_annotation: Option<String>,
     /// A multi-object selection on one page; empty unless at least two marks are chosen.
     group: Vec<String>,
@@ -614,6 +616,7 @@ impl Viewer {
             session: None,
             capabilities: None,
             editing_warning: None,
+            xfa: None,
             selected_annotation: None,
             group: vec![],
             error: None,
@@ -1253,6 +1256,7 @@ impl Viewer {
                         annotations,
                         capabilities,
                         editing_warning,
+                        xfa,
                         recovered,
                     } => {
                         if recovered {
@@ -1314,6 +1318,7 @@ impl Viewer {
                             session.editable =
                                 capabilities.rewritable() && editing_warning.is_none();
                         }
+                        tab.xfa = xfa.map(xfa::View::new);
                         tab.capabilities = Some(capabilities);
                         tab.editing_warning = editing_warning;
                         tab.signed = signed;
@@ -2950,7 +2955,9 @@ impl eframe::App for Viewer {
             self.editor_tools(ctx);
             self.page_tools(ctx);
             self.content_tools(ctx);
-            self.form_ribbon(ctx);
+            if !self.xfa_bar(ctx) {
+                self.form_ribbon(ctx);
+            }
             self.signature_bar(ctx);
             self.workbench_bar(ctx);
         }
@@ -2997,6 +3004,8 @@ impl eframe::App for Viewer {
             self.zen_overlay(ctx);
         } else if !self.active_document_ready() {
             self.document(ctx);
+        } else if self.show_xfa(ctx) {
+            // The reflowed form occupies the document area, including its own scroll view.
         } else if self.editor.mode == editing::Mode::Pages {
             if self.inspector && !translation_visible {
                 self.organizer_panel(ctx);
@@ -3010,7 +3019,7 @@ impl eframe::App for Viewer {
             {
                 self.sidebar(ctx);
             }
-            if self.inspector && !translation_visible && !digital_docked {
+            if self.inspector && !translation_visible && !digital_docked && !self.xfa_forms_mode() {
                 self.show_inspector(ctx);
             }
             self.document(ctx);

@@ -14,8 +14,10 @@ pub fn editable(bytes: &[u8]) -> Result<Document> {
         "PDF exceeds 256 MB"
     );
     let doc = Document::load_mem(bytes)?;
+    let capabilities = crate::annotations::inspect(&doc);
+    ensure!(!capabilities.xfa, crate::forms::xfa::READ_ONLY);
     ensure!(
-        crate::annotations::inspect(&doc).rewritable(),
+        capabilities.rewritable(),
         "Editing requires an unsigned, unencrypted PDF. The original is preserved."
     );
     Ok(doc)

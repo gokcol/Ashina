@@ -1,6 +1,7 @@
 //! Standard AcroForm values with explicit, portable widget appearances.
 mod javascript;
 pub(crate) mod rules;
+pub mod xfa;
 use crate::{content, form_design};
 use anyhow::{Context, Result, ensure};
 use lopdf::{Document, Object, ObjectId};
@@ -107,10 +108,7 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
         return Ok(vec![]);
     };
     let form = doc.dereference(form)?.1.as_dict()?;
-    ensure!(
-        !form.has(b"XFA"),
-        "XFA forms are not supported. Use a standard AcroForm PDF."
-    );
+    ensure!(!form.has(b"XFA"), xfa::READ_ONLY);
     let roots = doc.dereference(form.get(b"Fields")?)?.1.as_array()?;
     let geometry = crate::annotations::page_geometry(bytes)?;
     let mut pages = HashMap::new();

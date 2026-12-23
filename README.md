@@ -367,7 +367,9 @@ In **Edit**, drag inside a text box to move it, or hold **Shift** while dragging
 
 **Interactive forms.** Choose a field in **Forms**, edit its **Value** and select **Apply value**. Ashina checks the input, recalculates dependent fields in the PDF's calculation order and redraws the formatted amounts. One Undo restores the previous values. If validation fails, you can correct the draft. Only a [restricted subset of field JavaScript](docs/form-javascript.md) runs. Opening a document never runs its scripts.
 
-These tools are also in **Edit PDF → Form**. Fields are standard AcroForm fields with their appearances drawn in, so Acrobat, Preview and browsers show them as designed. Ashina recognizes Acrobat date formats and image fields. Fields work on landscape and upside-down pages too, including portrait pages turned with a rotation setting: their appearance turns with the page so it reads upright. XFA forms are not supported.
+These tools are also in **Edit PDF → Form**. Fields are standard AcroForm fields with their appearances drawn in, so Acrobat, Preview and browsers show them as designed. Ashina recognizes Acrobat date formats and image fields. Fields work on landscape and upside-down pages too, including portrait pages turned with a rotation setting: their appearance turns with the page so it reads upright.
+
+**XFA forms** open in view-only mode on desktop. Fixed forms show the original PDF pages. Supported dynamic forms open in **Text view** so you can read questions and saved answers even when the PDF contains a placeholder. Switch to **PDF pages** in Read or Forms to check the original. [See preview limitations](docs/form-javascript.md#viewing-xfa-forms).
 
 **Flatten PDF…** (Export panel, or **Edit PDF → Flatten PDF…**) turns every page into an image at 150, 200 or 300 dpi. Annotations, pasted images and form fields are burned in, and document scripts and form definitions are removed, so nothing can be edited or selected any more. Page sizes and rotation are kept, and the flattened PDF can still be **digitally signed**. Already-signed PDFs are not flattened, since that would break their signatures; flatten first, then sign.
 

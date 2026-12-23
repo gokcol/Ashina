@@ -192,7 +192,7 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 - Existing PDF editing depends on how the source encodes text, fonts, images and layout. Not every PDF can be reconstructed as if it were a word-processing document.
 - DOCX export provides readable text and basic paragraphs, not a faithful recreation of arbitrary PDF layouts.
 - Scans need OCR for word-level comparison. Visual comparison works directly on rendered pages and can miss small or low-contrast changes.
-- XFA forms are not supported. Standard AcroForms are supported within the documented field capabilities.
+- Standard AcroForms are editable within the documented field capabilities. Desktop XFA support is view-only. Fixed forms use their PDF pages. Supported dynamic forms offer a text preview of labels and saved values. Complex layouts, images and script-driven changes may be missing.
 - A black shape, cropped area or blurred image is not secure redaction.
 - Readers differ in support for interactive attachments, review details and editable appearances.
 - Published desktop packages target Apple Silicon Macs and Windows x64 / ARM64. Use ARM64 for Windows on ARM, including Parallels on Apple Silicon; use x64 for Intel/AMD PCs. Microsoft Store packaging currently remains x64. The separate iPad development preview does not have full desktop parity.

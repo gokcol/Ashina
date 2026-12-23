@@ -2,7 +2,7 @@
 
 Open a standard AcroForm PDF, choose **Forms**, select a field and edit its **Value**. Choose **Apply value** for text. Selecting a choice or toggling a checkbox also commits a change. You don't need to open Automations or import a script.
 
-Ashina runs a limited set of JavaScript rules already embedded in the form. Opening, inspecting or viewing the document does not run those rules. Form edits require an unsigned, unencrypted PDF. XFA forms are unsupported.
+Ashina runs a limited set of JavaScript rules already embedded in the form. Opening, inspecting or viewing the document does not run those rules. Form edits require an unsigned, unencrypted PDF. XFA forms open in view-only mode on desktop.
 
 ## What happens when you apply a value
 
@@ -52,3 +52,17 @@ The interpreter accepts a subset of JavaScript expressions and statements used i
 - Limits include 8 KiB of decoded source per event, 512 field event bindings, 128 compilation attempts and 128 KiB of decoded source per form, 1,024 tokens per event, bounded nesting, 8 KiB per script value, and a shared budget of 16,384 evaluation steps and 2 MiB of processed value data per edit. Each binding counts toward the byte limit. Identical rules share a parsed program within one form. Failed parses count toward the compilation limit. Each edit can refresh at most 256 scripted widgets. Unsupported syntax fails closed.
 
 Saving a filled PDF preserves its embedded rules. Another PDF viewer may support more actions. Review calculated values before signing or sharing the document.
+
+## Viewing XFA forms
+
+Open a PDF in **Read** or **Forms**. An XFA file shows a **View only** indicator. The original PDF stays unchanged, including when a hybrid file also contains AcroForm fields.
+
+- **PDF pages** shows the original pages and embedded appearances. This is the default for fixed forms.
+- **Text view** displays available template text, labels and saved values in reading order, including supported repeating records. It opens automatically for supported dynamic forms and may differ from the original page layout.
+- XFA scripts and FormCalc do not run. Conditional sections, calculations, graphics and advanced data bindings may be missing. If the template cannot be read, Ashina keeps the PDF pages available. For a complete layout, printing or filling, use an XFA-capable reader. Printing in Ashina uses the underlying PDF pages, which may only contain a placeholder.
+
+The ordinary AcroForm tools and supported JavaScript rules remain available for standard PDF forms.
+
+### Developer checks
+
+Run `cargo test --locked --test xfa` for generated samples and `cargo test --locked --bin ashina xfa::tests` for the desktop switch between views. The optional `public_xfa_previews` test uses the five blank IRS forms from the form compatibility corpus in `ASHINA_FORM_CORPUS` and three [PDF.js fixtures](https://github.com/mozilla/pdf.js/tree/master/test/pdfs) in `ASHINA_XFA_CORPUS` (`xfa_without_dr_fonts.pdf`, `xfa_issue22023.pdf`, `xfa_issue14315.pdf`). Run it with `cargo test --locked --test xfa public_xfa_previews -- --ignored`.
