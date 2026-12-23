@@ -4,13 +4,32 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSEvent, NSGestureRecognizer, NSGestureRecognizerDelegate, NSGestureRecognizerState,
+    NSEvent, NSGestureRecognizer, NSGestureRecognizerDelegate, NSGestureRecognizerState, NSScreen,
     NSTouchPhase, NSTouchType, NSTouchTypeMask, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSProcessInfo};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+
+/// Ask the displays themselves, so a trackpad can't enable the touch UI.
+pub(super) fn touchscreen_hardware() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let screens = NSScreen::screens(mtm);
+    (0..screens.count()).any(|index| {
+        let screen = screens.objectAtIndex(index);
+        // The bindings predate macOS 27. NSScreenTouchCapabilities is an
+        // NSUInteger mask and NSScreenTouchCapabilitiesMultiTouch is bit 0.
+        if !screen.respondsToSelector(sel!(touchCapabilities)) {
+            return false;
+        }
+        // SAFETY: The selector is present and AppKit is on the main thread.
+        let capabilities: usize = unsafe { msg_send![&*screen, touchCapabilities] };
+        capabilities & 1 != 0
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ContactId {

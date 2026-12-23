@@ -13,7 +13,7 @@ pub(super) const FIELD_MARGIN: egui::Vec2 = egui::vec2(8., 6.);
 /// Keep compact geometry by default; Comfortable reserves a full touch target.
 pub(super) fn target_size(compact: f32) -> f32 {
     if theme::comfortable() {
-        compact.max(44.).max(theme::touch_target())
+        compact.max(44.)
     } else {
         compact
     }

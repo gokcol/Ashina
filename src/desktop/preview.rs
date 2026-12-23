@@ -340,12 +340,25 @@ fn touch_tools_preview() {
 
 #[test]
 fn settings_title_close_stays_clickable_in_the_full_app() {
-    for size in [vec2(1200., 960.), vec2(720., 820.), vec2(720., 480.)] {
+    use super::tests::{click_event, tap};
+    for (size, touch, panel) in [
+        (vec2(1200., 960.), false, digital::Panel::Interface),
+        (vec2(720., 820.), false, digital::Panel::Interface),
+        (vec2(720., 480.), false, digital::Panel::Interface),
+        (vec2(1024., 640.), false, digital::Panel::Ink),
+        (vec2(720., 480.), true, digital::Panel::Ink),
+        (vec2(1024., 640.), true, digital::Panel::Touch),
+        (vec2(1200., 820.), true, digital::Panel::Interface),
+    ] {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview_portable_menu"), true));
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
-        app.digital.open = true;
-        app.digital.panel = digital::Panel::Interface;
+        if touch {
+            touch_tools::preview(&ctx);
+        }
+        app.digital.open_settings(false);
+        app.digital.panel = panel;
         let mut preview = Preview {
             size: Some(size),
             ..Default::default()
@@ -369,23 +382,23 @@ fn settings_title_close_stays_clickable_in_the_full_app() {
             .bounds()
             .unwrap();
         assert!(r.y0 >= 0. && r.y1 <= f64::from(size.y), "{size:?}: {r:?}");
-        let pos = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
-        for pressed in [true, false] {
-            preview.capture_with(
-                &mut app,
-                &ctx,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
+        assert!(r.x0 >= 0. && r.x1 <= f64::from(size.x), "{size:?}: {r:?}");
+        assert!(r.width() >= 32. && r.height() >= 32., "{r:?}");
+        let center = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
+        if touch {
+            tap(center + vec2(12., -10.), |events| {
+                preview.capture_with(&mut app, &ctx, events);
+            });
+        } else {
+            for pressed in [true, false] {
+                preview.capture_with(&mut app, &ctx, click_event(center, pressed));
+            }
         }
-        assert!(!app.digital.open, "Close must work at {size:?}");
+        preview.capture(&mut app, &ctx);
+        assert!(
+            !app.digital.open,
+            "Close must work at {size:?}, touch={touch}"
+        );
     }
 }
 

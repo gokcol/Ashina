@@ -11,8 +11,8 @@ enum InputMode {
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum Targets {
-    Standard,
     #[default]
+    Standard,
     Large,
     ExtraLarge,
 }
@@ -54,7 +54,7 @@ impl Default for Preferences {
         Self {
             draw_with_finger: false,
             mode: InputMode::Automatic,
-            targets: Targets::Large,
+            targets: Targets::default(),
             hold_delay: HoldDelay::Normal,
             smoothing: Smoothing::Off,
             gesture_hints: true,
@@ -154,7 +154,11 @@ fn touchscreen_hardware() -> bool {
         let flags = unsafe { GetSystemMetrics(SM_DIGITIZER) } as u32;
         flags & NID_READY != 0 && flags & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH) != 0
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        super::mac_touch::touchscreen_hardware()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         false
     } // Native touch events provide the capability signal on other platforms.
@@ -301,7 +305,7 @@ fn preference_control(ui: &mut egui::Ui, drawing: bool, global: bool, section: P
                     update_preferences(&ctx, |p| p.targets = value);
                 }
                 ui.label(
-                    RichText::new("Larger buttons and object handles while touch mode is active.")
+                    RichText::new("Adjust the touch area around object handles.")
                         .small()
                         .color(theme::muted()),
                 );
@@ -708,6 +712,9 @@ mod tests {
     #[test]
     fn touch_preferences_migrate_persist_and_keep_manual_overrides() {
         let old: Preferences = serde_json::from_str(r#"{"draw_with_finger":true}"#).unwrap();
+        assert!(
+            old.targets == Targets::Standard && Preferences::default().targets == Targets::Standard
+        );
         assert!(old.draw_with_finger && old.mode == InputMode::Automatic && old.gesture_hints);
         let root = tempfile::tempdir().unwrap();
         let prefs = Preferences {
@@ -829,7 +836,7 @@ mod tests {
         assert!(frame(&mut app).contains("Touch"));
     }
     #[test]
-    fn touch_targets_restore_the_existing_mouse_density() {
+    fn touch_targets_keep_the_selected_interface_spacing() {
         let ctx = egui::Context::default();
         let previous = theme::touch_target();
         struct Restore(f32);
@@ -840,19 +847,36 @@ mod tests {
         }
         let _restore = Restore(previous);
         theme::set_touch_target(0.);
-        let baseline = ui::target_size(32.);
-        let density = theme::density();
-        update_preferences(&ctx, |p| {
-            p.mode = InputMode::Touch;
-            p.targets = Targets::ExtraLarge;
-        });
-        let _ = ctx.run(Default::default(), observe);
-        assert_eq!(ui::target_size(32.), 52.);
-        assert_eq!(theme::handle_hit_radius(12.), 26.);
-        update_preferences(&ctx, |p| p.mode = InputMode::Mouse);
-        let _ = ctx.run(Default::default(), observe);
-        assert_eq!(ui::target_size(32.), baseline);
-        assert_eq!(theme::density(), density);
+        let original = theme::density();
+        let geometry = || {
+            (
+                ui::target_size(32.),
+                ui::control_gap(2.),
+                theme::comfortable(),
+            )
+        };
+        for density in theme::Density::ALL {
+            theme::set_density(density);
+            let baseline = geometry();
+            for (targets, radius) in [
+                (Targets::Standard, 12.),
+                (Targets::Large, 22.),
+                (Targets::ExtraLarge, 26.),
+            ] {
+                update_preferences(&ctx, |p| {
+                    p.mode = InputMode::Touch;
+                    p.targets = targets;
+                });
+                let _ = ctx.run(Default::default(), observe);
+                assert_eq!(geometry(), baseline);
+                assert_eq!(theme::handle_hit_radius(12.), radius);
+            }
+            update_preferences(&ctx, |p| p.mode = InputMode::Mouse);
+            let _ = ctx.run(Default::default(), observe);
+            assert_eq!(theme::handle_hit_radius(12.), 12.);
+            assert_eq!(geometry(), baseline);
+        }
+        theme::set_density(original);
     }
     #[test]
     fn finger_smoothing_preserves_endpoints_and_reduces_jitter() {

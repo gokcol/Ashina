@@ -1491,10 +1491,24 @@ impl Viewer {
         let settings = !matches!(self.digital.panel, Panel::Sign | Panel::Validate);
         let standalone = settings && !docked && self.digital.manager.standalone;
         let standalone_editor = standalone && self.digital.editing_signature();
+        let settings_dialog = settings && !standalone && !docked;
         let mut body = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing.y = 6.;
             let previous_panel = self.digital.panel;
             let content_start = ui.cursor().top();
+            if settings_dialog {
+                // Keep the close target independent of the scroll area and
+                // the number of controls drawn on the selected settings tab.
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Settings").font(ui::strong(ui, 17.)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui
+                            .add(ActionButton::new(Icon::Close, "Close window").compact())
+                            .clicked();
+                    });
+                });
+                ui.separator();
+            }
             if !docked {
                 if standalone {
                     if !standalone_editor {
@@ -2456,6 +2470,7 @@ impl Viewer {
             })
             .id(egui::Id::new("digital_window"))
             .open(&mut open)
+            .title_bar(!settings_dialog)
             .collapsible(false)
             .resizable([true, false])
             .default_width(ui::dialog_width(ctx, if settings { 720. } else { 640. }))
