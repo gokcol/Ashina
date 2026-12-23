@@ -1068,6 +1068,7 @@ pub(in crate::desktop) fn smart_select(
 ) {
     if editor.note_popup.is_some()
         || editor.note_pointer_blocked
+        || state.text_owns_pointer
         || state.busy
         || state.add_target.is_some()
         || state.region.active

@@ -7,6 +7,39 @@ fn fixture() -> &'static Vec<u8> {
 }
 
 #[test]
+fn editing_keeps_the_same_reachable_objects_as_pdf_pruning() {
+    let mut doc = Document::load_mem(fixture()).unwrap();
+    let page = doc.get_pages()[&1];
+    let nested = doc.add_object(Object::Integer(42));
+    let shared = doc.add_object(Stream::new(
+        dictionary! {
+            "Related" => vec![Object::Reference(nested), Object::Reference(page)]
+        },
+        vec![1, 2, 3],
+    ));
+    let generation = (doc.new_object_id().0, 2);
+    doc.objects.insert(generation, Object::Reference(shared));
+    doc.objects.insert((generation.0, 0), Object::Null);
+    doc.trailer.set(
+        "Extra",
+        dictionary! {
+            "Refs" => vec![Object::Reference(generation), Object::Reference(shared)]
+        },
+    );
+    // A cycle outside the trailer graph must not retain removed content.
+    let orphan = doc.new_object_id();
+    doc.objects.insert(orphan, Object::Reference(orphan));
+    let mut reference = doc.clone();
+    reference.prune_objects();
+    content::serialize(&mut doc).unwrap();
+    assert!(doc.objects.contains_key(&generation));
+    assert!(doc.objects.contains_key(&nested));
+    assert!(!doc.objects.contains_key(&(generation.0, 0)));
+    assert!(!doc.objects.contains_key(&orphan));
+    assert_eq!(doc.objects, reference.objects);
+}
+
+#[test]
 fn edit_text_with_shared_page_tree_fonts() {
     // dompdf can place one inline Resources dictionary on Pages, not on each Page.
     for indirect in [false, true] {
