@@ -388,6 +388,129 @@ pub fn images(bytes: &[u8], page: u32) -> Result<Vec<ImageObject>> {
     Ok(result)
 }
 
+pub struct ImageDragLayers {
+    pub background_rect: [f32; 4],
+    pub background: epaint::ColorImage,
+    pub foreground: epaint::ColorImage,
+}
+
+/// Two transient crops for a live transform: the artwork underneath the selected
+/// occurrence, and just that occurrence over transparency. A resource can be
+/// painted many times, so isolate the Do operation rather than the resource.
+pub fn image_drag_layers(
+    bytes: &[u8],
+    page: u32,
+    image: &ImageObject,
+    scale: f32,
+) -> Result<ImageDragLayers> {
+    let mut doc = editable(bytes)?;
+    let id = *doc.get_pages().get(&page).context("Page missing")?;
+    let mut background = for_rewrite(&doc, id)?;
+    ensure!(
+        background
+            .operations
+            .get(image.index)
+            .is_some_and(|op| op.operator == "Do"),
+        "Image no longer exists"
+    );
+    let draw = background.operations.remove(image.index);
+    let foreground = Content {
+        operations: vec![
+            Operation::new(
+                "cm",
+                image
+                    .matrix
+                    .into_iter()
+                    .map(|x| Object::Real(x as f32))
+                    .collect(),
+            ),
+            draw,
+        ],
+    };
+
+    // The foreground needs the entire image, even outside the current page.
+    // Retain the page orientation for rotated and mirrored artwork.
+    let bounds = Affine::new(image.matrix).transform_rect_bbox(Rect::new(0., 0., 1., 1.));
+    let mut layer = dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![bounds.x0.into(), bounds.y0.into(), bounds.x1.into(), bounds.y1.into()],
+        "Resources" => resources(&doc, id)?,
+    };
+    for key in [b"Rotate".as_slice(), b"UserUnit"] {
+        if let Some(value) = inherited(&doc, id, key)? {
+            layer.set(key, value);
+        }
+    }
+    let pages = doc.new_object_id();
+    layer.set("Parent", pages);
+    layer.set(
+        "Contents",
+        doc.add_object(Stream::new(dictionary! {}, foreground.encode()?)),
+    );
+    let front = doc.add_object(layer.clone());
+    layer.set(
+        "MediaBox",
+        inherited(&doc, id, b"MediaBox")?.context("Page size missing")?,
+    );
+    if let Some(crop) = inherited(&doc, id, b"CropBox")? {
+        layer.set("CropBox", crop);
+    }
+    layer.set(
+        "Contents",
+        doc.add_object(Stream::new(dictionary! {}, background.encode()?)),
+    );
+    if let Ok(annots) = doc.get_dictionary(id)?.get(b"Annots") {
+        layer.set("Annots", annots.clone());
+    }
+    doc.objects.insert(id, layer.into());
+    doc.objects.insert(
+        pages,
+        dictionary! {
+            "Type" => "Pages", "Kids" => vec![id.into(), front.into()], "Count" => 2,
+        }
+        .into(),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    crate::annotations::remove_managed(&mut doc)?;
+    let pdf = hayro::hayro_syntax::Pdf::new(serialize(&mut doc)?)
+        .map_err(|e| anyhow::anyhow!("Could not render image preview: {e:?}"))?;
+    drop(doc);
+    let [back, front] = &pdf.pages()[..] else {
+        anyhow::bail!("Missing preview layer")
+    };
+    let (width, height) = back.render_dimensions();
+    let (w, h) = front.render_dimensions();
+    // Match the page raster's pixel grid, bounding the two preview textures
+    // together to 8 MiB even on high-resolution scans.
+    let size = crate::viewer::PageSize { width, height };
+    let scale = crate::viewer::raster_key(0, size, scale, false)
+        .factor()
+        .min((1_000_000. / (w * h)).sqrt())
+        .min(4090. / w.max(h));
+    ensure!(w * scale >= 1. && h * scale >= 1., "Empty image preview");
+    // Cover the source's antialiased edges too. Translating the original page
+    // by whole pixels keeps intersecting text and lines aligned at fractional zoom.
+    let x = (image.rect[0] * scale).floor() - 2.;
+    let y = (image.rect[1] * scale).floor() - 2.;
+    let rw = (w * scale).ceil() + 5.;
+    let rh = (h * scale).ceil() + 5.;
+    let dx = width / (width * scale).floor().max(1.);
+    let dy = height / (height * scale).floor().max(1.);
+    let cache = hayro::RenderCache::new();
+    Ok(ImageDragLayers {
+        background_rect: [x * dx, y * dy, (x + rw) * dx, (y + rh) * dy],
+        background: crate::viewer::render_display_layer(
+            back,
+            &cache,
+            scale,
+            Some([x, y, rw, rh]),
+            false,
+        ),
+        foreground: crate::viewer::render_display_layer(front, &cache, scale, None, true),
+    })
+}
+
 /// Extract only the selected image, preserving its transparency. PDF-specific
 /// color spaces, Decode arrays and masks are handled by the PDF renderer.
 pub fn image_png(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
