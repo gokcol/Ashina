@@ -1,11 +1,11 @@
-//! A real stroke eraser. The brush clips ink geometry rather than covering a
-//! page with white paint; document text, images, and shapes are never touched.
+//! Clip freehand ink or preview whole drawing objects for removal on release.
 use super::*;
-use mypdf_milestone0::annotations::{Annotation, Kind, Point2, Session};
+use mypdf_milestone0::annotations::{Annotation, Kind, Point2, Primitive, Session};
 
 pub(super) struct State {
     /// Brush radius in displayed-page points, independent of the zoom level.
     pub(super) radius: f32,
+    objects: bool,
     gesture: Option<Gesture>,
 }
 
@@ -14,6 +14,8 @@ struct Gesture {
     page: usize,
     last: Point2,
     revision: Option<u64>,
+    // Indices are valid only for the duration of the captured revision.
+    pending: HashSet<usize>,
     // A stationary first touch may become a two-finger navigation gesture.
     deferred_touch: Option<egui::Pos2>,
 }
@@ -22,18 +24,31 @@ impl Default for State {
     fn default() -> Self {
         Self {
             radius: 8.,
+            objects: false,
             gesture: None,
         }
     }
 }
 
 impl State {
+    pub(super) fn select_objects(&mut self, objects: bool) {
+        self.finish();
+        self.objects = objects;
+    }
+
+    pub(super) fn hint(&self) -> &'static str {
+        if self.objects {
+            "Brush over lines and shapes. Release to erase · Esc to cancel"
+        } else {
+            "Drag across pen strokes to erase ink"
+        }
+    }
+
     pub(super) fn active(&self) -> bool {
         self.gesture.is_some()
     }
 
-    /// Live changes have already been committed. Releasing a brush, changing
-    /// tool, or leaving the document closes its single Undo transaction.
+    /// Stop live ink edits or discard an uncommitted object preview.
     pub(super) fn finish(&mut self) {
         self.gesture = None;
     }
@@ -46,6 +61,14 @@ impl State {
             self.finish();
             return;
         };
+        if self.objects {
+            if g.revision != Some(session.revision()) {
+                self.finish();
+                return;
+            }
+            g.sweep(session, p, self.radius);
+            return;
+        }
         match apply(session, g.page, g.last, p, self.radius, g.revision) {
             Ok(revision) => {
                 g.last = p;
@@ -57,10 +80,29 @@ impl State {
             }
         }
     }
+
+    fn release(&mut self, tab: &mut Tab, status: &mut Option<(String, bool)>) {
+        if let Some(g) = self.gesture.take()
+            && self.objects
+            && g.tab == tab.id
+            && let Some(session) = tab.session.as_mut()
+            && let Err(e) = g.remove_objects(session)
+        {
+            *status = Some((format!("Could not erase drawings: {e:#}"), true));
+        }
+    }
+
+    pub(super) fn preview(&self, tab: u64, index: usize) -> bool {
+        self.gesture
+            .as_ref()
+            .is_some_and(|g| g.tab == tab && g.pending.contains(&index))
+    }
 }
 
 pub(super) fn controls(ui: &mut egui::Ui, state: &mut State) {
-    ui.label(RichText::new("Eraser").strong());
+    if let Some(mode) = ui::segmented(ui, &["Ink", "Objects"], usize::from(state.objects)) {
+        state.select_objects(mode == 1);
+    }
     ui.horizontal(|ui| {
         ui.label("Size");
         let mut diameter = state.radius * 2.;
@@ -72,11 +114,76 @@ pub(super) fn controls(ui: &mut egui::Ui, state: &mut State) {
         );
         state.radius = diameter / 2.;
     });
-    ui.label(
-        RichText::new("Drag to erase pen strokes. Undo restores each stroke gesture.")
-            .small()
-            .color(theme::muted()),
-    );
+}
+
+fn erasable(a: &Annotation, page: usize) -> bool {
+    a.page == page
+        && !a.object.locked
+        && !a.object.hidden
+        && !a.object.stamp
+        && a.object.text.is_none()
+        && a.object.table.is_none()
+        && (a.line_endings().is_some()
+            || matches!(
+                a.kind,
+                Kind::Rectangle | Kind::Ellipse | Kind::Shape { .. } | Kind::Polygon { .. }
+            ))
+}
+
+/// Sweep the full distance between input samples so fast drags do not skip thin
+/// arrows. Empty shapes are picked at their outlines, filled ones also inside.
+fn touches(a: &Annotation, from: Point2, to: Point2, radius: f32) -> bool {
+    if a.style.fill.is_some() && a.kind.supports_pattern_fill() && a.hit_test(from, radius) {
+        return true;
+    }
+    let radius = radius + a.style.width * 0.5;
+    let crosses = |p, q| !intervals(a.rotated(p), a.rotated(q), from, to, radius).is_empty();
+    a.outline_primitives()
+        .into_iter()
+        .any(|primitive| match primitive {
+            Primitive::Path { points, closed, .. } | Primitive::Head { points, closed, .. } => {
+                points.windows(2).any(|pair| crosses(pair[0], pair[1]))
+                    || (closed && points.len() > 2 && crosses(points[points.len() - 1], points[0]))
+            }
+            Primitive::Dot { center } => crosses(center, center),
+            _ => false,
+        })
+}
+
+impl Gesture {
+    fn sweep(&mut self, session: &Session, p: Point2, radius: f32) {
+        for (index, a) in session.annotations.iter().enumerate().rev() {
+            if self.last != p && self.pending.contains(&index) {
+                continue;
+            }
+            if erasable(a, self.page) && touches(a, self.last, p, radius) {
+                self.pending.insert(index);
+                // A tap on overlapping drawings should only erase the top one.
+                if self.last == p {
+                    break;
+                }
+            }
+        }
+        self.last = p;
+    }
+
+    fn remove_objects(self, session: &mut Session) -> anyhow::Result<()> {
+        if self.pending.is_empty() || self.revision != Some(session.revision()) || !session.editable
+        {
+            return Ok(());
+        }
+        let remaining = session
+            .annotations
+            .iter()
+            .enumerate()
+            .filter(|(index, a)| !self.pending.contains(index) || !erasable(a, self.page))
+            .map(|(_, a)| a.clone())
+            .collect();
+        session.commit(remaining)?;
+        session.name_last_change("Erase drawing objects");
+        session.clear_change_focus();
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -96,7 +203,22 @@ pub(super) fn overlay(
         return false;
     }
     let editable = tab.session.as_ref().is_some_and(|s| s.editable);
-    if !editable || ctx.input(|i| i.multi_touch().is_some_and(|t| t.num_touches > 1)) {
+    if !editable
+        || ctx.input(|i| {
+            i.multi_touch().is_some_and(|t| t.num_touches > 1)
+                || i.key_pressed(egui::Key::Escape)
+                || !i.focused
+                || i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Touch {
+                            phase: egui::TouchPhase::Cancel,
+                            ..
+                        }
+                    )
+                })
+        })
+    {
         state.finish();
         return false;
     }
@@ -129,12 +251,17 @@ pub(super) fn overlay(
                     tab: tab.id,
                     page,
                     last: normal(pos),
-                    revision: None,
+                    revision: if state.objects {
+                        tab.session.as_ref().map(Session::revision)
+                    } else {
+                        None
+                    },
+                    pending: HashSet::new(),
                     deferred_touch: touch_press.then_some(pos),
                 });
                 tab.selected_annotation = None;
                 tab.group.clear();
-                if !touch_press {
+                if !touch_press || state.objects {
                     state.advance(tab, normal(pos), status);
                 }
             }
@@ -165,9 +292,16 @@ pub(super) fn overlay(
                 .is_some_and(|g| g.tab == tab.id && g.page == page) =>
             {
                 state.advance(tab, normal(pos), status);
-                state.finish();
+                state.release(tab, status);
             }
-            egui::Event::PointerGone => state.finish(),
+            egui::Event::PointerGone
+                if state
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.tab == tab.id && g.page == page) =>
+            {
+                state.finish()
+            }
             _ => {}
         }
     }
@@ -418,6 +552,97 @@ mod tests {
             panic!("expected ink")
         };
         strokes
+    }
+
+    fn object_gesture(session: &Session, last: Point2) -> Gesture {
+        Gesture {
+            tab: 1,
+            page: 0,
+            last,
+            revision: Some(session.revision()),
+            pending: HashSet::new(),
+            deferred_touch: None,
+        }
+    }
+
+    #[test]
+    fn object_eraser_uses_visible_geometry_and_picks_only_the_top_drawing_on_tap() {
+        assert!(!State::default().objects);
+        let mut a = ink();
+        a.kind = Kind::Ellipse;
+        let center = [60., 70.];
+        assert!(!touches(&a, center, center, 2.));
+        assert!(touches(&a, [10., 70.], [10., 70.], 2.));
+        a.style.fill = Some([0.5; 3]);
+        assert!(touches(&a, center, center, 2.));
+        assert!(!touches(&a, [12., 22.], [12., 22.], 2.));
+        let mut line = ink();
+        line.kind = Kind::Line {
+            start: [0., 0.5],
+            end: [1., 0.5],
+            arrow: true,
+        };
+        line.rotation = 90.;
+        line.flip_x = true;
+        assert!(touches(&line, [60., 40.], [60., 40.], 2.));
+        assert!(!touches(&line, [30., 70.], [30., 70.], 2.));
+        let mut session = Session::new(Arc::from([]), vec![a.clone(), line], true);
+        let mut tap = object_gesture(&session, center);
+        tap.sweep(&session, center, 2.);
+        tap.sweep(&session, center, 2.);
+        assert_eq!(session.annotations.len(), 2);
+        tap.remove_objects(&mut session).unwrap();
+        assert_eq!(session.annotations, vec![a]);
+    }
+
+    #[test]
+    fn object_eraser_sweeps_multiple_drawings_in_one_undo_and_protects_other_content() {
+        let mut a = ink();
+        a.kind = Kind::Rectangle;
+        let mut locked = a.clone();
+        locked.object.locked = true;
+        let mut hidden = a.clone();
+        hidden.object.hidden = true;
+        let mut stamp = a.clone();
+        stamp.object.stamp = true;
+        let mut elsewhere = a.clone();
+        elsewhere.page = 1;
+        let mut text = ink();
+        text.kind = Kind::Text {
+            text: "Keep".into(),
+        };
+        let mut b = ink();
+        b.kind = Kind::Polygon {
+            points: vec![[0., 0.], [1., 1.]],
+            closed: false,
+        };
+        let before = vec![ink(), text, locked, hidden, stamp, elsewhere, a, b];
+        let mut session = Session::new(Arc::from([]), before.clone(), true);
+        let mut sweep = object_gesture(&session, [0., 70.]);
+        sweep.sweep(&session, [130., 70.], 1.);
+        assert_eq!(session.annotations, before);
+        sweep.remove_objects(&mut session).unwrap();
+        assert_eq!(session.annotations, before[..6]);
+        session.undo();
+        assert_eq!(session.annotations, before);
+        assert!(!session.can_undo());
+        session.redo();
+        assert_eq!(session.annotations, before[..6]);
+    }
+
+    #[test]
+    fn object_eraser_discards_stale_previews() {
+        let mut a = ink();
+        a.kind = Kind::Rectangle;
+        let mut session = Session::new(Arc::from([]), vec![a], true);
+        let mut sweep = object_gesture(&session, [0., 70.]);
+        sweep.sweep(&session, [120., 70.], 2.);
+        assert!(sweep.pending.contains(&0));
+        let mut replacement = ink();
+        replacement.kind = Kind::Ellipse;
+        session.commit(vec![replacement.clone()]).unwrap();
+        sweep.remove_objects(&mut session).unwrap();
+        assert_eq!(session.annotations, vec![replacement]);
     }
 
     #[test]

@@ -1867,8 +1867,26 @@ pub(super) fn page_object_interaction(
         if let Some(session) = &tab.session
             && session.editable
         {
-            for annotation in session.annotations.iter().filter(|a| a.page == page) {
-                paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, annotation);
+            for (i, annotation) in session
+                .annotations
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.page == page)
+            {
+                if editor.eraser.preview(tab.id, i) {
+                    // Tint a temporary copy. Esc and navigation discard the preview.
+                    let mut preview = annotation.clone();
+                    preview.style.color = [0.94, 0.18, 0.22];
+                    preview.style.width += 2. / scale;
+                    preview.style.opacity = 0.85;
+                    if preview.style.fill.is_some() {
+                        preview.style.fill = Some([1., 0.76, 0.76]);
+                        preview.style.gradient = None;
+                    }
+                    paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, &preview);
+                } else {
+                    paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, annotation);
+                }
             }
         }
         return;
@@ -3855,7 +3873,7 @@ impl Viewer {
                             Tool::Note => "Place a small comment icon. Its note opens in the side panel.",
                             Tool::Text => "Add visible text to the page. Double-click an existing box to type.",
                             Tool::Pen => "Draw on the page with your mouse, pen, or touch input.",
-                            Tool::Eraser => "Drag across pen strokes to erase. Text, images and shapes stay intact.",
+                            Tool::Eraser => "One Undo restores the entire gesture.",
                             Tool::Callout => "Click or drag to place a text box with a leader arrow.",
                             Tool::Polyline | Tool::Polygon => "Click to add corners. Double-click the last point to finish.",
                             Tool::Asset => "Choose artwork from the library, then click or drag on the page to place it.",
@@ -3870,6 +3888,10 @@ impl Viewer {
                                 .color(theme::muted()),
                         );
                         ui.separator();
+                        if drawing && self.editor.tool == Tool::Eraser {
+                            pen_tools::controls(ui, &mut self.editor.eraser);
+                            return;
+                        }
                         ui::caption(ui, if drawing { "New drawings" } else { "New annotations" });
                         if let Some(mut kind) = drawing_properties::tool_kind(self.editor.tool)
                             .filter(|_| drawing || matches!(self.editor.tool, Tool::Pen | Tool::Callout))
@@ -3890,8 +3912,6 @@ impl Viewer {
                             self.editor.text_editing |= property_slider(ui, "Text size", &mut self.editor.style.font_size, 6.0..=72.0, " pt").is_some();
                             color_palette(ui, &mut self.editor.style.color);
                             annotation_text::fill_controls(ui, &mut self.editor.style);
-                        } else if drawing && self.editor.tool == Tool::Eraser {
-                            pen_tools::controls(ui, &mut self.editor.eraser);
                         } else {
                             color_palette(ui, &mut self.editor.style.color);
                         }

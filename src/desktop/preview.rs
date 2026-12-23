@@ -4,6 +4,109 @@ use super::*;
 use eframe::App;
 
 #[test]
+#[ignore = "Render the eraser inspector and verify the preview before release"]
+fn eraser_modes_preview() {
+    use super::tests::{click_event, test_button_center};
+    use mypdf_milestone0::annotations::{Annotation, Kind, Style};
+    let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").expect("Set MYPDF_PREVIEW_DIR"));
+    std::fs::create_dir_all(&root).unwrap();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    ctx.set_theme(egui::ThemePreference::Light);
+    let pdf = mypdf_milestone0::convert::blank(560., 365.).unwrap();
+    let pdf = mypdf_milestone0::content::add_text(
+        &pdf,
+        1,
+        "Review workflow",
+        [46., 46., 360., 34.],
+        22.,
+        [0.11, 0.17, 0.28],
+    )
+    .unwrap();
+    app.open_memory("Workflow.pdf".into(), pdf, &ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.tabs[0].session.is_none() {
+        app.events(&ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.home.visible = false;
+    app.editor.mode = editing::Mode::Draw;
+    app.editor.select_tool(editing::Tool::Eraser);
+    app.inspector = true;
+    let stroke = |color, fill| Style {
+        color,
+        fill,
+        width: 2.6,
+        ..Default::default()
+    };
+    let marks = vec![
+        Annotation::new(
+            0,
+            [48., 116., 188., 218.],
+            Kind::Rectangle,
+            stroke([0.12, 0.32, 0.83], Some([0.86, 0.92, 1.])),
+        ),
+        Annotation::new(
+            0,
+            [224., 166., 336., 168.],
+            Kind::Line {
+                start: [0., 0.5],
+                end: [1., 0.5],
+                arrow: true,
+            },
+            stroke([0.17, 0.23, 0.37], None),
+        ),
+        Annotation::new(
+            0,
+            [370., 116., 510., 218.],
+            Kind::Ellipse,
+            stroke([0.06, 0.5, 0.4], Some([0.83, 0.97, 0.91])),
+        ),
+        Annotation::new(
+            0,
+            [47., 80., 203., 86.],
+            Kind::Ink {
+                strokes: vec![vec![[0., 0.9], [0.3, 0.35], [0.7, 0.2], [1., 0.35]]],
+            },
+            stroke([0.93, 0.52, 0.1], None),
+        ),
+    ];
+    app.tabs[0].session.as_mut().unwrap().commit(marks).unwrap();
+    let mut preview = Preview {
+        size: Some(vec2(1120., 620.)),
+        ..Default::default()
+    };
+    preview.settle(&mut app, &ctx);
+    for _ in 0..10 {
+        preview.capture(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let out = preview.capture(&mut app, &ctx);
+    let toggle = test_button_center(&out, "Objects");
+    preview.save(&ctx, out, &root.join("ink.png"));
+    for pressed in [true, false] {
+        preview.capture_with(&mut app, &ctx, click_event(toggle, pressed));
+    }
+    preview.settle(&mut app, &ctx);
+    let tab = &app.tabs[0];
+    let (view, offset, _) = tab.document_view.unwrap();
+    let layout = tab.document_layout.as_ref().unwrap();
+    let at = view.min - offset + layout.rects[0].min.to_vec2() + vec2(280., 167.) * layout.scale;
+    preview.capture_with(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    preview.capture_with(&mut app, &ctx, click_event(at, true));
+    let out = preview.capture(&mut app, &ctx);
+    preview.save(&ctx, out, &root.join("objects.png"));
+    assert!(app.editor.eraser.preview(app.tabs[0].id, 1));
+    assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations.len(), 4);
+    preview.capture_with(&mut app, &ctx, click_event(at, false));
+    let out = preview.capture(&mut app, &ctx);
+    preview.save(&ctx, out, &root.join("released.png"));
+    assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations.len(), 3);
+}
+
+#[test]
 #[ignore = "Renders the drawing fill inspector with a live shape selection"]
 fn drawing_fill_preview() {
     use mypdf_milestone0::annotations::{Annotation, FillPattern, Gradient, Kind, Shape, Style};
