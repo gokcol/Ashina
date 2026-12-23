@@ -3842,9 +3842,12 @@ fn erased_page(
         });
     }
     let e = erased.as_mut()?;
-    if let Some(rx) = &e.rx
-        && let Ok(image) = rx.try_recv()
-    {
+    if let Some(rx) = &e.rx {
+        let image = match rx.try_recv() {
+            Ok(image) => image,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
         e.rx = None;
         e.texture = image.map(|image| {
             ui.ctx()
@@ -3852,6 +3855,64 @@ fn erased_page(
         });
     }
     e.texture.as_ref().map(TextureHandle::id)
+}
+
+/// Reuse the page already on screen for immediate feedback during a native
+/// edit, even while a sharper raster or a new revision is loading.
+fn displayed_texture(tab: &Tab, page: usize, pixels_per_unit: f32) -> Option<egui::TextureId> {
+    let wanted = viewer::raster_key(page, tab.pages[page], pixels_per_unit, false);
+    tab.rasters
+        .get(&wanted)
+        .or_else(|| {
+            tab.rasters
+                .iter()
+                .filter(|(k, _)| k.page == page && !k.thumbnail)
+                .min_by_key(|(k, _)| k.scale.abs_diff(wanted.scale))
+                .map(|(_, r)| r)
+        })
+        .or_else(|| tab.stale.get(&page))
+        .map(|r| r.texture.id())
+}
+
+/// Until the clean raster arrives, the PDF itself already displays the words.
+/// Decide after TextEdit handles input so even a first-frame edit is visible.
+fn pending_text_ink(
+    painter: &egui::Painter,
+    (slot, texture): (egui::layers::ShapeIdx, egui::TextureId),
+    draft: &InlineText,
+    page: Rect,
+    screen: impl Fn([f32; 4]) -> Rect,
+) -> bool {
+    if !draft.changed() {
+        // Suppress only this editor's glyphs. Keep the native caret, selection,
+        // focus and IME live, including across mixed-font runs.
+        painter.ctx().graphics_mut(|graphics| {
+            let list = graphics.entry(painter.layer_id());
+            for i in slot.0 + 1..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |shape| {
+                    if let egui::Shape::Text(text) = &mut shape.shape {
+                        text.override_text_color = Some(Color32::TRANSPARENT);
+                    }
+                });
+            }
+        });
+        return false;
+    }
+    // An early edit needs an immediate backdrop. Sample the paper just
+    // outside each word from the displayed texture, without a white flash
+    // or GPU readback. The precise background replaces it when ready.
+    if let InlineTarget::Block(block) = &draft.target {
+        let mut mesh = egui::Mesh::with_texture(texture);
+        for mask in &block.masks {
+            let r = screen(*mask).expand(2.).intersect(page);
+            if r.is_positive() {
+                let sample = ((r.min - page.min) / page.size()).to_pos2();
+                mesh.add_rect_with_uv(r, Rect::from_min_max(sample, sample), Color32::WHITE);
+            }
+        }
+        painter.set(slot, egui::Shape::mesh(mesh));
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -4860,31 +4921,31 @@ fn existing_overlay(
             vec2(width, original.height().max(draft.size * 1.25 * scale)),
         )
     };
-    // Hide only the words being replaced; the page around them stays visible.
+    // Switch the background and foreground in the same frame.
+    let mut pending = None;
     if let InlineTarget::Block(block) = &draft.target
         && block.transformed.is_none()
-        && let Some(texture) = erased_page(
+    {
+        if let Some(texture) = erased_page(
             &mut state.erased,
             draft.key,
             block,
             session,
             ui,
             page_rect.width() / tab.pages[page].width,
-        )
-    {
-        for mask in &block.masks {
-            let r = screen(*mask).expand(2.);
-            let uv = Rect::from_min_max(
-                pos2(
-                    (r.min.x - page_rect.min.x) / page_rect.width(),
-                    (r.min.y - page_rect.min.y) / page_rect.height(),
-                ),
-                pos2(
-                    (r.max.x - page_rect.min.x) / page_rect.width(),
-                    (r.max.y - page_rect.min.y) / page_rect.height(),
-                ),
+        ) {
+            let uv = egui::emath::RectTransform::from_to(
+                page_rect,
+                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             );
-            painter.image(texture, r, uv, Color32::WHITE);
+            for mask in &block.masks {
+                let r = screen(*mask).expand(2.);
+                painter.image(texture, r, uv.transform_rect(r), Color32::WHITE);
+            }
+        } else if let Some(texture) =
+            displayed_texture(tab, page, scale * ui.ctx().pixels_per_point())
+        {
+            pending = Some((painter.add(egui::Shape::Noop), texture));
         }
     }
     if let InlineTarget::Block(block) = &draft.target
@@ -4910,6 +4971,9 @@ fn existing_overlay(
             text_id,
             body_move.is_some() || resizing || state.busy,
         );
+        if let Some(background) = pending {
+            pending_text_ink(&painter, background, draft, page_rect, screen);
+        }
         context::text_menu(
             &mut output,
             &mut draft.text,
@@ -5030,6 +5094,9 @@ fn existing_overlay(
                 .char_limit(32768)
                 .layouter(&mut layouter)
                 .show(child.as_mut().unwrap_or(ui));
+            let paint_ink = pending.is_none_or(|background| {
+                pending_text_ink(&painter, background, draft, page_rect, screen)
+            });
             if let Some(preview) = &preview
                 && !state.busy
                 && !resizing
@@ -5054,7 +5121,7 @@ fn existing_overlay(
                 };
                 if let Some(current) = current {
                     shaped_height = current.height();
-                    current.paint(&painter, &output);
+                    current.paint(&painter, &output, paint_ink);
                 } else {
                     ui.ctx().request_repaint();
                 }
@@ -5497,7 +5564,7 @@ pub(super) fn overlay(
                         preview
                     };
                     if let Some(current) = current {
-                        current.paint(&painter, &edit);
+                        current.paint(&painter, &edit, true);
                     } else {
                         ui.ctx().request_repaint();
                     }
@@ -9516,6 +9583,122 @@ mod tests {
             font: run.base_font,
             focus: false,
         }
+    }
+
+    #[test]
+    fn existing_text_never_paints_twice_while_the_clean_page_is_pending() {
+        let (mut app, ctx, source) = keyboard_fixture();
+        let run = keyboard_run(&app, &source);
+        let draft = line_at(run, &[], app.tabs[0].pages[0]);
+        let InlineTarget::Block(block) = &draft.target else {
+            panic!("expected a native PDF line")
+        };
+        // Control exactly which frame receives the clean page, even on a fast machine.
+        let (send, receive) = mpsc::channel();
+        app.content.erased = Some(Erased {
+            key: draft.key,
+            masks: block.masks.clone(),
+            rx: Some(receive),
+            texture: None,
+        });
+        app.content.existing = Some(draft);
+        let scale = 1.53;
+        let page = Rect::from_min_size(pos2(20., 20.), vec2(400., 500.) * scale);
+        let unit = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+        let (size, rgba) = viewer::render_page(&source, 0, scale).unwrap();
+        let mut image = egui::ColorImage::from_rgba_premultiplied(size, &rgba);
+        for pixel in &mut image.pixels {
+            if *pixel == Color32::WHITE {
+                *pixel = Color32::LIGHT_BLUE;
+            }
+        }
+        let texture = ctx.load_texture("original", image.clone(), egui::TextureOptions::LINEAR);
+        let original = texture.id();
+        let tab = &mut app.tabs[0];
+        tab.rasters.insert(
+            viewer::raster_key(0, tab.pages[0], scale, false),
+            Raster {
+                texture,
+                bytes: rgba.len(),
+                used: 0,
+            },
+        );
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            ui.painter().image(original, page, unit, Color32::WHITE);
+                            existing_overlay(&mut app.content, &app.tabs[0], ui, 0, page, scale);
+                        });
+                },
+            )
+        };
+        let ink = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| match &s.shape {
+                    egui::Shape::Text(t)
+                        if t.override_text_color != Some(Color32::TRANSPARENT)
+                            && t.galley.job.text.contains("Original words") =>
+                    {
+                        Some(i)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..3 {
+            let out = frame(&mut app, vec![]);
+            assert!(
+                ink(&out).is_empty(),
+                "the original glyphs are still in the PDF raster"
+            );
+            assert!(!out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Rect(r) if r.fill == Color32::WHITE && r.rect.width() > 50.)));
+            assert!(
+                ctx.wants_keyboard_input(),
+                "input is active on the first frame"
+            );
+        }
+        let out = frame(&mut app, vec![egui::Event::Text("!".into())]);
+        assert_eq!(app.content.existing_text(), Some("Original words!"));
+        let words = ink(&out);
+        assert_eq!(words.len(), 1, "a fast keystroke is visible immediately");
+        assert!(
+            out.shapes[..words[0]].iter().any(|s| {
+                let egui::Shape::Mesh(mesh) = &s.shape else {
+                    return false;
+                };
+                let uv = mesh.vertices[0].uv;
+                mesh.texture_id == original
+                    && mesh.vertices.iter().all(|v| v.uv == uv)
+                    && image[(
+                        (uv.x * size[0] as f32) as usize,
+                        (uv.y * size[1] as f32) as usize,
+                    )] == Color32::LIGHT_BLUE
+            }),
+            "the early edit uses the colored paper under the text"
+        );
+        send.send(Some(egui::ColorImage::filled(size, Color32::LIGHT_BLUE)))
+            .unwrap();
+        let out = frame(&mut app, vec![]);
+        let words = ink(&out);
+        assert_eq!(words.len(), 1);
+        let erased = app.content.erased.as_ref().unwrap();
+        let clean = erased.texture.as_ref().unwrap().id();
+        assert!(
+            out.shapes[..words[0]].iter().any(|s| matches!(&s.shape,
+            egui::Shape::Mesh(m) if m.texture_id == clean)),
+            "clean background and live text switch together"
+        );
+        assert_eq!(&*app.tabs[0].session.as_ref().unwrap().source, &source);
     }
 
     #[test]

@@ -386,7 +386,12 @@ impl Overlay {
         Rect::from_min_size(min, size)
     }
 
-    pub(super) fn paint(&self, painter: &egui::Painter, output: &egui::text_edit::TextEditOutput) {
+    pub(super) fn paint(
+        &self,
+        painter: &egui::Painter,
+        output: &egui::text_edit::TextEditOutput,
+        paint_ink: bool,
+    ) {
         let cursor = output
             .cursor_range
             .or_else(|| output.state.cursor.char_range())
@@ -398,7 +403,7 @@ impl Overlay {
         };
         for row in self.rows.iter() {
             let em = row.em * self.scale;
-            if let Some(texture) = &row.texture {
+            if paint_ink && let Some(texture) = &row.texture {
                 painter.image(
                     texture.id(),
                     self.texture_rect(row, texture),
