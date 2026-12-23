@@ -878,11 +878,34 @@ fn formatted_inline_text(
     mypdf_milestone0::clipboard_text::from_styled_text(shown, &style)
 }
 
-pub(super) fn run_candidates(key: Key, runs: &[document::TextRun]) -> Vec<InlineText> {
-    let mut drafts = Vec::new();
-    for (ordinal, run) in runs.iter().enumerate() {
-        if let Some(rect) = run.rect {
-            drafts.push(InlineText {
+/// Hover and area previews only need bounds and a label. Borrow the inspected
+/// runs so glyph arrays and edit history are created only on selection.
+#[derive(Clone, Copy)]
+pub(super) enum TextHit<'a> {
+    Run(usize, &'a document::TextRun, [f32; 4]),
+    Layer(&'a Annotation),
+}
+
+impl<'a> TextHit<'a> {
+    pub(super) fn bounds(self) -> [f32; 4] {
+        match self {
+            Self::Run(_, _, rect) => rect,
+            Self::Layer(a) if a.rotation.rem_euclid(360.) == 0. && !a.flip_x && !a.flip_y => a.rect,
+            Self::Layer(a) => a.bounds(),
+        }
+    }
+
+    pub(super) fn label(self) -> &'a str {
+        match self {
+            Self::Run(_, run, _) => &run.text,
+            Self::Layer(a) => a.kind.text().unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn draft(self, key: Key) -> InlineText {
+        match self {
+            Self::Layer(a) => annotation_candidate(a, key),
+            Self::Run(ordinal, run, rect) => InlineText {
                 key,
                 target: InlineTarget::Run(ordinal),
                 geometry: run.layout.clone(),
@@ -893,10 +916,43 @@ pub(super) fn run_candidates(key: Key, runs: &[document::TextRun]) -> Vec<Inline
                 color: run.color,
                 font: run.base_font.clone(),
                 focus: true,
-            });
+            },
         }
     }
-    drafts
+
+    pub(super) fn line(self, key: Key, info: Option<&Inspection>, size: PageSize) -> InlineText {
+        let draft = self.draft(key);
+        let Some(baseline) = draft.geometry.as_ref().filter(|layout| !layout.vertical) else {
+            return line_at(draft, &[], size);
+        };
+        // A line can extend beyond the viewport. Inspect every baseline but
+        // materialize the editable text only for matching fragments.
+        let candidates: Vec<_> = run_hits(inspected_runs(key, info))
+            .filter(|hit| {
+                matches!(hit, TextHit::Run(_, run, _) if run.layout.as_ref()
+                    .is_some_and(|other| same_run_baseline(baseline, draft.size, other, run.size)))
+            })
+            .map(|hit| hit.draft(key))
+            .collect();
+        line_at(draft, &candidates, size)
+    }
+}
+
+fn inspected_runs(key: Key, info: Option<&Inspection>) -> &[document::TextRun] {
+    info.filter(|i| i.key == key)
+        .and_then(|i| i.text.as_deref().ok())
+        .unwrap_or_default()
+}
+
+fn run_hits(runs: &[document::TextRun]) -> impl DoubleEndedIterator<Item = TextHit<'_>> + Clone {
+    runs.iter()
+        .enumerate()
+        .filter_map(|(i, run)| Some(TextHit::Run(i, run, run.rect?)))
+}
+
+#[cfg(test)]
+pub(super) fn run_candidates(key: Key, runs: &[document::TextRun]) -> Vec<InlineText> {
+    run_hits(runs).map(|h| h.draft(key)).collect()
 }
 pub(super) fn editable_layer(a: &Annotation, page: usize) -> bool {
     a.page == page
@@ -906,19 +962,25 @@ pub(super) fn editable_layer(a: &Annotation, page: usize) -> bool {
         && matches!(a.kind, Kind::Text { .. })
 }
 
+pub(super) fn text_hits<'a>(
+    key: Key,
+    info: Option<&'a Inspection>,
+    marks: &'a [Annotation],
+) -> impl DoubleEndedIterator<Item = TextHit<'a>> + Clone {
+    run_hits(inspected_runs(key, info)).chain(
+        marks
+            .iter()
+            .filter(move |a| editable_layer(a, key.2))
+            .map(TextHit::Layer),
+    )
+}
+
 pub(super) fn candidates(state: &ContentState, tab: &Tab, page: usize) -> Vec<InlineText> {
     let Some(s) = &tab.session else { return vec![] };
     let key = (tab.id, s.revision(), page);
-    let mut drafts = vec![];
-    if let Some(info) = state.inspection.as_ref().filter(|i| i.key == key)
-        && let Ok(runs) = &info.text
-    {
-        drafts = run_candidates(key, runs);
-    }
-    for a in s.annotations.iter().filter(|a| editable_layer(a, page)) {
-        drafts.push(annotation_candidate(a, key));
-    }
-    drafts
+    text_hits(key, state.inspection.as_ref(), &s.annotations)
+        .map(|hit| hit.draft(key))
+        .collect()
 }
 fn target_at(
     state: &ContentState,
@@ -967,15 +1029,18 @@ fn target_at(
     {
         return Target::SelectedText(s);
     }
-    if editor.mode == editing::Mode::Edit {
-        let texts = candidates(state, tab, page);
-        if let Some(d) = texts.iter().rev().find(|d| contains(d.bounds(), p)) {
-            return Target::Text(Box::new(line_at(d.clone(), &texts, tab.pages[page])));
+    if editor.mode == editing::Mode::Edit
+        && let Some(session) = &tab.session
+    {
+        let key = (tab.id, session.revision(), page);
+        let info = state.inspection.as_ref().filter(|i| i.key == key);
+        if let Some(hit) = text_hits(key, info, &session.annotations)
+            .rev()
+            .find(|hit| contains(hit.bounds(), p))
+        {
+            return Target::Text(Box::new(hit.line(key, info, tab.pages[page])));
         }
-        if let Some(info) = state
-            .inspection
-            .as_ref()
-            .filter(|i| Some(i.key) == tab.session.as_ref().map(|s| (tab.id, s.revision(), page)))
+        if let Some(info) = info
             && let Ok(images) = &info.images
             && let Some(image) = images.iter().rev().find(|i| contains(i.rect, p))
         {
@@ -1146,10 +1211,12 @@ pub(in crate::desktop) fn smart_select(
         return;
     }
     if let Some(info) = state.inspection.as_ref().filter(|i| i.key == key) {
-        let texts = candidates(state, tab, page);
-        if let Some(d) = texts.iter().rev().find(|d| contains(d.bounds(), point)) {
+        if let Some(hit) = text_hits(key, Some(info), &session.annotations)
+            .rev()
+            .find(|hit| contains(hit.bounds(), point))
+        {
             if clicked && session.editable {
-                let draft = line_at(d.clone(), &texts, tab.pages[page]);
+                let draft = hit.line(key, Some(info), tab.pages[page]);
                 state.context.command = Some((
                     "edit_text_here",
                     Menu {

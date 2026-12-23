@@ -455,6 +455,60 @@ pub struct Writer {
     chain: Vec<Arc<Face>>,
     used: Vec<Used>,
 }
+
+/// Owned by one active edit. Keep advances in font units so the same words
+/// can be rewrapped and tried at several sizes without shaping them again.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct WordWidths {
+    faces: Vec<FaceWidths>,
+    entries: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct FaceWidths {
+    path: PathBuf,
+    index: u32,
+    advances: HashMap<String, f32>,
+}
+
+impl WordWidths {
+    pub(crate) fn measure(&mut self, writer: &mut Writer, text: &str, size: f32) -> Result<f32> {
+        // Fallback selection can depend on earlier words. Leave the entire
+        // fallback path to the writer, including discovery of new faces.
+        let [face] = writer.chain.as_slice() else {
+            return writer.measure(text, size);
+        };
+        if text.len() > 96 {
+            return writer.measure(text, size);
+        }
+        let slot = self
+            .faces
+            .iter()
+            .position(|f| f.path == face.path && f.index == face.index);
+        if let Some(i) = slot
+            && let Some(advance) = self.faces[i].advances.get(text)
+        {
+            return Ok(advance * size / 1000.);
+        }
+        let line = writer.shape_inner(text, false)?;
+        if writer.chain.len() == 1 && self.entries < 512 && (slot.is_some() || self.faces.len() < 4)
+        {
+            let i = slot.unwrap_or_else(|| {
+                let face = &writer.chain[0];
+                self.faces.push(FaceWidths {
+                    path: face.path.clone(),
+                    index: face.index,
+                    advances: HashMap::new(),
+                });
+                self.faces.len() - 1
+            });
+            self.faces[i].advances.insert(text.to_owned(), line.advance);
+            self.entries += 1;
+        }
+        Ok(line.width(size))
+    }
+}
+
 impl Writer {
     pub fn new(preferred: &Preferred) -> Result<Self> {
         let primary = match preferred {

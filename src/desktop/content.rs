@@ -13,6 +13,8 @@ pub(super) mod context;
 mod formatting;
 #[path = "image_drag.rs"]
 mod image_drag;
+#[path = "text_overflow.rs"]
+mod overflow;
 pub(super) use image_drag::ImageLayer;
 #[path = "image_effects.rs"]
 mod image_effects;
@@ -36,6 +38,9 @@ struct TextFit {
     width: f32,
     height: f32,
     origins: Vec<mypdf_milestone0::rich_text::LineLayout>,
+    measure: overflow::Measurement,
+    widths: mypdf_milestone0::unicode_text::WordWidths,
+    checked: Option<(overflow::Placement, Option<overflow::Warning>)>,
     // Only block editing also measures the unscaled egui layout.
     layout: Option<(f32, Alignment, f32)>,
 }
@@ -60,6 +65,19 @@ struct BlockDraft {
     layout: Vec<mypdf_milestone0::rich_text::LineLayout>,
     preserve_layout: bool,
     initial_layout: Vec<mypdf_milestone0::rich_text::LineLayout>,
+}
+impl BlockDraft {
+    // Measuring a moved block for overlap must not reformat it on the next frame.
+    fn needs_layout(&self, text_changed: bool, [x, y, r, b]: [f32; 4]) -> bool {
+        text_changed
+            || self.rotation != self.initial_rotation
+            || self.spans != self.initial_spans
+            || self.layout != self.initial_layout
+            || self.alignment != self.initial_alignment
+            || self.preserve_layout == self.layout.is_empty()
+            || ((r - x) - (self.initial.3 - self.initial_origin[0])).abs() > 0.001
+            || ((b - y) - (self.initial.4 - self.initial_origin[1])).abs() > 0.001
+    }
 }
 #[derive(Clone)]
 struct InlineText {
@@ -141,13 +159,7 @@ impl InlineText {
                 mypdf_milestone0::rich_text::edited(&block.styled_text, &self.text, &block.spans);
             block.styled_text.clone_from(&self.text);
         }
-        let layout_changed = self.text != self.original
-            || block.rotation != block.initial_rotation
-            || block.spans != block.initial_spans
-            || ((self.rect[2] - self.rect[0]) - (block.initial.3 - block.initial_origin[0])).abs()
-                > 0.001
-            || block.fit.is_some();
-        if !layout_changed {
+        if !block.needs_layout(self.text != self.original, self.rect) {
             return;
         }
         let width = self.rect[2] - self.rect[0];
@@ -171,18 +183,11 @@ impl InlineText {
             let InlineTarget::Block(block) = &mut self.target else {
                 return;
             };
-            let pdf_height =
-                mypdf_milestone0::rich_text::required_height(&self.text, width, &block.spans)
-                    .unwrap_or(0.);
-            let height = text_layout_height(&galley, 1., self.size).max(pdf_height);
-            block.fit = Some(TextFit {
-                text: self.text.clone(),
-                spans: block.spans.clone(),
-                width,
-                height,
-                origins: vec![],
-                layout: Some(layout),
-            });
+            let mut fit = TextFit::measure(&self.text, width, &block.spans, &[], block.fit.take());
+            let height = text_layout_height(&galley, 1., self.size).max(fit.height);
+            fit.height = height;
+            fit.layout = Some(layout);
+            block.fit = Some(fit);
             preview = Some(a);
             height
         };
@@ -395,6 +400,9 @@ pub(super) struct ContentState {
     pub(super) layout_guides: bool,
     new_initial_rect: Option<[f32; 4]>,
     new_size: f32,
+    // Fit font applies to this placement. Keep the original size for the
+    // next placement unless the user subsequently sets a different size.
+    fitted_size: Option<(f32, f32)>,
     new_color: [f32; 3],
     new_font: usize,
     new_alignment: Alignment,
@@ -518,12 +526,19 @@ impl ContentState {
         self.change_name = name;
     }
 
+    fn next_text_size(&self) -> f32 {
+        match self.fitted_size {
+            Some((original, fitted)) if self.new_size == fitted => original,
+            _ => self.new_size,
+        }
+    }
+
     pub(super) fn text_defaults(&self) -> mypdf_milestone0::workflows::TextDefaults {
         mypdf_milestone0::workflows::TextDefaults {
             font: text_style::fonts()
                 .get(self.new_font)
                 .map_or(String::new(), |f| f.ui_name()),
-            size: self.new_size,
+            size: self.next_text_size(),
             color: self.new_color,
         }
     }
@@ -532,6 +547,7 @@ impl ContentState {
         style: &mypdf_milestone0::workflows::TextDefaults,
     ) {
         if style.size.is_finite() {
+            self.fitted_size = None;
             self.new_size = style.size.clamp(6., 144.);
         }
         if style
@@ -649,6 +665,8 @@ impl ContentState {
         }
     }
     fn clear_new_text(&mut self) {
+        self.new_size = self.next_text_size();
+        self.fitted_size = None;
         self.new_text.clear();
         self.new_styled_text.clear();
         self.new_spans.clear();
@@ -1059,6 +1077,7 @@ impl ContentState {
             layout_guides: false,
             new_initial_rect: None,
             new_size: 18.,
+            fitted_size: None,
             new_color: [0.13, 0.15, 0.2],
             new_font: 0,
             new_alignment: Alignment::Left,
@@ -1116,6 +1135,42 @@ impl Viewer {
             ));
         }
     }
+    // A failed edit must never leave a deferred Save, Close or selection
+    // waiting to run on the next successful edit.
+    fn cancel_queued_edit(&mut self, ctx: &egui::Context, restore_text: bool) {
+        let state = &mut self.content;
+        state.image_reselect = None;
+        state.image_nudge_delta = [0.; 2];
+        state.inserting_text = false;
+        state.replacing_text = false;
+        state.next_existing = None;
+        state.add_after_existing = None;
+        state.after_text = None;
+        state.next_text = None;
+        state.exit_text_tool = false;
+        state.context.select_after_text = None;
+        state.context.area_after_table = None;
+        if restore_text
+            && let Some((id, page)) = state
+                .existing
+                .as_ref()
+                .map(|draft| (draft.key.0, draft.key.2))
+                .or(state.add_target.filter(|_| state.new_placed))
+            && let Some(index) = self.tabs.iter().position(|tab| tab.id == id)
+        {
+            self.active = index;
+            self.home.visible = false;
+            self.editor.mode = editing::Mode::Edit;
+            state.image_mode = false;
+            self.inspector = true;
+            let tab = &mut self.tabs[index];
+            if tab.page != page && page < tab.pages.len() {
+                tab.jump(page);
+            }
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn content_events(&mut self, ctx: &egui::Context) {
         if let Some((key, ordinal, edit)) = self.content.image_transform.take()
             && !self.content.busy
@@ -1208,15 +1263,7 @@ impl Viewer {
                         && let Some(s) = &mut tab.session
                     {
                         if s.revision() != revision {
-                            self.content.image_reselect = None;
-                            self.content.image_nudge_delta = [0.; 2];
-                            self.content.inserting_text = false;
-                            self.content.replacing_text = false;
-                            self.content.next_existing = None;
-                            self.content.add_after_existing = None;
-                            self.content.after_text = None;
-                            self.content.next_text = None;
-                            self.content.exit_text_tool = false;
+                            self.cancel_queued_edit(ctx, false);
                             self.status=Some(("The document changed during processing. Select the object again and retry.".into(),true));
                             continue;
                         }
@@ -1302,15 +1349,10 @@ impl Viewer {
                                 ));
                             }
                             Err(e) => {
-                                self.content.image_reselect = None;
-                                self.content.image_nudge_delta = [0.; 2];
-                                self.content.inserting_text = false;
-                                self.content.replacing_text = false;
-                                self.content.next_existing = None;
-                                self.content.add_after_existing = None;
-                                self.content.after_text = None;
-                                self.content.next_text = None;
-                                self.content.exit_text_tool = false;
+                                self.cancel_queued_edit(
+                                    ctx,
+                                    self.content.inserting_text || self.content.replacing_text,
+                                );
                                 self.status = Some((format!("{e:#}"), true));
                             }
                         }
@@ -1320,24 +1362,10 @@ impl Viewer {
                     if recognition.is_some() {
                         self.ocr_error = Some(e.clone());
                     }
-                    self.content.image_reselect = None;
-                    self.content.image_nudge_delta = [0.; 2];
-                    if let Some(draft) = &self.content.existing {
-                        if let Some(index) = self.tabs.iter().position(|t| t.id == draft.key.0) {
-                            self.active = index;
-                            self.home.visible = false;
-                            self.tabs[index].jump(draft.key.2);
-                        }
-                        self.content.image_mode = false;
-                        self.editor.mode = editing::Mode::Edit;
-                    }
-                    self.content.inserting_text = false;
-                    self.content.replacing_text = false;
-                    self.content.next_existing = None;
-                    self.content.add_after_existing = None;
-                    self.content.after_text = None;
-                    self.content.exit_text_tool = false;
-                    self.content.next_text = None;
+                    self.cancel_queued_edit(
+                        ctx,
+                        self.content.inserting_text || self.content.replacing_text,
+                    );
                     self.status = Some((e, true));
                 }
             }
@@ -1904,19 +1932,23 @@ impl Viewer {
         let wake = ctx.clone();
         std::thread::spawn(move || {
             let run = || -> Inspection {
-                let text = mypdf_milestone0::text_geometry::runs(&bytes, key.2 as u32 + 1)
-                    .map_err(|e| format!("{e:#}"));
-                let images =
-                    content::images(&bytes, key.2 as u32 + 1).map_err(|e| format!("{e:#}"));
-                let fields = forms::fields(&bytes).map_err(|e| format!("{e:#}"));
-                let designed =
-                    mypdf_milestone0::form_design::describe(&bytes).map_err(|e| format!("{e:#}"));
                 let mut guides = if want_guides {
                     mypdf_milestone0::form_detect::placement_guides(&bytes, key.2)
                         .unwrap_or_default()
                 } else {
                     Default::default()
                 };
+                let text = mypdf_milestone0::text_geometry::inspect(
+                    &bytes,
+                    key.2 as u32 + 1,
+                    (!want_guides).then_some(&mut guides.segments),
+                )
+                .map_err(|e| format!("{e:#}"));
+                let images =
+                    content::images(&bytes, key.2 as u32 + 1).map_err(|e| format!("{e:#}"));
+                let fields = forms::fields(&bytes).map_err(|e| format!("{e:#}"));
+                let designed =
+                    mypdf_milestone0::form_design::describe(&bytes).map_err(|e| format!("{e:#}"));
                 if want_guides && let Ok(runs) = &text {
                     for run in runs {
                         if let Some(layout) = &run.layout
@@ -2290,11 +2322,17 @@ impl Viewer {
     /// handle cancellation separately to preserve the active placement tool.
     fn text_edit_actions(&mut self, ui: &mut egui::Ui, enabled: bool) -> bool {
         let can_apply = self.content.existing.is_some() || !self.content.new_text.trim().is_empty();
+        let warning = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| self.content.text_warning(tab));
         let cancel = ui
             .horizontal(|ui| {
                 if ui
                     .add_enabled(
-                        enabled && can_apply,
+                        enabled
+                            && can_apply
+                            && !warning.is_some_and(overflow::Warning::blocks_commit),
                         ActionButton::new(Icon::Check, "Done").primary(),
                     )
                     .on_hover_text("Apply this edit to the page")
@@ -2307,12 +2345,16 @@ impl Viewer {
                     .clicked()
             })
             .inner;
-        ui.label(
-            RichText::new("Drag to move · Shift-drag to select")
-                .size(12.)
-                .color(theme::muted()),
-        )
-        .on_hover_text("Drag a side handle to change the width. Height follows the text.");
+        if let Some(warning) = warning {
+            self.overflow_hint(ui, warning, enabled);
+        } else {
+            ui.label(
+                RichText::new("Drag to move · Shift-drag to select")
+                    .size(12.)
+                    .color(theme::muted()),
+            )
+            .on_hover_text("Drag a side handle to wrap at a new width. Font sizes stay the same.");
+        }
         ui.separator();
         cancel
     }
@@ -2577,7 +2619,17 @@ impl Viewer {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
-        self.content.sync_new_styles();
+        if self.blocked_by_overflow(index, ctx) {
+            return;
+        }
+        // A keyboard commit can precede the next canvas layout.
+        if let Some(fit) = &self.content.new_fit
+            && let Some(size) = self.tabs[index].pages.get(page)
+        {
+            self.content.new_rect[3] = self.content.new_rect[3]
+                .max(fit.height)
+                .min(size.height - self.content.new_rect[1]);
+        }
         let edit = Edit::AddText {
             spans: self.content.new_spans.clone(),
             page: page as u32 + 1,
@@ -3009,10 +3061,16 @@ impl Viewer {
         if let Some(draft) = &mut self.content.existing {
             draft.fit_transformed_text(ctx);
         }
-        let Some(draft) = self.content.existing.clone() else {
+        let Some(draft) = &self.content.existing else {
             return;
         };
         let Some(index) = self.tabs.iter().position(|t| t.id == draft.key.0) else {
+            return;
+        };
+        if self.blocked_by_overflow(index, ctx) {
+            return;
+        }
+        let Some(mut draft) = self.content.existing.clone() else {
             return;
         };
         let tab = &mut self.tabs[index];
@@ -3031,6 +3089,18 @@ impl Viewer {
         if draft.changed() {
             match draft.target {
                 InlineTarget::Block(block) => {
+                    // Include the writer's last line, but don't export extra
+                    // caret padding beyond the page after a successful fit.
+                    if block.rotation == 0.
+                        && block.needs_layout(draft.text != draft.original, draft.rect)
+                        && block.transformed.as_ref().is_none_or(|a| !a.flip_y)
+                        && let Some(fit) = &block.fit
+                        && let Some(size) = tab.pages.get(draft.key.2)
+                    {
+                        draft.rect[3] = draft.rect[3]
+                            .max(draft.rect[1] + fit.height)
+                            .min(size.height);
+                    }
                     let previous = self.active;
                     self.active = index;
                     self.content_change(
@@ -3439,37 +3509,46 @@ fn line_at(clicked: InlineText, candidates: &[InlineText], page: PageSize) -> In
 
 fn same_text_baseline(a: &InlineText, b: &InlineText) -> bool {
     if let (Some(a_layout), Some(b_layout)) = (&a.geometry, &b.geometry) {
-        let direction = a_layout.direction;
-        let parallel = direction[0] * b_layout.direction[0] + direction[1] * b_layout.direction[1];
-        let dx = b_layout.origin[0] - a_layout.origin[0];
-        let dy = b_layout.origin[1] - a_layout.origin[1];
-        // A shaper can position two nonspacing marks on opposite sides of
-        // the same baseline. Each can be a quarter em from its base. Allow
-        // their combined offset only within one marked-content span.
-        let mark = |run: &document::RunLayout| {
-            run.origin == run.end
-                && !run.text.is_empty()
-                && run
-                    .text
-                    .chars()
-                    .all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
-        };
-        let paired_marks = mark(a_layout)
-            && mark(b_layout)
-            && a_layout
-                .actual_text
-                .as_ref()
-                .zip(b_layout.actual_text.as_ref())
-                .is_some_and(|(x, y)| std::sync::Arc::ptr_eq(x, y));
-        let tolerance = if paired_marks { 0.5 } else { 0.25 };
-        parallel > 0.99
-            && (dx * direction[1] - dy * direction[0]).abs() < a.size.min(b.size) * tolerance
+        same_run_baseline(a_layout, a.size, b_layout, b.size)
     } else {
         // Missing font metrics: require strong vertical overlap, never infer a
         // paragraph from similar font sizes or left edges.
         let overlap = a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]);
         overlap > (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]) * 0.6
     }
+}
+
+fn same_run_baseline(
+    a_layout: &document::RunLayout,
+    a_size: f32,
+    b_layout: &document::RunLayout,
+    b_size: f32,
+) -> bool {
+    let direction = a_layout.direction;
+    let parallel = direction[0] * b_layout.direction[0] + direction[1] * b_layout.direction[1];
+    let dx = b_layout.origin[0] - a_layout.origin[0];
+    let dy = b_layout.origin[1] - a_layout.origin[1];
+    // A shaper can position two nonspacing marks on opposite sides of
+    // the same baseline. Each can be a quarter em from its base. Allow
+    // their combined offset only within one marked-content span.
+    let mark = |run: &document::RunLayout| {
+        run.origin == run.end
+            && !run.text.is_empty()
+            && run
+                .text
+                .chars()
+                .all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
+    };
+    let paired_marks = mark(a_layout)
+        && mark(b_layout)
+        && a_layout
+            .actual_text
+            .as_ref()
+            .zip(b_layout.actual_text.as_ref())
+            .is_some_and(|(x, y)| std::sync::Arc::ptr_eq(x, y));
+    let tolerance = if paired_marks { 0.5 } else { 0.25 };
+    parallel > 0.99
+        && (dx * direction[1] - dy * direction[0]).abs() < a_size.min(b_size) * tolerance
 }
 
 fn selected_block(
@@ -3895,17 +3974,7 @@ fn cached_text_height(
             || fit.spans != spans
             || (fit.width - width).abs() > 0.001
     }) {
-        *cache = Some(TextFit {
-            text: text.into(),
-            spans: spans.to_vec(),
-            width,
-            origins: origins.to_vec(),
-            height: mypdf_milestone0::rich_text::required_positioned_height(
-                text, width, spans, origins,
-            )
-            .unwrap_or(0.),
-            layout: None,
-        });
+        *cache = Some(TextFit::measure(text, width, spans, origins, cache.take()));
     }
     cache.as_ref().map_or(0., |fit| fit.height)
 }
@@ -4062,6 +4131,7 @@ fn paint_text_bounds(
     a: &mypdf_milestone0::annotations::Annotation,
     page: Rect,
     scale: f32,
+    color: Color32,
 ) {
     let [x, y, r, b] = a.rect;
     let points = [[x, y], [r, y], [r, b], [x, b], [x, y]].map(|p| {
@@ -4070,7 +4140,7 @@ fn paint_text_bounds(
     });
     painter.extend(egui::Shape::dashed_line(
         &points,
-        Stroke::new(1., theme::accent()),
+        Stroke::new(1., color),
         5.,
         4.,
     ));
@@ -4329,16 +4399,14 @@ fn moved_text_rect(original: [f32; 4], delta: egui::Vec2, page: PageSize) -> [f3
 fn open_text_at(state: &mut ContentState, tab: &Tab, page: usize, point: [f32; 2], scale: f32) {
     let Some(session) = &tab.session else { return };
     let key = (tab.id, session.revision(), page);
-    let candidates = context::candidates(state, tab, page);
-    if let Some(draft) = candidates.iter().rev().find(|draft| {
-        Rect::from_min_max(
-            pos2(draft.bounds()[0], draft.bounds()[1]),
-            pos2(draft.bounds()[2], draft.bounds()[3]),
-        )
-        .expand(3. / scale)
-        .contains(pos2(point[0], point[1]))
+    let hits = context::text_hits(key, state.inspection.as_ref(), &session.annotations);
+    if let Some(hit) = hits.rev().find(|hit| {
+        let [left, top, right, bottom] = hit.bounds();
+        Rect::from_min_max(pos2(left, top), pos2(right, bottom))
+            .expand(3. / scale)
+            .contains(pos2(point[0], point[1]))
     }) {
-        state.existing = Some(line_at(draft.clone(), &candidates, tab.pages[page]));
+        state.existing = Some(hit.line(key, state.inspection.as_ref(), tab.pages[page]));
         state.image_mode = false;
         state.show_text_inspector = true;
         state.pending_text_hit = None;
@@ -4378,13 +4446,6 @@ fn existing_overlay(
             || ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
                 && ui.data(|data| data.get_temp::<TextBodyGesture>(body_move_id).is_none())
     });
-    // Keystrokes and a captured drag only affect the open draft. Building
-    // candidates would clone every text run and its glyph data on the page.
-    let candidates = if needs_hit_test {
-        context::candidates(state, tab, page)
-    } else {
-        Vec::new()
-    };
     if let Some((pending_key, point)) = state.pending_text_hit
         && pending_key == key
         && state
@@ -4401,6 +4462,11 @@ fn existing_overlay(
             open_text_at(state, tab, page, point, scale);
         }
     }
+    // Keystrokes and a captured drag only affect the open draft.
+    let candidates = needs_hit_test
+        .then(|| context::text_hits(key, state.inspection.as_ref(), &session.annotations))
+        .into_iter()
+        .flatten();
     // Dragging across the page selects an area directly.
     let background = ui.interact(
         page_rect,
@@ -4419,7 +4485,7 @@ fn existing_overlay(
             }))
         && (state.area_mode
             || !candidates
-                .iter()
+                .clone()
                 .any(|d| screen(d.bounds()).expand(3.).contains(origin)))
         && (state.area_mode
             || state.existing.as_ref().is_none_or(|draft| {
@@ -4465,30 +4531,31 @@ fn existing_overlay(
                 Stroke::new(1., theme::accent()),
                 egui::StrokeKind::Inside,
             );
-            let selected: Vec<_> = candidates
-                .into_iter()
-                .filter(|d| r.contains(screen(d.bounds()).center()))
-                .collect();
-            for item in &selected {
-                painter.rect_filled(
-                    screen(item.bounds()).expand(2.),
-                    1.,
-                    theme::accent().gamma_multiply(0.17),
-                );
+            let released = background.drag_stopped() || ui.input(|i| i.pointer.primary_released());
+            let mut selected = Vec::new();
+            let mut bytes = 0;
+            for hit in candidates {
+                let bounds = screen(hit.bounds());
+                if !r.contains(bounds.center()) {
+                    continue;
+                }
+                painter.rect_filled(bounds.expand(2.), 1., theme::accent().gamma_multiply(0.17));
+                if released {
+                    bytes += hit.label().len() + 1;
+                    selected.push(hit);
+                }
             }
-            if background.drag_stopped() || ui.input(|i| i.pointer.primary_released()) {
+            if released {
                 let a = (r.min - page_rect.min) / scale;
                 let b = (r.max - page_rect.min) / scale;
                 state.table_selection = Some((key, [a.x, a.y, b.x, b.y]));
-                if selected.len() > 2000
-                    || selected.iter().map(|d| d.text.len() + 1).sum::<usize>() > 32_768
-                {
+                if selected.len() > 2000 || bytes > 32_768 {
                     state.selection_hint = Some(
                         "Select a smaller block (up to 2,000 objects or 32 KB of text).".into(),
                     );
                 } else {
-                    state.existing =
-                        selected_block(selected, [a.x, a.y, b.x, b.y], tab.pages[page]);
+                    let drafts = selected.into_iter().map(|hit| hit.draft(key)).collect();
+                    state.existing = selected_block(drafts, [a.x, a.y, b.x, b.y], tab.pages[page]);
                     if state.existing.is_none() {
                         state.selection_hint = Some("No supported text block in that area. Select horizontal text; rotated text can be edited one run at a time. Scanned text needs OCR.".into());
                     }
@@ -4513,30 +4580,42 @@ fn existing_overlay(
         );
     }
     let mut clicked = None;
-    for (i, draft) in candidates.iter().enumerate() {
-        if let Some(active) = state.existing.as_ref().filter(|e| e.key == key)
-            && let InlineTarget::Block(block) = &active.target
-            && (screen(active.bounds()).intersects(screen(draft.bounds()))
-                || match &draft.target {
-                    InlineTarget::Run(i) => {
-                        block.selection.runs.iter().any(|(ordinal, _)| ordinal == i)
-                    }
-                    InlineTarget::Annotation(id) => {
-                        block.selection.annotations.iter().any(|(key, _)| key == id)
-                    }
-                    InlineTarget::Block(_) => true,
+    let active_block = state
+        .existing
+        .as_ref()
+        .filter(|e| e.key == key && needs_hit_test)
+        .and_then(|active| {
+            let InlineTarget::Block(block) = &active.target else {
+                return None;
+            };
+            Some((screen(active.bounds()), block))
+        });
+    let visible = page_rect.intersect(ui.clip_rect());
+    let shift = ui.input(|i| i.modifiers.shift);
+    for (i, hit) in candidates.enumerate() {
+        let bounds = screen(hit.bounds());
+        let r = bounds.expand(3.).intersect(page_rect);
+        // Enumerate before clipping to keep IDs stable while scrolling.
+        if !r.is_positive() || !visible.intersects(r) {
+            continue;
+        }
+        if let Some((active_bounds, block)) = active_block
+            && (active_bounds.intersects(bounds)
+                || match hit {
+                    context::TextHit::Run(i, ..) => block
+                        .selection
+                        .runs
+                        .iter()
+                        .any(|(ordinal, _)| *ordinal == i),
+                    context::TextHit::Layer(_) => true,
                 })
         {
             continue;
         }
-        let r = screen(draft.bounds()).expand(3.).intersect(page_rect);
-        if !r.is_positive() {
-            continue;
-        }
-        if state
-            .existing
-            .as_ref()
-            .is_some_and(|e| e.key.0 == tab.id && e.key.2 == page && e.target == draft.target)
+        if let context::TextHit::Run(ordinal, ..) = hit
+            && state.existing.as_ref().is_some_and(|e| {
+                e.key.0 == tab.id && e.key.2 == page && e.target == InlineTarget::Run(ordinal)
+            })
         {
             continue;
         }
@@ -4546,7 +4625,7 @@ fn existing_overlay(
                 egui::Id::new((tab.id, page, "existing_text", i)),
                 egui::Sense::click_and_drag(),
             )
-            .on_hover_cursor(if ui.input(|i| i.modifiers.shift) {
+            .on_hover_cursor(if shift {
                 egui::CursorIcon::Text
             } else {
                 egui::CursorIcon::Grab
@@ -4557,7 +4636,7 @@ fn existing_overlay(
                 !state.busy,
                 format!(
                     "Edit text: {}",
-                    draft.original.chars().take(64).collect::<String>()
+                    hit.label().chars().take(64).collect::<String>()
                 ),
             )
         });
@@ -4577,16 +4656,16 @@ fn existing_overlay(
             })
         });
         if (response.clicked() || body_drag) && !state.busy {
-            clicked = Some(line_at(draft.clone(), &candidates, tab.pages[page]));
+            clicked = Some(hit);
         }
     }
-    if let Some(draft) = clicked {
+    if let Some(hit) = clicked {
         if state.existing.is_some() {
             state.new_commit = true;
             // The first outside click only finishes the current editor.
             state.next_existing = None;
         } else {
-            state.existing = Some(draft);
+            state.existing = Some(hit.line(key, state.inspection.as_ref(), tab.pages[page]));
             state.image_mode = false;
             state.show_text_inspector = true;
         }
@@ -4856,7 +4935,7 @@ fn existing_overlay(
             }
         }
         if !state.hide_guides {
-            paint_text_bounds(&painter, &a, page_rect, scale);
+            paint_text_bounds(&painter, &a, page_rect, scale, state.text_outline(tab));
         }
         if width_hover {
             ui.ctx().set_cursor_icon(text_width_cursor(a.rotation));
@@ -5000,27 +5079,17 @@ fn existing_overlay(
             if let InlineTarget::Block(b) = &mut draft.target
                 && b.preserve_layout
                 && (response.changed()
-                    || draft.text != draft.original
                     || resizing
-                    || b.fit.is_some()
-                    || b.spans != b.initial_spans
-                    || b.layout != b.initial_layout
-                    || ((draft.rect[2] - draft.rect[0]) - (b.initial.3 - b.initial_origin[0]))
-                        .abs()
-                        > 0.001)
+                    || b.needs_layout(draft.text != draft.original, draft.rect))
             {
                 // Retained paragraph gaps and indentation also contribute to height.
-                let pdf_height = if shaped_height > 0. {
-                    shaped_height
-                } else {
-                    cached_text_height(
-                        &mut b.fit,
-                        &draft.text,
-                        &b.spans,
-                        draft.rect[2] - draft.rect[0],
-                        &b.layout,
-                    )
-                };
+                let pdf_height = shaped_height.max(cached_text_height(
+                    &mut b.fit,
+                    &draft.text,
+                    &b.spans,
+                    draft.rect[2] - draft.rect[0],
+                    &b.layout,
+                ));
                 let height = text_layout_height(&output.galley, scale, draft.size)
                     .max(output.galley.size().y / scale + draft.size * 0.3)
                     .max(pdf_height);
@@ -5051,7 +5120,7 @@ fn existing_overlay(
         && !state.hide_guides
         && let Some(a) = draft.layer_preview()
     {
-        paint_text_bounds(&painter, &a, page_rect, scale);
+        paint_text_bounds(&painter, &a, page_rect, scale, state.text_outline(tab));
     }
 }
 
@@ -5439,7 +5508,7 @@ pub(super) fn overlay(
             // so the border follows new/deleted lines immediately.
             let r = Rect::from_min_size(r.min, vec2(w, state.new_rect[3]) * scale);
             if !state.hide_guides {
-                ui::dashed_rect(&painter, r.expand(2.), theme::accent());
+                ui::dashed_rect(&painter, r.expand(2.), state.text_outline(tab));
             }
             if width_hover {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -7893,6 +7962,52 @@ mod tests {
     }
 
     #[test]
+    fn zoomed_text_hit_preserves_the_full_line_and_source_ordinals() {
+        let (mut app, ctx, source) = keyboard_fixture();
+        let tab = &app.tabs[0];
+        let key = (tab.id, tab.session.as_ref().unwrap().revision(), 0);
+        let mut left = mypdf_milestone0::text_geometry::runs(&source, 1)
+            .unwrap()
+            .remove(0);
+        let rect = left.rect.unwrap();
+        let mut missing = left.clone();
+        missing.rect = None;
+        let mut right = left.clone();
+        let delta = rect[2] - rect[0] + 4.;
+        right.rect = Some([rect[0] + delta, rect[1], rect[2] + delta, rect[3]]);
+        let layout = right.layout.as_mut().unwrap();
+        layout.origin[0] += delta;
+        layout.end[0] += delta;
+        left.color = [0.7, 0., 0.];
+        app.content.inspection = Some(Inspection {
+            key,
+            guides: Default::default(),
+            text: Ok(vec![missing, left, right]),
+            images: Ok(vec![]),
+            fields: Ok(vec![]),
+            designed: Ok(vec![]),
+        });
+        // Move the left fragment and its three-point hit margin off screen.
+        let page = Rect::from_min_size(pos2(-rect[2] * 2. - 16., 0.), vec2(800., 1000.));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                existing_overlay(&mut app.content, tab, ui, 0, page, 2.);
+            });
+        });
+        let id = |i: usize| egui::Id::new((tab.id, 0_usize, "existing_text", i));
+        assert!(ctx.read_response(id(0)).is_none());
+        let point = (ctx.read_response(id(1)).unwrap().rect.center() - page.min) / 2.;
+        open_text_at(&mut app.content, tab, 0, [point.x, point.y], 2.);
+        let selected = app.content.existing.as_ref().unwrap();
+        let InlineTarget::Block(block) = &selected.target else {
+            panic!()
+        };
+        let ordinals: Vec<_> = block.selection.runs.iter().map(|(i, _)| *i).collect();
+        assert_eq!(ordinals, [1, 2]);
+        assert!(!selected.changed());
+    }
+
+    #[test]
     fn clicking_a_line_never_includes_neighboring_lines_or_columns() {
         let item = |index, text: &str, rect: [f32; 4], font: &str, color| InlineText {
             key: (1, 0, 0),
@@ -8292,9 +8407,19 @@ mod tests {
             .unwrap()
             .rect
             .center();
-        let old = app.content.existing.as_ref().unwrap().rect;
+        let draft = app.content.existing.as_ref().unwrap();
+        let old = draft.rect;
+        let InlineTarget::Block(block) = &draft.target else {
+            panic!()
+        };
+        let styles = block.spans.clone();
         drag(&mut app, handle, handle + vec2(45., 35.));
-        assert!(app.content.existing.as_ref().unwrap().rect[2] > old[2]);
+        let resized = app.content.existing.as_ref().unwrap();
+        assert!(resized.rect[2] > old[2]);
+        let InlineTarget::Block(block) = &resized.target else {
+            panic!()
+        };
+        assert_eq!(block.spans, styles, "resizing changed the text style");
         frame(
             &mut app,
             vec![key(egui::Key::Enter, egui::Modifiers::COMMAND)],
@@ -9026,6 +9151,7 @@ mod tests {
         run(&mut app, vec![]);
         let height = app.content.new_rect[3];
         assert!(height < 80., "unused vertical space is removed");
+        let font = (app.content.new_size, app.content.new_spans.clone());
         let handle_id = egui::Id::new((app.tabs[0].id, 0_usize, "resize_text_block")).with(1_usize);
         let handle = ctx.read_response(handle_id).unwrap().rect.center();
         run(&mut app, vec![egui::Event::PointerMoved(handle)]);
@@ -9042,6 +9168,7 @@ mod tests {
         );
         run(&mut app, vec![button(handle + vec2(40., 90.), false)]);
         assert_eq!(app.content.new_rect, [40., 60., 240., height]);
+        assert_eq!((app.content.new_size, app.content.new_spans.clone()), font);
         let inside = pos2(150., 80. + height / 2.);
         run(&mut app, vec![egui::Event::PointerMoved(inside)]);
         run(&mut app, vec![button(inside, true)]);
@@ -9067,6 +9194,271 @@ mod tests {
             [75., 105., 240., height],
             "deleting lines shrinks the box without moving it"
         );
+    }
+
+    #[test]
+    fn overflow_fit_button_is_optional_and_done_commits_only_the_current_page() {
+        use super::super::tests::{click_event, test_button_center};
+        use mypdf_milestone0::{annotations::Session, pages};
+        let (mut app, ctx, source) = keyboard_fixture();
+        let pdf = pages::apply(
+            &source,
+            &pages::Operation::InsertPdf {
+                at: 1,
+                bytes: source.clone(),
+            },
+        )
+        .unwrap();
+        app.tabs[0].session = Some(Session::new(pdf.clone().into(), vec![], true));
+        app.tabs[0].pages = vec![app.tabs[0].pages[0]; 2];
+        app.content.add_target = Some((app.tabs[0].id, 0));
+        app.content.new_placed = true;
+        app.content.new_text = "First line\nLast line".into();
+        app.content.new_size = 20.;
+        app.content.new_rect = [40., 468., 180., 32.];
+        ctx.enable_accesskit();
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1000., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.new_text_panel(ctx),
+            )
+        };
+        frame(&mut app, vec![]);
+        let out = frame(&mut app, vec![]);
+        let fit = test_button_center(&out, "Fit font");
+        assert_eq!(app.content.new_size, 20.);
+        assert_eq!(
+            app.content.text_warning(&app.tabs[0]),
+            Some(overflow::Warning::Page)
+        );
+        app.editor.mode = editing::Mode::Read;
+        app.inspector = false;
+        app.tabs[0].jump = None;
+        app.request_close(None, &ctx);
+        assert!(!app.content.busy && app.content.new_placed);
+        assert_eq!(app.content.new_text, "First line\nLast line");
+        assert!(app.editor.mode == editing::Mode::Edit && app.inspector);
+        assert!(app.content.after_text.is_none() && app.close_intent.is_none());
+        assert!(app.tabs[0].jump.is_none());
+        for down in [true, false] {
+            frame(&mut app, click_event(fit, down));
+        }
+        let out = frame(&mut app, vec![]);
+        assert!(
+            (12.2..=12.3).contains(&app.content.new_size),
+            "{}",
+            app.content.new_size
+        );
+        assert!(app.content.text_warning(&app.tabs[0]).is_none());
+        assert_eq!(app.content.text_defaults().size, 20.);
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().source.as_ref(), pdf);
+        let done = test_button_center(&out, "Done");
+        for down in [true, false] {
+            frame(&mut app, click_event(done, down));
+        }
+        app.finish_new_text(&ctx);
+        keyboard_wait(&mut app, &ctx);
+        assert!(!app.content.new_placed, "{:?}", app.status);
+        assert!(app.close_intent.is_none() && !app.exit_approved);
+        assert_eq!(app.content.new_size, 20.);
+        let session = app.tabs[0].session.as_mut().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recovery");
+        let path = dir.path().join("fitted.pdf");
+        let bytes = session.snapshot_bytes().unwrap();
+        mypdf_milestone0::recovery::Store::new(&root)
+            .unwrap()
+            .write(1, path.clone(), session.revision(), 0, &bytes)
+            .unwrap();
+        let mut reopened = mypdf_milestone0::recovery::Store::new(&root).unwrap();
+        let (entries, warnings) = reopened.scan().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(warnings.is_empty());
+        assert_eq!(reopened.read(&entries[0]).unwrap(), bytes);
+        mypdf_milestone0::write_new(&path, &bytes).unwrap();
+        let saved = lopdf::Document::load(&path).unwrap();
+        let first = saved.extract_text(&[1]).unwrap();
+        assert!(
+            first.contains("First line")
+                && first.contains("Last line")
+                && first.contains("Original words"),
+            "{first}"
+        );
+        assert_eq!(saved.get_pages().len(), 2);
+        let original = lopdf::Document::load_mem(&pdf).unwrap();
+        assert_eq!(
+            saved.get_page_content(saved.get_pages()[&2]),
+            original.get_page_content(original.get_pages()[&2])
+        );
+        session.undo();
+        assert_eq!(session.source.as_ref(), pdf);
+    }
+
+    #[test]
+    fn overflow_existing_text_resize_preserves_styles_and_ignores_its_source() {
+        let (mut app, ctx, source) = keyboard_fixture();
+        let run = keyboard_run(&app, &source);
+        let mut draft = line_at(run, &[], app.tabs[0].pages[0]);
+        let InlineTarget::Block(b) = &mut draft.target else {
+            panic!()
+        };
+        let mut second = b.spans[0].clone();
+        b.spans[0].range.end = 9;
+        second.range.start = 9;
+        second.size = 12.;
+        second.color = [0., 0., 0.8];
+        b.spans.push(second);
+        let spans = b.spans.clone();
+        app.content.inspection = Some(Inspection {
+            key: draft.key,
+            guides: Default::default(),
+            text: Ok(mypdf_milestone0::text_geometry::runs(&source, 1).unwrap()),
+            images: Ok(vec![]),
+            fields: Ok(vec![]),
+            designed: Ok(vec![]),
+        });
+        let top = draft.rect[1];
+        draft.rect[2] = draft.rect[0] + 210.;
+        app.content.existing = Some(draft);
+        assert_eq!(app.content.text_warning(&app.tabs[0]), None);
+        app.content
+            .inspection
+            .as_mut()
+            .unwrap()
+            .guides
+            .segments
+            .push([20., top + 28., 360., top + 28.]);
+        let draft = app.content.existing.as_mut().unwrap();
+        draft.rect[2] = draft.rect[0] + 75.;
+        assert_eq!(
+            app.content.text_warning(&app.tabs[0]),
+            Some(overflow::Warning::Border)
+        );
+        let draft = app.content.existing.as_ref().unwrap();
+        let InlineTarget::Block(b) = &draft.target else {
+            panic!()
+        };
+        assert_eq!(b.spans, spans);
+        assert!(app.content.fit_font(&app.tabs[0]));
+        assert_eq!(app.content.text_warning(&app.tabs[0]), None);
+        let draft = app.content.existing.as_ref().unwrap();
+        let InlineTarget::Block(b) = &draft.target else {
+            panic!()
+        };
+        assert_eq!(b.spans[1].color, spans[1].color);
+        assert!(b.spans[0].size < spans[0].size);
+        assert!((b.spans[1].size / b.spans[0].size - 0.75).abs() < 0.001);
+        assert_eq!(draft.rect[1], top);
+        app.content.new_commit = true;
+        app.finish_new_text(&ctx);
+        keyboard_wait(&mut app, &ctx);
+        assert!(app.content.existing.is_none(), "{:?}", app.status);
+        let doc = lopdf::Document::load_mem(&app.tabs[0].session.as_ref().unwrap().source).unwrap();
+        let text = doc.extract_text(&[1]).unwrap();
+        assert!(
+            text.contains("Original") && text.contains("words"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn overflow_follows_text_ink_and_ignores_backgrounds_and_stale_inspections() {
+        use form_design::{FieldType, Properties};
+        use overflow::Warning;
+        let (mut app, _ctx, source) = keyboard_fixture();
+        let tab = &app.tabs[0];
+        let state = &mut app.content;
+        let (form, _) = form_design::add(
+            &source,
+            0,
+            [30., 290., 140., 330.],
+            FieldType::Text,
+            &Properties::new(FieldType::Text, "Comment"),
+        )
+        .unwrap();
+        let image = |rect| content::ImageObject {
+            index: 0,
+            name: "Picture".into(),
+            pixels: [100, 100],
+            rect,
+            matrix: [100., 0., 0., 100., 0., 0.],
+        };
+        state.add_target = Some((tab.id, 0));
+        state.new_placed = true;
+        state.new_text = "Short".into();
+        state.new_size = 14.;
+        state.new_rect = [40., 60., 300., 20.];
+        assert_eq!(state.text_warning(tab), None);
+        let key = (tab.id, tab.session.as_ref().unwrap().revision(), 0);
+        state.inspection = Some(Inspection {
+            key,
+            guides: Default::default(),
+            text: Ok(mypdf_milestone0::text_geometry::runs(&source, 1).unwrap()),
+            images: Ok(vec![
+                image([0., 0., 400., 500.]),
+                image([280., 150., 360., 230.]),
+            ]),
+            fields: Ok(forms::fields(&form).unwrap()),
+            designed: Ok(vec![]),
+        });
+        assert_eq!(state.text_warning(tab), Some(Warning::Text));
+        state.new_rect[1] = 170.;
+        assert_eq!(
+            state.text_warning(tab),
+            None,
+            "unused width in a second column"
+        );
+        state.new_alignment = Alignment::Right;
+        assert_eq!(state.text_warning(tab), Some(Warning::Image));
+        state.new_alignment = Alignment::Left;
+        state.new_rect[1] = 300.;
+        assert_eq!(state.text_warning(tab), Some(Warning::Field));
+        state.inspection.as_mut().unwrap().key.1 += 1;
+        assert_eq!(state.text_warning(tab), None);
+    }
+
+    #[test]
+    fn overflow_handles_wide_glyphs_and_keeps_an_impossible_draft_intact() {
+        use overflow::Warning;
+        let (mut app, _ctx, _) = keyboard_fixture();
+        let tab = &app.tabs[0];
+        let state = &mut app.content;
+        state.add_target = Some((tab.id, 0));
+        state.new_placed = true;
+        state.new_size = 72.;
+        state.new_text = "W".into();
+        state.new_rect = [40., 100., 10., 95.];
+        assert_eq!(state.text_warning(tab), Some(Warning::Character));
+        assert!(state.fit_font(tab));
+        assert_eq!(state.text_warning(tab), None);
+        assert!((4.0..72.0).contains(&state.new_size));
+        assert_eq!(state.next_text_size(), 72.);
+        state.new_rect[1] = 499.;
+        let before = (
+            state.new_text.clone(),
+            state.new_size,
+            state.new_spans.clone(),
+            state.new_rect,
+        );
+        assert_eq!(state.text_warning(tab), Some(Warning::Page));
+        assert!(!state.fit_font(tab));
+        assert_eq!(
+            (
+                state.new_text.clone(),
+                state.new_size,
+                state.new_spans.clone(),
+                state.new_rect
+            ),
+            before
+        );
+        state.new_size = 18.;
+        state.clear_new_text();
+        assert_eq!(state.new_size, 18.);
+        assert!(state.fitted_size.is_none());
     }
 
     fn keyboard_fixture() -> (Viewer, egui::Context, Vec<u8>) {

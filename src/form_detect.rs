@@ -26,7 +26,7 @@ pub struct Suggestion {
 
 /// Lines and boxes drawn on a page, in displayed coordinates.
 #[derive(Default)]
-struct Shapes {
+pub(crate) struct Shapes {
     lines: Vec<Rect>,
     verticals: Vec<Rect>,
     boxes: Vec<Rect>,
@@ -245,42 +245,14 @@ pub struct PageGuides {
     pub xs: Vec<f32>,
     pub ys: Vec<f32>,
     pub baselines: Vec<f32>,
+    /// Actual extents matter when checking for collisions across columns.
+    pub segments: Vec<[f32; 4]>,
 }
 /// Visible axis-aligned border segments in displayed page coordinates.
 pub(crate) fn border_segments(bytes: &[u8], page_index: usize) -> Result<Vec<[f32; 4]>> {
-    let pdf = Pdf::new(bytes.to_vec()).map_err(|e| anyhow::anyhow!("Could not read PDF: {e:?}"))?;
-    let page = pdf
-        .pages()
-        .get(page_index)
-        .ok_or_else(|| anyhow::anyhow!("Page not found"))?;
-    let (w, h) = page.render_dimensions();
-    let cache = interpret::InterpreterCache::new();
-    let mut shapes = Shapes::default();
-    let mut context = interpret::Context::new(
-        page.initial_transform(true).to_kurbo(),
-        Rect::new(0., 0., w as f64, h as f64),
-        &cache,
-        page.xref(),
-        crate::render_fonts::settings(),
-    );
-    interpret::interpret_page(page, &mut context, &mut shapes);
-    let mut result = Vec::new();
-    for r in shapes.lines {
-        let y = ((r.y0 + r.y1) / 2.) as f32;
-        result.push([r.x0 as f32, y, r.x1 as f32, y]);
-    }
-    for r in shapes.verticals {
-        let x = ((r.x0 + r.x1) / 2.) as f32;
-        result.push([x, r.y0 as f32, x, r.y1 as f32]);
-    }
-    for r in shapes.boxes {
-        let [l, t, r, b] = [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32];
-        result.extend([[l, t, r, t], [l, b, r, b], [l, t, l, b], [r, t, r, b]]);
-    }
-    result.truncate(4000);
-    Ok(result)
+    Ok(page_shapes(bytes, page_index)?.segments())
 }
-pub fn placement_guides(bytes: &[u8], page_index: usize) -> Result<PageGuides> {
+fn page_shapes(bytes: &[u8], page_index: usize) -> Result<Shapes> {
     let pdf = Pdf::new(bytes.to_vec()).map_err(|e| anyhow::anyhow!("Could not read PDF: {e:?}"))?;
     let page = pdf
         .pages()
@@ -297,17 +269,42 @@ pub fn placement_guides(bytes: &[u8], page_index: usize) -> Result<PageGuides> {
         crate::render_fonts::settings(),
     );
     interpret::interpret_page(page, &mut context, &mut shapes);
+    Ok(shapes)
+}
+impl Shapes {
+    pub(crate) fn segments(self) -> Vec<[f32; 4]> {
+        let mut result = Vec::new();
+        for r in self.lines {
+            let y = ((r.y0 + r.y1) / 2.) as f32;
+            result.push([r.x0 as f32, y, r.x1 as f32, y]);
+        }
+        for r in self.verticals {
+            let x = ((r.x0 + r.x1) / 2.) as f32;
+            result.push([x, r.y0 as f32, x, r.y1 as f32]);
+        }
+        for r in self.boxes {
+            let [l, t, r, b] = [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32];
+            result.extend([[l, t, r, t], [l, b, r, b], [l, t, l, b], [r, t, r, b]]);
+        }
+        result.truncate(4000);
+        result
+    }
+}
+
+pub fn placement_guides(bytes: &[u8], page_index: usize) -> Result<PageGuides> {
+    let shapes = page_shapes(bytes, page_index)?;
     let mut guides = PageGuides::default();
-    for r in shapes.lines {
+    for r in &shapes.lines {
         guides.ys.push(((r.y0 + r.y1) / 2.) as f32);
     }
-    for r in shapes.verticals {
+    for r in &shapes.verticals {
         guides.xs.push(((r.x0 + r.x1) / 2.) as f32);
     }
-    for r in shapes.boxes {
+    for r in &shapes.boxes {
         guides.xs.extend([r.x0 as f32, r.x1 as f32]);
         guides.ys.extend([r.y0 as f32, r.y1 as f32]);
     }
+    guides.segments = shapes.segments();
     for values in [&mut guides.xs, &mut guides.ys] {
         values.retain(|v| v.is_finite());
         values.sort_by(f32::total_cmp);
@@ -605,6 +602,17 @@ mod guide_tests {
         }
         for y in [150., 350.] {
             assert!(guides.ys.iter().any(|v| (*v - y).abs() < 0.1));
+        }
+        // Editing needs the real extents even when layout guides are off.
+        // Exercise both the blank table and the shared text inspection pass.
+        for source in [
+            bytes.clone(),
+            crate::content::add_text(&bytes, 1, "Heading", [20., 20., 180., 35.], 14., [0.; 3])?,
+        ] {
+            let mut edges = Vec::new();
+            let runs = crate::text_geometry::inspect(&source, 1, Some(&mut edges))?;
+            assert_eq!(edges, guides.segments);
+            assert_eq!(runs.len(), crate::text_geometry::runs(&source, 1)?.len());
         }
         doc.get_dictionary_mut(page)?.set("Rotate", 90);
         let rotated = super::placement_guides(&crate::content::serialize(&mut doc)?, 0)?;

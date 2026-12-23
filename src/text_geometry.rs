@@ -16,11 +16,30 @@ use lopdf::{
 use std::collections::HashMap;
 
 pub fn runs(bytes: &[u8], page: u32) -> Result<Vec<crate::document::TextRun>> {
+    inspect(bytes, page, None)
+}
+
+/// Collect page-level table edges in the same pass that locates editable
+/// glyphs. Callers only needing text pay no extra path interpretation cost.
+pub fn inspect(
+    bytes: &[u8],
+    page: u32,
+    borders: Option<&mut Vec<[f32; 4]>>,
+) -> Result<Vec<crate::document::TextRun>> {
     let mut doc = lopdf::Document::load_mem(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
     let source = doc.get_and_decode_page_content(id)?;
     let mut runs = crate::document::text_runs_from(&doc, id, &source)?;
     if runs.is_empty() {
+        if let Some(edges) = borders
+            && source
+                .operations
+                .iter()
+                .any(|op| matches!(op.operator.as_str(), "l" | "re"))
+        {
+            *edges =
+                crate::form_detect::border_segments(bytes, page as usize - 1).unwrap_or_default();
+        }
         return Ok(runs);
     }
     ensure!(
@@ -99,6 +118,7 @@ pub fn runs(bytes: &[u8], page: u32) -> Result<Vec<crate::document::TextRun>> {
         crate::render_fonts::settings(),
     );
     let mut device = Geometry {
+        shapes: borders.as_ref().map(|_| Default::default()),
         marked: Default::default(),
         boxes: HashMap::new(),
         glyphs: HashMap::new(),
@@ -107,6 +127,9 @@ pub fn runs(bytes: &[u8], page: u32) -> Result<Vec<crate::document::TextRun>> {
         count: 0,
     };
     interpret::interpret_page(page, &mut context, &mut device);
+    if let (Some(edges), Some(shapes)) = (borders, device.shapes.take()) {
+        *edges = shapes.segments();
+    }
     ensure!(
         device.count <= 100_000,
         "This page has too many glyphs for editing"
@@ -196,6 +219,7 @@ fn collected_layout(
 }
 
 struct Geometry {
+    shapes: Option<crate::form_detect::Shapes>,
     marked: crate::text_order::MarkedText,
     boxes: HashMap<usize, (Rect, f32)>,
     glyphs: HashMap<usize, Vec<Option<PositionedText>>>,
@@ -213,7 +237,11 @@ impl<'a> Device<'a> for Geometry {
     fn end_marked_content(&mut self) {
         self.marked.end();
     }
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        if let Some(shapes) = &mut self.shapes {
+            shapes.draw_path(path, props, mode);
+        }
+    }
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}

@@ -142,6 +142,72 @@ fn editor_responsiveness() {
     println!("commit_ms={}", start.elapsed().as_millis());
 }
 
+/// A magnified page only shows part of a dense table. Keep the original
+/// operator ordinals when the pointer moves between visible fragments.
+#[test]
+#[ignore = "opt-in dense page timing, use --release --nocapture"]
+fn dense_edit_overlay() {
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let bytes = load_pdf::report(1, 32);
+    let run = mypdf_milestone0::text_geometry::runs(&bytes, 1)
+        .unwrap()
+        .remove(0);
+    app.open_memory("table.pdf".into(), bytes, &ctx);
+    let start = Instant::now();
+    while app.tabs[0].session.is_none() {
+        app.events(&ctx);
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let tab = &app.tabs[0];
+    let key = (tab.id, tab.session.as_ref().unwrap().revision(), 0);
+    let runs = (0..2000)
+        .map(|i| {
+            let x = (i % 20) as f32 * 20.;
+            let y = (i / 20) as f32 * 5.;
+            document::TextRun {
+                operator_index: i,
+                rect: Some([x, y, x + 17., y + 4.]),
+                ..run.clone()
+            }
+        })
+        .collect();
+    app.content.inspection = Some(Inspection {
+        key,
+        guides: Default::default(),
+        text: Ok(runs),
+        images: Ok(vec![]),
+        fields: Ok(vec![]),
+        designed: Ok(vec![]),
+    });
+    let mut frame = |i| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 600.))),
+            events: vec![egui::Event::PointerMoved(pos2(
+                22. + (i % 9) as f32 * 80.,
+                50.,
+            ))],
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let page = Rect::from_min_size(pos2(10., -800.), vec2(1600., 2000.));
+                existing_overlay(&mut app.content, tab, ui, 0, page, 4.);
+            });
+        });
+        std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+    };
+    frame(0);
+    frame(1);
+    timings("dense_hover", &mut frame);
+    assert!(
+        ctx.read_response(egui::Id::new((tab.id, 0_usize, "existing_text", 841_usize)))
+            .unwrap()
+            .hovered()
+    );
+}
+
 /// Measure the complete desktop UI path independently of the inline editor.
 /// Wait for background indexing and rasterization before timing warm navigation.
 #[test]

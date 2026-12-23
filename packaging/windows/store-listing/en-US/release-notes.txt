@@ -1,6 +1,6 @@
-Ashina PDF Editor 3.8.3
+Ashina 3.8.4
 
-• Drag an image in Edit mode and see it move with its outline. The preview also follows resizing and rotation.
-• Adjust image opacity, blur and borders without stacking the effects. You can change them again after switching between Read and Edit, until you save the PDF.
-• At 0% opacity, select the invisible image in the image list and raise its opacity before saving. If a save fails, your adjustments remain editable.
-• Open XFA forms in view-only mode. Fixed forms show their PDF pages. For supported dynamic forms, Text view shows questions and saved answers. Choose PDF pages to return to the original.
+• Edit mode warns when text runs past the page edge or may overlap nearby text, images, fields or table borders.
+• Choose Fit font to shrink the current block, then review it before clicking Done. Resizing a box keeps its font sizes and wraps the text within the new width.
+• Other objects and page breaks stay in place. Text never flows automatically onto another page.
+• Typing and resizing reuse measurements for unchanged words. If text cannot fit, your draft stays open for correction.

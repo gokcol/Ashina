@@ -446,3 +446,115 @@ fn exact_width_word_and_a_space_preserve_the_logical_break() {
         text
     );
 }
+
+#[test]
+fn draft_widths_match_fresh_layout_after_resizing_restyling_and_fallback() {
+    use mypdf_milestone0::unicode_text::WordWidths;
+    let mut cache = WordWidths::default();
+    let mut samples = vec![
+        "First office Café 2026",
+        "İstanbul\nFirst office",
+        "مرحباً First שלום",
+        "office\t12\n\nlast",
+    ];
+    if cfg!(target_os = "macos") {
+        samples.push("First 日本語 你好 First office");
+    }
+    for text in samples {
+        let mut span = Span {
+            range: 0..text.len(),
+            size: 14.,
+            font: None,
+            color: [0.; 3],
+        };
+        for (width, size) in [(180., 14.), (65., 11.3), (110., 15.5), (65., 9.)] {
+            span.size = size;
+            let styles = std::slice::from_ref(&span);
+            let expected = rich_text::measure_positioned(text, width, styles, &[], None).unwrap();
+            let cached =
+                rich_text::measure_positioned(text, width, styles, &[], Some(&mut cache)).unwrap();
+            assert_eq!(cached, expected);
+        }
+    }
+    let word = "office ";
+    for face in text_style::fonts()
+        .iter()
+        .filter(|f| f.family.to_lowercase().contains("arial"))
+        .take(6)
+    {
+        let span = Span {
+            range: 0..word.len(),
+            size: 18.,
+            font: Some(face.path.clone()),
+            color: [0.; 3],
+        };
+        let styles = std::slice::from_ref(&span);
+        assert_eq!(
+            rich_text::measure_positioned(word, 51., styles, &[], Some(&mut cache)).unwrap(),
+            rich_text::measure_positioned(word, 51., styles, &[], None).unwrap()
+        );
+    }
+}
+
+#[test]
+fn large_draft_still_matches_the_writer_after_the_width_cache_fills() {
+    let mut cache = mypdf_milestone0::unicode_text::WordWidths::default();
+    let mut text = (0..750).map(|i| format!("token{i} ")).collect::<String>();
+    text.push_str(&"xyz".repeat(70));
+    for (width, size) in [(355., 12.), (111., 11.), (378., 9.5)] {
+        let styles = [Span {
+            range: 0..text.len(),
+            size,
+            font: None,
+            color: [0.; 3],
+        }];
+        let fresh = rich_text::measure_positioned(&text, width, &styles, &[], None).unwrap();
+        let draft =
+            rich_text::measure_positioned(&text, width, &styles, &[], Some(&mut cache)).unwrap();
+        assert_eq!(fresh, draft);
+        text.push('x');
+    }
+}
+
+#[test]
+#[ignore = "opt-in paragraph measurement timings, use --release --nocapture"]
+fn paragraph_edit_measurements() {
+    use mypdf_milestone0::unicode_text::WordWidths;
+    let text = (0..30)
+        .map(|n| format!("Section {n} includes text, figures and tables. "))
+        .collect::<String>();
+    let samples = [text.clone(), format!("{text}x")];
+    let mut cache = WordWidths::default();
+    let mut times = [vec![], vec![]];
+    for i in 0..200 {
+        let text = &samples[i % 2];
+        let span = Span {
+            range: 0..text.len(),
+            size: 12.,
+            font: None,
+            color: [0.; 3],
+        };
+        let width = 355. + (i % 40) as f32;
+        let mut previous = None;
+        for mode in [i % 2, 1 - i % 2] {
+            let begin = std::time::Instant::now();
+            let m = rich_text::measure_positioned(
+                text,
+                width,
+                std::slice::from_ref(&span),
+                &[],
+                (mode == 1).then_some(&mut cache),
+            )
+            .unwrap();
+            times[mode].push(begin.elapsed().as_micros());
+            if let Some(before) = previous {
+                assert_eq!(m, before);
+            }
+            previous = Some(m);
+        }
+    }
+    for (name, mut t) in ["fresh", "draft"].into_iter().zip(times) {
+        t.sort_unstable();
+        println!("{name} samples=200 p50_us={} p95_us={}", t[99], t[189]);
+    }
+}

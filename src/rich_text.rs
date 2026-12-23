@@ -1,5 +1,5 @@
 //! Styled ranges survive local edits; reflow and PDF output use installed fonts.
-use crate::unicode_text::{Preferred, Writer};
+use crate::unicode_text::{Preferred, WordWidths, Writer};
 use anyhow::{Context, Result, ensure};
 use lopdf::{
     Object, Stream,
@@ -230,6 +230,17 @@ struct WrappedRow {
     hard_break: bool,
 }
 
+/// A grapheme cannot be split across lines. Distinguish this from missing
+/// fonts and invalid input, which shrinking the text cannot fix.
+#[derive(Debug)]
+pub struct GlyphTooWide;
+impl std::fmt::Display for GlyphTooWide {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A character is too wide. Enlarge the block.")
+    }
+}
+impl std::error::Error for GlyphTooWide {}
+
 fn validate_spans(text: &str, spans: &[Span]) -> Result<()> {
     ensure!(
         text.len() <= 32768 && !spans.is_empty() && spans.len() <= 4096,
@@ -280,7 +291,13 @@ pub(crate) fn directed_spans(
     output
 }
 
-fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Result<WrappedRows> {
+fn wrap_rows(
+    text: &str,
+    w: f32,
+    spans: &[Span],
+    layout: &[LineLayout],
+    mut widths: Option<&mut WordWidths>,
+) -> Result<WrappedRows> {
     let mut styles: Vec<Span> = vec![];
     let mut writers = vec![];
     let mut rows: Vec<Vec<Piece>> = vec![vec![]];
@@ -324,7 +341,12 @@ fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Resul
                 part.pop();
                 part.push_str("    ");
             }
-            let width = writers[style].measure(&part, styles[style].size)?;
+            let size = styles[style].size;
+            let width = if let Some(cache) = widths.as_deref_mut() {
+                cache.measure(&mut writers[style], &part, size)?
+            } else {
+                writers[style].measure(&part, size)?
+            };
             fragments.push(Piece {
                 text: part,
                 style,
@@ -369,7 +391,7 @@ fn wrap_rows(text: &str, w: f32, spans: &[Span], layout: &[LineLayout]) -> Resul
                         || part.ends_with(' ')
                             && writer.measure(part.trim_end_matches(' '), size)?
                                 <= available + 0.01,
-                    "A character is too wide. Enlarge the block."
+                    GlyphTooWide
                 );
                 used += width;
                 rows.last_mut().unwrap().push(Piece {
@@ -445,17 +467,90 @@ pub fn required_positioned_height(
     spans: &[Span],
     layout: &[LineLayout],
 ) -> Result<f32> {
+    Ok(measure_positioned(text, width, spans, layout, None)?.height)
+}
+
+/// Line extents in PDF points. Empty lines contribute height but have no ink.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextMeasure {
+    pub height: f32,
+    lines: Vec<LineExtent>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct LineExtent {
+    indent: f32,
+    baseline: f32,
+    size: f32,
+    advance: f32,
+    justify: bool,
+}
+
+impl TextMeasure {
+    /// Estimate ink, excluding the interline gap. The empty part of a wide
+    /// editing rectangle must not trigger a warning in the adjacent column.
+    pub fn line_bounds(
+        &self,
+        width: f32,
+        alignment: crate::text_style::Alignment,
+    ) -> impl Iterator<Item = [f32; 4]> {
+        use crate::text_style::Alignment;
+        self.lines.iter().map(move |line| {
+            let spare = (width - line.indent - line.advance).max(0.);
+            let x = line.indent
+                + match alignment {
+                    Alignment::Center => spare / 2.,
+                    Alignment::Right => spare,
+                    _ => 0.,
+                };
+            let right = if alignment == Alignment::Justified && line.justify {
+                width
+            } else {
+                x + line.advance
+            };
+            [
+                x,
+                line.baseline - line.size * 0.8,
+                right,
+                line.baseline + line.size * 0.2,
+            ]
+        })
+    }
+}
+
+pub fn measure_positioned(
+    text: &str,
+    width: f32,
+    spans: &[Span],
+    layout: &[LineLayout],
+    widths: Option<&mut WordWidths>,
+) -> Result<TextMeasure> {
     validate_spans(text, spans)?;
     ensure!(
         width.is_finite() && width >= 10.,
         "Invalid text block width"
     );
-    let wrapped = wrap_rows(text, width, spans, layout)?;
-    Ok(wrapped
-        .rows
-        .iter()
-        .map(|row| row.baseline + row.height * 0.3)
-        .fold(0., f32::max))
+    let wrapped = wrap_rows(text, width, spans, layout, widths)?;
+    let mut height = 0_f32;
+    let mut lines = Vec::with_capacity(wrapped.rows.len());
+    for row in wrapped.rows {
+        height = height.max(row.baseline + row.height * 0.3);
+        if row.pieces.iter().any(|p| !p.text.trim().is_empty()) {
+            lines.push(LineExtent {
+                indent: row.indent,
+                baseline: row.baseline,
+                size: row.height,
+                advance: row
+                    .pieces
+                    .iter()
+                    .map(|p| p.width)
+                    .sum::<f32>()
+                    .min(width - row.indent),
+                justify: !row.hard_break && row.pieces.iter().any(|p| p.text.contains(' ')),
+            });
+        }
+    }
+    Ok(TextMeasure { height, lines })
 }
 
 pub fn add(bytes: &[u8], page: u32, text: &str, rect: [f32; 4], spans: &[Span]) -> Result<Vec<u8>> {
@@ -539,7 +634,7 @@ pub(crate) fn shape_rows(
         styles,
         mut writers,
         rows,
-    } = wrap_rows(text, w, spans, layout)?;
+    } = wrap_rows(text, w, spans, layout, None)?;
     let mut shaped = Vec::with_capacity(rows.len());
     for WrappedRow {
         pieces,

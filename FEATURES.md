@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.3** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.8.4** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -35,7 +35,8 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Preview multiline Arabic, Hebrew and East Asian text with the PDF writer’s wrapping and alignment where supported. Missing fonts and complex layouts can affect the result.
 - Font family and face, size, color, paragraph alignment and selected-character formatting.
 - Move text by dragging inside its box; Shift-drag selects characters.
-- Resize text width along its text direction; height grows and shrinks with its contents.
+- Resize a text box along its text direction. Text wraps and height follows the content while font sizes stay unchanged.
+- Review page overflow and likely overlaps with nearby text, pictures, fields or table lines. Choose **Fit font** to reduce the text in this block before applying the edit. Other objects and page breaks stay in place.
 - Edit rotated and mirrored text in place; adjust rotation in the properties panel, including ±15° and Reset.
 - First click outside finishes the current text edit; another click starts the next action.
 - Match nearby text styling and save reusable styles.
