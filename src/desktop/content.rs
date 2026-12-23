@@ -16,6 +16,8 @@ mod formatting;
 mod image_drag;
 #[path = "text_overflow.rs"]
 mod overflow;
+#[path = "text_commit.rs"]
+mod text_commit;
 pub(super) use image_drag::ImageLayer;
 #[path = "image_effects.rs"]
 mod image_effects;
@@ -385,6 +387,7 @@ pub(super) struct ContentState {
     next_existing: Option<InlineText>,
     pending_text_hit: Option<(Key, [f32; 2])>,
     replacing_text: bool,
+    text_drop: Option<(u64, InlineText)>,
     add_after_existing: Option<(u64, usize)>,
     pub(super) area_mode: bool,
     marquee: Option<(Key, egui::Pos2)>,
@@ -458,6 +461,7 @@ impl Drop for ContentState {
 /// The page rendered without the words an open block replaces, so the editor
 /// hides only those words and keeps backgrounds, lines and boxes around them.
 struct Erased {
+    prepared: Option<text_commit::Prepared>,
     key: Key,
     masks: Vec<[f32; 4]>,
     rx: Option<mpsc::Receiver<Option<egui::ColorImage>>>,
@@ -571,6 +575,12 @@ impl ContentState {
 
     pub(super) fn release_tab(&mut self, id: u64) {
         self.finish_image_save(id, u64::MAX);
+        if self.erased.as_ref().is_some_and(|e| e.key.0 == id) {
+            self.erased = None;
+        }
+        if self.text_drop.as_ref().is_some_and(|(_, d)| d.key.0 == id) {
+            self.text_drop = None;
+        }
         if self.key.is_some_and(|key| key.0 == id) {
             self.key = None;
             self.inspection = None;
@@ -1128,6 +1138,7 @@ impl ContentState {
             next_existing: None,
             pending_text_hit: None,
             replacing_text: false,
+            text_drop: None,
             add_after_existing: None,
             area_mode: false,
             marquee: None,
@@ -1378,6 +1389,16 @@ impl Viewer {
                                 if self.content.replacing_text {
                                     self.content.replacing_text = false;
                                     self.content.exit_text_tool = false;
+                                    self.content.text_drop = self
+                                        .content
+                                        .existing
+                                        .take()
+                                        .filter(|draft| {
+                                            draft.native_preview()
+                                                && draft.key.0 == id
+                                                && draft.key.1 == revision
+                                        })
+                                        .map(|draft| (s.revision(), draft));
                                     self.content.existing = self.content.next_existing.take();
                                     if let Some(next) = &mut self.content.existing
                                         && next.key.0 == id
@@ -1615,6 +1636,20 @@ impl Viewer {
             s.annotations.clone(),
         );
         let recording = self.productivity.recording_tab(id);
+        // Never wait for a preview on the UI thread. The background is only
+        // valid for the exact revision, source allocation, page and selection.
+        let background = match &edit {
+            Edit::Block { page, block, .. } if !recording && *page > 0 => {
+                self.content.erased.as_mut().and_then(|e| {
+                    e.take_background(
+                        &source,
+                        (id, revision, *page as usize - 1),
+                        &block.selection,
+                    )
+                })
+            }
+            _ => None,
+        };
         let tx = self.content.tx.clone();
         let wake = ctx.clone();
         self.content.change_name = match &edit {
@@ -1653,7 +1688,8 @@ impl Viewer {
                     }
                     // The worker owns an Arc for the entire transaction. Borrow the
                     // original PDF until an edit actually needs a writable copy.
-                    let bytes = if revision == 0 || matches!(edit, Edit::ReduceSize(_)) {
+                    let background = background.and_then(|pending| pending.recv().ok());
+                    let bytes = if revision == 0 || background.is_some() || matches!(edit, Edit::ReduceSize(_)) {
                         std::borrow::Cow::Borrowed(source.as_ref())
                     } else {
                         std::borrow::Cow::Owned(mypdf_milestone0::annotations::export(&source, &annotations)?)
@@ -1888,10 +1924,14 @@ impl Viewer {
                         Edit::TableWrite { page, table } => mypdf_milestone0::tables::write(&bytes, page, &table)?,
                         Edit::TableDelete {page,table} => mypdf_milestone0::tables::delete(&bytes,page,&table)?,
                         Edit::TableCells { page, table, base } => mypdf_milestone0::tables::edit_detected(&bytes,page,&table,&base)?,
-                        Edit::Block { page, block, rotation } => match rotation {
-                            Some(rotation) => text_block::replace_rotated(&bytes, page, &block, rotation)?,
-                            None => text_block::replace(&bytes, page, &block)?,
-                        },
+                        Edit::Block { page, block, rotation } => {
+                            let document = if let Some(clean) = background {
+                                PreparedDocument::from_bytes(clean.replace(page, &block, rotation)?)?
+                            } else {
+                                text_block::prepare_change(&bytes, page, &block, rotation)?
+                            };
+                            return Ok(AppliedChange { id, revision, document, appearance, note, recorded, field_input });
+                        }
                         Edit::Redact { areas, options } => {
                             let (bytes, r) =
                                 mypdf_milestone0::redact::apply(&bytes, &areas, &options)?;
@@ -3312,7 +3352,7 @@ impl Viewer {
         panels::right("content_inspector", 290., 270.0..=380.0)
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
-                let editing = self.content.existing.as_ref().is_some_and(|draft| current == Some((draft.key.0, draft.key.2)));
+                let editing = !self.content.replacing_text && self.content.existing.as_ref().is_some_and(|draft| current == Some((draft.key.0, draft.key.2)));
                 self.text_inspector_heading(ui, if editing { "Edit text" } else { "Edit PDF" });
                 if editing {
                     cancel = self.text_edit_actions(ui, !self.content.busy);
@@ -3322,7 +3362,7 @@ impl Viewer {
                     ui.add_space(12.);
                     if self.content.table_selection.is_some_and(|(key,_)|current==Some((key.0,key.2))) && ui.add_enabled(!self.content.busy,ActionButton::new(Icon::Table,"Detect table in selection")).clicked(){self.content.context.detect_table_area=true;}
 
-                    if let Some(draft) = &mut self.content.existing && current == Some((draft.key.0, draft.key.2)) {
+                    if editing && let Some(draft) = &mut self.content.existing {
                         ui.label(RichText::new(format!("{} words · {} characters", draft.text.split_whitespace().count(), draft.text.chars().count())).small().color(theme::muted()));
                         if let InlineTarget::Block(block) = &mut draft.target {
                             ui.add_space(12.);
@@ -3878,21 +3918,19 @@ fn erased_page(
         let selection = block.selection.clone();
         let scale = scale * ui.ctx().pixels_per_point();
         let wake = ui.ctx().clone();
+        let (prepared, send) = text_commit::Prepared::start(session, key, &selection).unzip();
+        // Use the same annotation snapshot as content_change on later edits.
+        let marks = (send.is_some() && key.1 != 0).then(|| session.annotations.clone());
         std::thread::spawn(move || {
             let image = std::panic::catch_unwind(|| {
-                let replacement = text_block::Replacement {
-                    layout: vec![],
-                    spans: vec![],
-                    selection,
-                    text: String::new(),
-                    rect: [0., 0., 1., 1.],
-                    size: 12.,
-                    color: [0.; 3],
-                    format: TextFormat::default(),
+                let exported;
+                let bytes = if let Some(marks) = marks {
+                    exported = mypdf_milestone0::annotations::export(&source, &marks).ok()?;
+                    &exported[..]
+                } else {
+                    &source[..]
                 };
-                let bytes = text_block::replace(&source, key.2 as u32 + 1, &replacement).ok()?;
-                let (size, rgba) = viewer::render_page(&bytes, key.2, scale).ok()?;
-                Some(egui::ColorImage::from_rgba_premultiplied(size, &rgba))
+                text_commit::render_background(bytes, key.2 as u32 + 1, selection, scale, send).ok()
             })
             .ok()
             .flatten();
@@ -3900,26 +3938,14 @@ fn erased_page(
             wake.request_repaint();
         });
         *erased = Some(Erased {
+            prepared,
             key,
             masks: block.masks.clone(),
             rx: Some(rx),
             texture: None,
         });
     }
-    let e = erased.as_mut()?;
-    if let Some(rx) = &e.rx {
-        let image = match rx.try_recv() {
-            Ok(image) => image,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => None,
-        };
-        e.rx = None;
-        e.texture = image.map(|image| {
-            ui.ctx()
-                .load_texture("erased_block_page", image, egui::TextureOptions::LINEAR)
-        });
-    }
-    e.texture.as_ref().map(TextureHandle::id)
+    erased.as_mut()?.texture(ui.ctx())
 }
 
 /// Reuse the page already on screen for immediate feedback during a native
@@ -4976,14 +5002,7 @@ fn existing_overlay(
             ui,
             page_rect.width() / tab.pages[page].width,
         ) {
-            let uv = egui::emath::RectTransform::from_to(
-                page_rect,
-                Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            );
-            for mask in &block.masks {
-                let r = screen(*mask).expand(2.);
-                painter.image(texture, r, uv.transform_rect(r), Color32::WHITE);
-            }
+            text_commit::paint_masks(&painter, texture, page_rect, &block.masks, screen);
         } else if let Some(texture) =
             displayed_texture(tab, page, scale * ui.ctx().pixels_per_point())
         {
@@ -5300,6 +5319,9 @@ pub(super) fn overlay(
     scale: f32,
 ) {
     if mode != editing::Mode::Edit || state.paused {
+        return;
+    }
+    if state.paint_text_commit(tab, ui, page, page_rect, scale) {
         return;
     }
     if let Some(g) = &state.image_drop
@@ -9682,6 +9704,146 @@ mod tests {
     }
 
     #[test]
+    fn moved_text_paints_once_until_the_new_raster_and_preserves_pending_annotations() {
+        let (mut app, ctx, source) = keyboard_fixture();
+        let mark = mypdf_milestone0::annotations::Annotation::new(
+            0,
+            [200., 350., 330., 390.],
+            mypdf_milestone0::annotations::Kind::Text {
+                text: "Pending note".into(),
+            },
+            Default::default(),
+        );
+        let id = mark.id.clone();
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![mark])
+            .unwrap();
+        let run = keyboard_run(&app, &source);
+        let mut draft = line_at(run, &[], app.tabs[0].pages[0]);
+        let key = draft.key;
+        let InlineTarget::Block(b) = &draft.target else {
+            panic!()
+        };
+        let selected = b.selection.clone();
+        let page = Rect::from_min_size(pos2(0., 0.), vec2(400., 500.));
+        let (size, rgba) = viewer::render_page(&source, 0, 1.).unwrap();
+        let texture = ctx.load_texture(
+            "page",
+            egui::ColorImage::from_rgba_premultiplied(size, &rgba),
+            egui::TextureOptions::LINEAR,
+        );
+        let k = viewer::raster_key(0, app.tabs[0].pages[0], 1., false);
+        app.tabs[0].rasters.insert(
+            k,
+            Raster {
+                texture,
+                bytes: rgba.len(),
+                used: 0,
+            },
+        );
+        draft.rect[1] += 90.;
+        draft.rect[3] += 90.;
+        let expected = draft.rect[1];
+        app.content.existing = Some(draft);
+        let paint = |app: &mut Viewer| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(page),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            overlay(
+                                &mut app.content,
+                                editing::Mode::Edit,
+                                &app.tabs[0],
+                                ui,
+                                0,
+                                page,
+                                1.,
+                            );
+                        });
+                },
+            )
+        };
+        let preview = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "Original words" => {
+                        Some((t.pos, t.override_text_color))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = paint(&mut app);
+        let erased = app.content.erased.as_mut().unwrap();
+        let bytes = &app.tabs[0].session.as_ref().unwrap().source;
+        assert!(
+            erased
+                .take_background(bytes, (key.0, key.1 + 1, 0), &selected)
+                .is_none()
+        );
+        assert!(
+            erased
+                .take_background(&Arc::from(source.clone()), key, &selected)
+                .is_none()
+        );
+        let mut different = selected.clone();
+        different.runs[0].1.push('!');
+        assert!(erased.take_background(bytes, key, &different).is_none());
+        assert!(erased.prepared.is_some());
+        app.content.click_outside(key.0);
+        app.finish_new_text(&ctx);
+        assert!(app.content.busy && app.content.replacing_text);
+        assert!(app.content.erased.as_ref().unwrap().prepared.is_none());
+        let frame = paint(&mut app);
+        let before = preview(&frame);
+        assert_eq!(before.len(), 1);
+        assert!((before[0].0.y - expected).abs() < 1.);
+        assert!(before[0].1.is_none());
+        assert!(
+            !frame
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Circle(_)))
+        );
+        keyboard_wait(&mut app, &ctx);
+        assert!(app.content.existing.is_none(), "{:?}", app.status);
+        assert!(
+            app.tabs[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .annotations
+                .iter()
+                .any(|a| a.id == id)
+        );
+        app.tabs[0].refresh_document(&ctx);
+        // A neighboring page can take focus before the edited page redraws.
+        app.tabs[0].page = 1;
+        app.content
+            .check_text_commit(Some(&app.tabs[0]), editing::Mode::Edit);
+        app.tabs[0].page = 0;
+        assert_eq!(preview(&paint(&mut app)), before);
+        app.tabs[0].stale.remove(&0);
+        app.content
+            .check_text_commit(Some(&app.tabs[0]), editing::Mode::Edit);
+        assert!(app.content.erased.is_none() && app.content.text_drop.is_none());
+        assert!(preview(&paint(&mut app)).is_empty());
+        app.editor_undo(false);
+        let session = app.tabs[0].session.as_ref().unwrap();
+        assert_eq!(&*session.source, &source);
+        assert!(session.annotations.iter().any(|a| a.id == id));
+    }
+
+    #[test]
     fn existing_text_never_paints_twice_while_the_clean_page_is_pending() {
         let (mut app, ctx, source) = keyboard_fixture();
         let run = keyboard_run(&app, &source);
@@ -9692,6 +9854,7 @@ mod tests {
         // Control exactly which frame receives the clean page, even on a fast machine.
         let (send, receive) = mpsc::channel();
         app.content.erased = Some(Erased {
+            prepared: None,
             key: draft.key,
             masks: block.masks.clone(),
             rx: Some(receive),

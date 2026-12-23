@@ -245,6 +245,15 @@ fn editing_a_rotated_layer_checks_identity_and_preserves_rotation_until_reset() 
     edit.text = "Updated".into();
     let revised = replace(&rotated, 1, &edit).unwrap();
     let after = marks(&revised);
+    let mut session = ann::Session::new(rotated.clone().into(), marks(&rotated), true);
+    session
+        .commit_prepared_document(prepare_change(&rotated, 1, &edit, None).unwrap(), true)
+        .unwrap();
+    assert_eq!(session.annotations, after);
+    assert_eq!(marks(&session.source), after);
+    assert!(prepare_change(&session.source, 1, &edit, None).is_err());
+    session.undo();
+    assert_eq!(&*session.source, &rotated);
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].id, id);
     assert_eq!(after[0].rotation, 15.);
@@ -256,4 +265,47 @@ fn editing_a_rotated_layer_checks_identity_and_preserves_rotation_until_reset() 
     );
     edit.text.clear();
     assert!(marks(&replace_rotated(&revised, 1, &edit, 15.).unwrap()).is_empty());
+}
+
+#[test]
+fn prepared_native_background_rechecks_selection_and_replacement() {
+    let source = content::add_text(
+        &convert::blank(595., 842.).unwrap(),
+        1,
+        "Original",
+        [45., 70., 410., 70.],
+        16.,
+        [0.; 3],
+    )
+    .unwrap();
+    let mut edit = block(vec![(0, "Original".to_owned())]);
+    let clean = NativeBackground::prepare(&source, 1, edit.selection.clone()).unwrap();
+    edit.rect[1] += 50.;
+    edit.size = 14.;
+    edit.text = "After resizing".into();
+    let output = clean.replace(1, &edit, None).unwrap();
+    let reference = replace(&source, 1, &edit).unwrap();
+    let ink = |pdf: &[u8]| {
+        text_geometry::runs(pdf, 1)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.text, r.rect, r.size, r.color))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ink(&output), ink(&reference));
+    assert!(
+        ink(&output)
+            .iter()
+            .any(|r| r.0 == "After resizing" && r.2 == 14.)
+    );
+    assert!(clean.replace(2, &edit, None).is_err());
+    assert!(clean.replace(1, &edit, Some(f32::NAN)).is_err());
+    edit.text.push(char::REPLACEMENT_CHARACTER);
+    assert!(clean.replace(1, &edit, None).is_err());
+    edit.text.clear();
+    assert_eq!(clean.replace(1, &edit, None).unwrap(), clean.bytes());
+    edit.selection.runs[0].1 = "Stale".into();
+    assert!(clean.replace(1, &edit, None).is_err());
+    edit.selection.annotations.push(("id".into(), "box".into()));
+    assert!(NativeBackground::prepare(&source, 1, edit.selection).is_err());
 }

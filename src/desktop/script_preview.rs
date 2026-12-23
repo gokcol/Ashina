@@ -396,6 +396,15 @@ impl Overlay {
             .cursor_range
             .or_else(|| output.state.cursor.char_range())
             .filter(|_| output.response.has_focus());
+        self.paint_with_cursor(painter, cursor, paint_ink);
+    }
+
+    pub(super) fn paint_with_cursor(
+        &self,
+        painter: &egui::Painter,
+        cursor: Option<egui::text::CCursorRange>,
+        paint_ink: bool,
+    ) {
         let (lo, hi) = if self.vertical {
             (vec2(-0.5, 0.), vec2(0.5, 0.))
         } else {

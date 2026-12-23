@@ -1,4 +1,5 @@
 //! Replace a rectangular text selection while preserving layout or reflowing it.
+use crate::annotations::{self, Annotation, PreparedDocument};
 use anyhow::{Context, Result, ensure};
 use lopdf::{Dictionary, Object, Stream, StringFormat};
 use std::collections::HashSet;
@@ -45,38 +46,138 @@ fn replace_with_rotation(
     block: &Replacement,
     rotation: Option<f32>,
 ) -> Result<Vec<u8>> {
-    let mut doc = crate::content::editable(bytes)?;
+    let doc = crate::content::editable(bytes)?;
+    if let Some(marks) = updated_layer(&doc, page, block, rotation)? {
+        return annotations::write_parsed(doc, &annotations::page_geometry(bytes)?, &marks, true);
+    }
+    replace_selection(doc, bytes, page, block, rotation)
+}
+
+/// Prepare a session edit on the worker, retaining the result of the writer's
+/// reopen check for text layers. Native blocks follow the same checked writer.
+pub fn prepare_change(
+    bytes: &[u8],
+    page: u32,
+    block: &Replacement,
+    rotation: Option<f32>,
+) -> Result<PreparedDocument> {
+    ensure!(rotation.is_none_or(f32::is_finite), "Invalid text rotation");
+    let doc = crate::content::editable(bytes)?;
+    if let Some(marks) = updated_layer(&doc, page, block, rotation)? {
+        return annotations::prepare_annotations(doc, &annotations::page_geometry(bytes)?, &marks);
+    }
+    PreparedDocument::from_bytes(replace_selection(doc, bytes, page, block, rotation)?)
+}
+
+fn updated_layer(
+    doc: &lopdf::Document,
+    page: u32,
+    block: &Replacement,
+    rotation: Option<f32>,
+) -> Result<Option<Vec<Annotation>>> {
     if block.selection.runs.is_empty() && block.selection.annotations.len() == 1 {
         let (id, expected) = &block.selection.annotations[0];
-        let mut marks = crate::annotations::load(&doc);
+        let mut marks = annotations::load(doc);
         if marks.iter().any(|a| &a.id == id && a.object.text.is_some()) {
             crate::text_layer::update_layer(&mut marks, page, id, expected, block, rotation)?;
-            return crate::annotations::write_parsed(
-                doc,
-                &crate::annotations::page_geometry(bytes)?,
-                &marks,
-                true,
-            );
+            return Ok(Some(marks));
         }
     }
+    Ok(None)
+}
+
+fn replace_selection(
+    doc: lopdf::Document,
+    bytes: &[u8],
+    page: u32,
+    block: &Replacement,
+    rotation: Option<f32>,
+) -> Result<Vec<u8>> {
+    validate_replacement(block)?;
+    let stripped = strip_selection(doc, bytes, page, &block.selection)?;
+    if block.text.trim().is_empty() {
+        return Ok(stripped);
+    }
+    write_replacement(&stripped, page, block, rotation)
+}
+
+/// A validated, text-free background shared by the live preview and the writer.
+/// Only native text can use this shortcut. Annotation-backed layers have their
+/// own identity and must be updated in place by the regular replacement path.
+pub struct NativeBackground {
+    page: u32,
+    selection: Selection,
+    bytes: Vec<u8>,
+}
+
+impl NativeBackground {
+    pub fn prepare(bytes: &[u8], page: u32, selection: Selection) -> Result<Self> {
+        ensure!(
+            !selection.runs.is_empty() && selection.annotations.is_empty(),
+            "Expected native PDF text"
+        );
+        let doc = crate::content::editable(bytes)?;
+        let bytes = strip_selection(doc, bytes, page, &selection)?;
+        Ok(Self {
+            page,
+            selection,
+            bytes,
+        })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Apply only to the exact selection that was removed. The replacement
+    /// text and its formatting may have changed since preview generation.
+    pub fn replace(
+        &self,
+        page: u32,
+        block: &Replacement,
+        rotation: Option<f32>,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            page == self.page && block.selection == self.selection,
+            "The selected text changed"
+        );
+        ensure!(rotation.is_none_or(f32::is_finite), "Invalid text rotation");
+        validate_replacement(block)?;
+        if block.text.trim().is_empty() {
+            return Ok(self.bytes.clone());
+        }
+        write_replacement(&self.bytes, page, block, rotation)
+    }
+}
+
+fn validate_replacement(block: &Replacement) -> Result<()> {
+    ensure!(
+        block.selection.runs.is_empty() || !crate::text_order::unsafe_to_edit(&block.text),
+        "The replacement contains unsupported or unmapped characters. The original text is unchanged."
+    );
+    Ok(())
+}
+
+fn strip_selection(
+    mut doc: lopdf::Document,
+    bytes: &[u8],
+    page: u32,
+    selection: &Selection,
+) -> Result<Vec<u8>> {
     let id = *doc.get_pages().get(&page).context("Page not found")?;
     ensure!(
-        block.selection.runs.len() + block.selection.annotations.len() <= 2000,
+        selection.runs.len() + selection.annotations.len() <= 2000,
         "Select at most 2,000 text objects at a time"
     );
     ensure!(
-        !block.selection.runs.is_empty() || !block.selection.annotations.is_empty(),
+        !selection.runs.is_empty() || !selection.annotations.is_empty(),
         "Select some text first"
     );
     let before = crate::text_geometry::runs(bytes, page)?;
     let fonts = doc.get_page_fonts(id)?;
     let mut selected = HashSet::new();
     let mut operators = HashSet::new();
-    ensure!(
-        block.selection.runs.is_empty() || !crate::text_order::unsafe_to_edit(&block.text),
-        "The replacement contains unsupported or unmapped characters. The original text is unchanged."
-    );
-    for (ordinal, expected) in &block.selection.runs {
+    for (ordinal, expected) in &selection.runs {
         let run = before
             .get(*ordinal)
             .context("Selected text no longer exists")?;
@@ -133,9 +234,13 @@ fn replace_with_rotation(
     }
     let stream = doc.add_object(Stream::new(Dictionary::new(), content.encode()?));
     doc.get_dictionary_mut(id)?.set("Contents", stream);
-    let mut annotations = crate::annotations::load(&doc);
+    let mut annotations = if selection.annotations.is_empty() {
+        Vec::new()
+    } else {
+        crate::annotations::load(&doc)
+    };
     let mut ids = HashSet::new();
-    for (id, expected) in &block.selection.annotations {
+    for (id, expected) in &selection.annotations {
         let a = annotations
             .iter()
             .find(|a| &a.id == id)
@@ -176,13 +281,19 @@ fn replace_with_rotation(
             "This selection shares positioning with nearby text. Include the complete line and try again."
         );
     }
-    if block.text.trim().is_empty() {
-        return Ok(stripped);
-    }
+    Ok(stripped)
+}
+
+fn write_replacement(
+    stripped: &[u8],
+    page: u32,
+    block: &Replacement,
+    rotation: Option<f32>,
+) -> Result<Vec<u8>> {
     // Check the actual replacement and all neighboring runs before
     // converting native page text to a rotated editable layer.
     if let Some(angle) = rotation {
-        return crate::text_layer::add_rotated(&stripped, page, block, angle);
+        return crate::text_layer::add_rotated(stripped, page, block, angle);
     }
     if !block.layout.is_empty() {
         let fallback;
@@ -198,7 +309,7 @@ fn replace_with_rotation(
             &block.spans
         };
         return crate::rich_text::add_positioned(
-            &stripped,
+            stripped,
             page,
             &block.text,
             block.rect,
@@ -208,7 +319,7 @@ fn replace_with_rotation(
     }
     if !block.spans.is_empty() {
         return crate::rich_text::add_aligned(
-            &stripped,
+            stripped,
             page,
             &block.text,
             block.rect,
@@ -217,7 +328,7 @@ fn replace_with_rotation(
         );
     }
     crate::content::add_text_styled(
-        &stripped,
+        stripped,
         page,
         &block.text,
         block.rect,
