@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn open_strokes_keep_their_endpoints_and_unfinished_polygons_stay_open() {
         for (closed, n) in [(false, 3), (true, 2)] {
-            let points = vec![pos2(20., 20.), pos2(90., 20.), pos2(90., 90.)];
+            let points = [pos2(20., 20.), pos2(90., 20.), pos2(90., 90.)];
             let draw = |p: &egui::Painter| {
                 paint_outline(
                     p,
