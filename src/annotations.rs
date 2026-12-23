@@ -1,4 +1,6 @@
 //! Standard PDF annotations, revision history, and geometry in displayed-page points.
+mod corners;
+
 pub use crate::fill::{FillPattern, Gradient};
 pub use crate::stroke::StrokeStyle;
 use anyhow::{Context, Result, ensure};
@@ -283,6 +285,14 @@ pub enum Kind {
     },
 }
 impl Kind {
+    pub fn supports_rounded_corners(&self) -> bool {
+        match self {
+            Self::Rectangle | Self::Polygon { closed: true, .. } => true,
+            Self::Shape { shape } => *shape != Shape::Circle,
+            _ => false,
+        }
+    }
+
     pub fn supports_pattern_fill(&self) -> bool {
         matches!(
             self,
@@ -539,6 +549,9 @@ pub struct Style {
     pub gradient: Option<Gradient>,
     pub opacity: f32,
     pub width: f32,
+    /// Percent of the available trim at each corner. Keep the original vertices editable.
+    #[serde(default, skip_serializing_if = "corners::sharp")]
+    pub corner_rounding: u8,
     #[serde(default)]
     pub stroke: StrokeStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -561,6 +574,7 @@ impl Default for Style {
             gradient: None,
             opacity: 1.0,
             width: 2.0,
+            corner_rounding: 0,
             stroke: StrokeStyle::Solid,
             line_endings: None,
             font_size: 14.0,
@@ -709,6 +723,7 @@ impl Annotation {
                 && self.style.image_blur.is_finite()
                 && (0.0..=32.).contains(&self.style.image_blur)
                 && (0.1..=30.0).contains(&self.style.width)
+                && self.style.corner_rounding <= 100
                 && self
                     .style
                     .hatch_spacing
@@ -2112,50 +2127,26 @@ fn raw_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
             .iter()
             .map(|p| path(p.clone(), false, false))
             .collect(),
-        Kind::Rectangle => {
-            let mut result = vec![];
-            if a.style.fill.is_some() {
-                result.extend(fill_paths(vec![
-                    [r[0], r[1]],
-                    [r[2], r[1]],
-                    [r[2], r[3]],
-                    [r[0], r[3]],
-                ]));
-            }
-            result.push(box_path(r, false));
-            result
-        }
-        Kind::Ellipse => {
-            let points: Vec<_> = (0..64)
-                .map(|i| {
-                    let angle = i as f32 / 64.0 * std::f32::consts::TAU;
-                    [0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()]
-                })
-                .collect();
-            let mut result = vec![];
-            if a.style.fill.is_some() {
-                result.extend(fill_paths(points.iter().map(|p| a.local(*p)).collect()));
-            }
-            result.push(path(points, true, false));
-            result
-        }
-        Kind::Shape { shape } => {
-            let points = shape.outline();
+        Kind::Rectangle
+        | Kind::Ellipse
+        | Kind::Shape { .. }
+        | Kind::Polygon { closed: true, .. } => {
+            let points = corners::outline(a);
             let mut paths = vec![];
             if a.style.fill.is_some() {
-                paths.extend(fill_paths(points.iter().map(|p| a.local(*p)).collect()));
+                paths.extend(fill_paths(points.clone()));
             }
-            paths.push(path(points, true, false));
+            paths.push(Primitive::Path {
+                points,
+                closed: true,
+                fill: false,
+            });
             paths
         }
-        Kind::Polygon { points, closed } => {
-            let mut paths = vec![];
-            if *closed && a.style.fill.is_some() {
-                paths.extend(fill_paths(points.iter().map(|p| a.local(*p)).collect()));
-            }
-            paths.push(path(points.clone(), *closed, false));
-            paths
-        }
+        Kind::Polygon {
+            points,
+            closed: false,
+        } => vec![path(points.clone(), false, false)],
         Kind::Line { start, end, .. } | Kind::DoubleArrow { start, end } => {
             let mut paths = vec![path(vec![*start, *end], false, false)];
             let double = matches!(a.kind, Kind::DoubleArrow { .. });
@@ -3297,20 +3288,16 @@ pub(crate) fn write_parsed(
                     ),
                 );
             }
-            Kind::Polygon { points, .. } => {
-                d.set(
-                    "Vertices",
-                    pdf_numbers(points.iter().flat_map(|p| point(a.local(*p)))),
-                );
-                if let Some(fill) = a.style.fill {
-                    d.set("IC", pdf_numbers(fill));
-                }
-            }
-            Kind::Shape { shape } => {
-                if !matches!(shape, Shape::Square | Shape::Circle) {
+            Kind::Polygon { .. } | Kind::Shape { .. } => {
+                if !matches!(
+                    a.kind,
+                    Kind::Shape {
+                        shape: Shape::Square | Shape::Circle
+                    }
+                ) {
                     d.set(
                         "Vertices",
-                        pdf_numbers(shape.outline().into_iter().flat_map(|p| point(a.local(p)))),
+                        pdf_numbers(corners::outline(a).into_iter().flat_map(point)),
                     );
                 }
                 if let Some(fill) = a.style.fill {

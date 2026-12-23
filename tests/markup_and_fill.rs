@@ -1,6 +1,7 @@
 use mypdf_milestone0::{
     annotations::{
-        self as ann, Annotation, FillPattern, Gradient, Kind, Markup, Primitive, StrokeStyle, Style,
+        self as ann, Annotation, FillPattern, Gradient, Kind, Markup, Primitive, Shape,
+        StrokeStyle, Style,
     },
     convert, fill, viewer,
 };
@@ -144,6 +145,7 @@ fn squiggly_exports_as_native_pdf_markup_and_renders_sharply_after_reload() {
 fn old_style_metadata_defaults_to_solid_fill_and_patterns_survive_history() {
     let mut json = serde_json::to_value(Style::default()).unwrap();
     json.as_object_mut().unwrap().remove("fill_pattern");
+    assert!(json.get("corner_rounding").is_none());
     assert!(json.get("hatch_spacing").is_none() && json.get("gradient").is_none());
     assert_eq!(
         serde_json::from_value::<Style>(json).unwrap(),
@@ -176,6 +178,148 @@ fn old_style_metadata_defaults_to_solid_fill_and_patterns_survive_history() {
     assert_eq!(session.annotations, vec![mark]);
     session.redo();
     assert_eq!(session.annotations, vec![patterned]);
+}
+
+#[test]
+fn rounded_corners_preserve_vertices_and_closed_outlines_after_reload() {
+    let mut kinds = vec![
+        Kind::Rectangle,
+        Kind::Polygon {
+            points: vec![
+                [0., 0.],
+                [1., 0.],
+                [1., 1.],
+                [0.5, 0.6],
+                [0.5, 0.6],
+                [0., 1.],
+                [0., 0.],
+            ],
+            closed: true,
+        },
+    ];
+    kinds.extend(
+        [
+            Shape::Square,
+            Shape::Diamond,
+            Shape::Triangle,
+            Shape::Pentagon,
+            Shape::Hexagon,
+            Shape::Cloud,
+            Shape::Semicircle,
+        ]
+        .map(|shape| Kind::Shape { shape }),
+    );
+    let mut marks = Vec::new();
+    for (row, kind) in kinds.into_iter().enumerate() {
+        assert!(kind.supports_rounded_corners());
+        for (col, corner_rounding) in [1, 45, 100].into_iter().enumerate() {
+            let x = 15. + col as f32 * 150.;
+            let y = 15. + row as f32 * 90.;
+            let a = Annotation::new(
+                0,
+                [x, y, x + 120., y + 60.],
+                kind.clone(),
+                Style {
+                    corner_rounding,
+                    fill: Some([0.45, 0.65, 0.9]),
+                    ..Default::default()
+                },
+            );
+            let paths = a.outline_primitives();
+            let [
+                Primitive::Path {
+                    points: fill,
+                    closed: true,
+                    fill: true,
+                },
+                Primitive::Path {
+                    points,
+                    closed: true,
+                    fill: false,
+                },
+            ] = paths.as_slice()
+            else {
+                panic!("Expected closed outline and fill")
+            };
+            assert_eq!(points, fill);
+            assert!(points.len() > 8);
+            assert!(points.iter().flatten().all(|v| v.is_finite()));
+            assert_ne!(points.first(), points.last());
+            assert!(points.windows(2).all(|p| p[0] != p[1]));
+            marks.push(a);
+        }
+    }
+    let bytes = ann::export(&convert::blank(450., 810.).unwrap(), &marks).unwrap();
+    let doc = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(ann::load(&doc), marks);
+}
+
+#[test]
+fn rounded_corners_share_hit_targets_and_saved_gradient_after_transforms() {
+    let mut a = Annotation::new(
+        0,
+        [20., 40., 180., 120.],
+        Kind::Rectangle,
+        Style {
+            corner_rounding: 100,
+            fill: Some([1., 0., 0.]),
+            fill_pattern: FillPattern::Gradient,
+            gradient: Some(Gradient {
+                end: [0., 0., 1.],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    a.rotation = 15.;
+    a.flip_x = true;
+    let inside = a.rotated([36., 56.]);
+    let outside = a.rotated([24., 44.]);
+    assert!(a.hit_test(inside, 0.));
+    assert!(!a.hit_test(outside, 0.));
+    let bytes = ann::export(
+        &convert::blank(200., 160.).unwrap(),
+        std::slice::from_ref(&a),
+    )
+    .unwrap();
+    let (size, pixels) = viewer::render_page(&bytes, 0, 2.).unwrap();
+    let pixel = |[x, y]: [f32; 2]| {
+        let i = ((2. * y) as usize * size[0] + (2. * x) as usize) * 4;
+        &pixels[i..i + 3]
+    };
+    assert_eq!(pixel(outside), &[255, 255, 255]);
+    assert!(pixel(inside)[1] < 10);
+    a.style.corner_rounding = 0;
+    assert!(a.hit_test(outside, 0.));
+    a.style.corner_rounding = 101;
+    assert!(a.validate().is_err());
+}
+
+#[test]
+fn corners_do_not_change_ellipses_circles_or_open_paths() {
+    for kind in [
+        Kind::Ellipse,
+        Kind::Shape {
+            shape: Shape::Circle,
+        },
+        Kind::Polygon {
+            closed: false,
+            points: vec![[0., 0.], [1., 0.], [1., 1.]],
+        },
+    ] {
+        assert!(!kind.supports_rounded_corners());
+        let mut a = Annotation::new(0, [0., 0., 100., 100.], kind, Style::default());
+        let outline = |a: &Annotation| {
+            let paths = a.outline_primitives();
+            let [Primitive::Path { points, closed, .. }] = paths.as_slice() else {
+                panic!("Expected one path")
+            };
+            (points.clone(), *closed)
+        };
+        let before = outline(&a);
+        a.style.corner_rounding = 100;
+        assert_eq!(before, outline(&a));
+    }
 }
 
 #[test]

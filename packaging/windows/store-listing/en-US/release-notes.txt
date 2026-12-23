@@ -1,6 +1,7 @@
 Ashina PDF Editor 3.8.0
 
 • Draw → Eraser now has two choices. Ink trims strokes. Objects previews lines, arrows and shapes in red. Release to remove them, press Esc to cancel, or undo a whole swipe at once.
+• In Draw, adjust Corners on rectangles, diamonds, triangles and other closed shapes. Set it to 0% for sharp corners.
 • Thick outlines now join cleanly at every corner, including in drawing previews.
 • Edit mode now recognizes text in PDFs that share fonts across pages, including documents created with dompdf.
 • On Windows, open the menu beside Home or press F10. Choose Show menu bar to keep the full row visible. Ashina remembers your choice. Alt+F still opens File.

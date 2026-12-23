@@ -107,6 +107,91 @@ fn eraser_modes_preview() {
 }
 
 #[test]
+#[ignore = "Check the live Corners control against the same drawings in a saved PDF"]
+fn rounded_corners_preview() {
+    use mypdf_milestone0::annotations::{Annotation, Kind, Shape, Style};
+    let root = PathBuf::from(std::env::var_os("MYPDF_PREVIEW_DIR").expect("Set MYPDF_PREVIEW_DIR"));
+    std::fs::create_dir_all(&root).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    ctx.set_theme(egui::ThemePreference::Light);
+    let pdf = mypdf_milestone0::convert::blank(570., 430.).unwrap();
+    app.open_memory("Rounded shapes.pdf".into(), pdf, &ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.tabs[0].session.is_none() {
+        app.events(&ctx);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.home.visible = false;
+    app.editor.mode = editing::Mode::Draw;
+    app.editor.select_tool(editing::Tool::Select);
+    app.inspector = true;
+    let shape = |shape| Kind::Shape { shape };
+    let kinds = [
+        Kind::Rectangle,
+        shape(Shape::Diamond),
+        shape(Shape::Triangle),
+        shape(Shape::Hexagon),
+        shape(Shape::Pentagon),
+        shape(Shape::Square),
+        shape(Shape::Semicircle),
+        Kind::Polygon {
+            closed: true,
+            points: vec![
+                [0., 0.],
+                [0.65, 0.],
+                [1., 0.5],
+                [0.65, 1.],
+                [0., 1.],
+                [0.35, 0.5],
+            ],
+        },
+        shape(Shape::Cloud),
+    ];
+    let palette = [
+        [0.09, 0.43, 0.36],
+        [0.14, 0.37, 0.83],
+        [0.48, 0.29, 0.76],
+        [0.80, 0.32, 0.12],
+    ];
+    let mut marks = Vec::new();
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let x = 115. + 170. * (i % 3) as f32;
+        let y = 91. + 124. * (i / 3) as f32;
+        let w = if i == 5 { 43. } else { 60. };
+        let color = palette[i % palette.len()];
+        marks.push(Annotation::new(
+            0,
+            [x - w, y - 43., x + w, y + 43.],
+            kind,
+            Style {
+                corner_rounding: [42, 36, 31, 50, 45, 55, 48, 45, 96][i],
+                color,
+                fill: Some(color.map(|v| 0.83 + v * 0.17)),
+                width: 2.8,
+                ..Default::default()
+            },
+        ));
+    }
+    app.tabs[0].selected_annotation = Some(marks[0].id.clone());
+    let session = app.tabs[0].session.as_mut().unwrap();
+    session.commit(marks).unwrap();
+    std::fs::write(
+        root.join("Rounded-Shapes.pdf"),
+        session.snapshot_bytes().unwrap(),
+    )
+    .unwrap();
+    let mut preview = Preview {
+        size: Some(vec2(1120., 800.)),
+        ..Default::default()
+    };
+    preview.settle(&mut app, &ctx);
+    let output = preview.capture(&mut app, &ctx);
+    preview.save(&ctx, output, &root.join("corners.png"));
+}
+
+#[test]
 #[ignore = "Renders the drawing fill inspector with a live shape selection"]
 fn drawing_fill_preview() {
     use mypdf_milestone0::annotations::{Annotation, FillPattern, Gradient, Kind, Shape, Style};
