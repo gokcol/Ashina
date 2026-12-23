@@ -879,6 +879,7 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         ui::set_icon_style(&ctx, theme::IconStyle::from_key(&style)).unwrap();
     }
     if collection == "WindowsMenus" {
+        theme::set_menu_bar(true).unwrap();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview_portable_menu"), true));
     }
     app.editor.mode = editing::Mode::Annotate;

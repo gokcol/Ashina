@@ -65,6 +65,8 @@ pub(super) fn icon(id: &str) -> Icon {
         "tool_search" => Icon::ToolSearch,
         "translate_selection" | "translate_page" | "translation_languages" => Icon::Translate,
         "home" => Icon::Home,
+        #[cfg(any(not(target_os = "macos"), test))]
+        "toggle_menu_bar" => Icon::MenuBar,
         "zen" => Icon::Zen,
         "theme_system" | "theme_light" | "theme_dark" => Icon::Theme,
         "zoom_in" => Icon::Plus,

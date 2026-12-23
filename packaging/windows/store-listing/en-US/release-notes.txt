@@ -1,5 +1,6 @@
-Ashina PDF Editor 3.7.3
+Ashina PDF Editor 3.7.4
 
-• Open Home → Performance to see how much memory your PDFs use. Compare documents with color-coded bars for PDF data and edits, indexed text and cached pages.
-• Hover or drag across the graph to inspect up to five minutes of memory readings. Performance refreshes every 15 seconds while open and clears the graph when you close it.
-• Choose Shared & other to see how much memory fonts, thumbnails and other caches use. The breakdown also shows how much memory remains unattributed.
+• On Windows, open the menu beside Home or press F10. Choose Show menu bar to restore the full row or Hide menu bar to reclaim the space. Ashina remembers your choice. Alt+F still opens File.
+• Digital signatures and Quick Sign record your local time and UTC offset. Dated previews, signed documents and signature details show the offset, including half hours such as UTC+05:30.
+• Settings and Appearance are on Home alongside Performance and Customize. Home has one Open Files button, leaving more space for document tabs.
+• The eraser appears only in Draw, including on the floating touch toolbar. Leaving Draw turns it off.

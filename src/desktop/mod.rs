@@ -1147,6 +1147,13 @@ impl Viewer {
             "hf_remove_all" => {
                 self.remove_header_footer(ctx, mypdf_milestone0::header_footer::Kind::ALL.to_vec())
             }
+            #[cfg(any(not(target_os = "macos"), test))]
+            "toggle_menu_bar" => {
+                if let Err(e) = theme::set_menu_bar(!theme::menu_bar()) {
+                    self.status = Some((format!("Could not save the menu bar setting: {e}"), true));
+                }
+                ctx.request_repaint();
+            }
             "theme_system" => ui::set_theme_preference(ctx, egui::ThemePreference::System),
             "theme_light" => ui::set_theme_preference(ctx, egui::ThemePreference::Light),
             "theme_dark" => ui::set_theme_preference(ctx, egui::ThemePreference::Dark),
@@ -1723,12 +1730,15 @@ impl Viewer {
             }
         }
         #[cfg(any(not(target_os = "macos"), test))]
-        if !cfg!(target_os = "macos")
-            || ctx.data(|d| {
-                d.get_temp::<bool>(egui::Id::new("preview_portable_menu"))
-                    .unwrap_or(false)
-            })
-        {
+        let (windows_menu, show_menu_bar) = portable_menu::layout(ctx);
+        #[cfg(any(not(target_os = "macos"), test))]
+        let menu_document = !self.home.visible
+            && self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.bytes.is_some());
+        #[cfg(any(not(target_os = "macos"), test))]
+        if show_menu_bar {
             egui::TopBottomPanel::top("application_menus")
                 .frame(
                     egui::Frame::new()
@@ -1739,20 +1749,13 @@ impl Viewer {
                     file_action = ui::chrome_scope(ui, |ui| {
                         portable_menu::bar(
                             ui,
-                            !self.home.visible
-                                && self
-                                    .tabs
-                                    .get(self.active)
-                                    .is_some_and(|t| t.bytes.is_some()),
+                            menu_document,
                             self.saving_tab.is_some(),
                             &recent,
                             self.productivity.script_menu(),
                         )
                     });
                 });
-        }
-        if let Some(choice) = file_action.take() {
-            self.recent_menu_action(choice, ctx);
         }
         egui::TopBottomPanel::top("document_tabs")
             .frame(
@@ -1788,6 +1791,18 @@ impl Viewer {
                                 self.tab_controls.request_window_drag();
                             }
                         }
+                        #[cfg(any(not(target_os = "macos"), test))]
+                        if windows_menu
+                            && let Some(choice) = portable_menu::hamburger(
+                                ui,
+                                menu_document,
+                                self.saving_tab.is_some(),
+                                &recent,
+                                self.productivity.script_menu(),
+                            )
+                        {
+                            file_action = Some(choice);
+                        }
                         let home = ActionButton::new(Icon::Home, "Home")
                             .tab()
                             .compact()
@@ -1809,6 +1824,9 @@ impl Viewer {
                     });
                 })
             });
+        if let Some(choice) = file_action.take() {
+            self.recent_menu_action(choice, ctx);
+        }
         if let Some(a) = action.take() {
             self.action(a, ctx);
         }
@@ -4654,6 +4672,82 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn windows_hamburger_restores_and_hides_the_menu_bar_by_mouse_and_touch() {
+        for touch in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview_portable_menu"), true));
+            let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+            if touch {
+                theme::set_density(theme::Density::Comfortable);
+            }
+            let mut frame = |events| toolbar_only_frame(&mut app, &ctx, events);
+            let has = |out: &egui::FullOutput, name: &str| {
+                out.platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(name))
+            };
+            assert_eq!(portable_menu::layout(&ctx), (true, false));
+            for (shown, command) in [(false, "Show menu bar"), (true, "Hide menu bar")] {
+                frame(vec![]);
+                let out = frame(vec![]);
+                assert_eq!(has(&out, "File"), shown);
+                let menu = test_button_center(&out, "Application menu");
+                let home = test_button_center(&out, "Home");
+                assert!(menu.x < home.x && (menu.y - home.y).abs() < 1.);
+                let click = |at, frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::FullOutput| {
+                    if touch {
+                        tap(at, |events| {
+                            frame(events);
+                        });
+                    } else {
+                        frame(click_event(at, true));
+                        frame(click_event(at, false));
+                    }
+                };
+                click(menu, &mut frame);
+                frame(vec![]);
+                let popup = frame(vec![]);
+                assert!(has(&popup, "File") && has(&popup, "Help"));
+                click(test_button_center(&popup, command), &mut frame);
+                assert_eq!(theme::menu_bar(), !shown);
+                assert!(!egui::Popup::is_any_open(&ctx));
+            }
+            assert!(!has(&frame(vec![]), "File"));
+            theme::set_density(theme::Density::Compact);
+        }
+    }
+
+    #[test]
+    fn windows_hamburger_keeps_alt_shortcuts_and_nested_commands() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview_portable_menu"), true));
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let mut frame = |events| toolbar_only_frame(&mut app, &ctx, events);
+        frame(vec![]);
+        frame(key(egui::Key::F, egui::Modifiers::ALT));
+        test_button_center(&frame(vec![]), "Open…");
+        frame(key(egui::Key::Escape, egui::Modifiers::NONE));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        frame(key(egui::Key::F10, egui::Modifiers::NONE));
+        frame(vec![]);
+        for label in ["File", "Settings…"] {
+            let at = test_button_center(&frame(vec![]), label);
+            tap(at, |events| {
+                frame(events);
+            });
+            frame(vec![]);
+        }
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(app.digital.open && app.home.visible);
+    }
+
     #[test]
     fn pending_text_can_be_saved_from_the_footer_or_share_before_delivery() {
         for from_share in [false, true] {

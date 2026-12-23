@@ -543,6 +543,8 @@ thread_local! {
     static STYLE: Cell<Style> = const { Cell::new(Style::Studio) };
     static ICON_STYLE: Cell<IconStyle> = const { Cell::new(IconStyle::Selective) };
     static PANEL_TINT: Cell<PanelTint> = const { Cell::new(PanelTint::SoftGray) };
+    #[cfg(any(not(target_os = "macos"), test))]
+    static WINDOWS_MENU_BAR: Cell<bool> = const { Cell::new(false) };
     static PAGE_CURL: Cell<bool> = const { Cell::new(false) };
     static TOUCH_TARGET: Cell<f32> = const { Cell::new(0.) };
     static DENSITY: Cell<Density> = const { Cell::new(Density::Compact) };
@@ -569,6 +571,20 @@ pub(super) fn set_icon_style(style: IconStyle) {
 }
 pub(super) fn panel_tint() -> PanelTint {
     PANEL_TINT.with(Cell::get)
+}
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) fn menu_bar() -> bool {
+    WINDOWS_MENU_BAR.with(Cell::get)
+}
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) fn set_menu_bar(visible: bool) -> anyhow::Result<()> {
+    save_current("windows_menu_bar", if visible { "shown" } else { "hidden" })?;
+    WINDOWS_MENU_BAR.with(|v| v.set(visible));
+    Ok(())
+}
+#[cfg(any(not(target_os = "macos"), test))]
+fn decode_menu_bar(value: &serde_json::Value) -> bool {
+    value.get("windows_menu_bar").and_then(|v| v.as_str()) == Some("shown")
 }
 pub(super) fn page_curl() -> bool {
     PAGE_CURL.with(Cell::get)
@@ -711,6 +727,8 @@ pub(super) fn restore_preferences() -> ThemePreference {
     set_icon_style(decode_icon_style(&value));
     set_density(decode_density(&value));
     PANEL_TINT.with(|s| s.set(decode_panel_tint(&value)));
+    #[cfg(any(not(target_os = "macos"), test))]
+    WINDOWS_MENU_BAR.with(|s| s.set(decode_menu_bar(&value)));
     PAGE_CURL.with(|s| s.set(decode_page_curl(&value)));
     preference
 }
@@ -890,6 +908,21 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+    #[test]
+    fn windows_menu_bar_defaults_to_hidden_and_survives_appearance_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!decode_menu_bar(&serde_json::Value::Null));
+        assert!(!decode_menu_bar(
+            &serde_json::json!({"windows_menu_bar":"unknown"})
+        ));
+        for mode in ["shown", "hidden"] {
+            save_field(dir.path(), "windows_menu_bar", mode).unwrap();
+            save_field(dir.path(), "theme", "light").unwrap();
+            let value = super::super::preferences::load(dir.path(), "interface.json").unwrap();
+            assert_eq!(decode_menu_bar(&value), mode == "shown");
+            assert_eq!(value["theme"], "light");
         }
     }
     #[test]

@@ -390,6 +390,10 @@ pub(super) enum Icon {
     Star,
     Sparkle,
     More,
+    #[cfg(any(not(target_os = "macos"), test))]
+    Menu,
+    #[cfg(any(not(target_os = "macos"), test))]
+    MenuBar,
     Plus,
     Minus,
     Back,
@@ -1511,6 +1515,22 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             };
             star([0.42, 0.56], 0.34);
             star([0.78, 0.2], 0.14);
+        }
+        #[cfg(any(not(target_os = "macos"), test))]
+        Icon::Menu => {
+            for y in [0.21, 0.5, 0.79] {
+                line(&[[0.1, y], [0.9, y]]);
+            }
+        }
+        #[cfg(any(not(target_os = "macos"), test))]
+        Icon::MenuBar => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.08, 0.12), p(0.92, 0.88)),
+                2.,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            line(&[[0.08, 0.37], [0.92, 0.37]]);
         }
         Icon::More => {
             for x in [0.2, 0.5, 0.8] {

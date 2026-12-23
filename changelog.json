@@ -2,6 +2,15 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.7.4",
+      "changes": [
+        "On Windows, open the menu beside Home or press F10. Choose Show menu bar to restore the full row or Hide menu bar to reclaim the space. Ashina remembers your choice. Alt+F still opens File.",
+        "Digital signatures and Quick Sign record your local time and UTC offset. Dated previews, signed documents and signature details show the offset, including half hours such as UTC+05:30.",
+        "Settings and Appearance are on Home alongside Performance and Customize. Home has one Open Files button, leaving more space for document tabs.",
+        "The eraser appears only in Draw, including on the floating touch toolbar. Leaving Draw turns it off."
+      ]
+    },
+    {
       "version": "3.7.3",
       "changes": [
         "Open Home → Performance to see how much memory your PDFs use. Compare documents with color-coded bars for PDF data and edits, indexed text and cached pages.",
