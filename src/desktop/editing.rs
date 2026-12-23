@@ -1576,14 +1576,12 @@ fn paint_annotation_impl(
                 if fill {
                     annotation_geometry::paint_path_fill(painter, a, points, point);
                 } else {
-                    let mut p: Vec<_> = points.into_iter().map(point).collect();
-                    if closed {
-                        p.push(p[0]);
-                    }
-                    painter.add(egui::Shape::line(
-                        p,
+                    annotation_geometry::paint_outline(
+                        painter,
+                        points.into_iter().map(point).collect(),
+                        closed,
                         Stroke::new(a.style.width * scale, color(a.style.color, a.style.opacity)),
-                    ));
+                    );
                 }
             }
             Primitive::Head {
@@ -2063,10 +2061,12 @@ pub(super) fn page_object_interaction(
             {
                 points.push(p);
             }
-            if v.closed && points.len() > 2 {
-                points.push(points[0]);
-            }
-            painter.add(egui::Shape::line(points, Stroke::new(1.5, theme::accent())));
+            annotation_geometry::paint_outline(
+                &painter,
+                points,
+                v.closed,
+                Stroke::new(1.5, theme::accent()),
+            );
         }
     }
     let multitouch = ctx.input(|i| i.multi_touch().is_some_and(|t| t.num_touches > 1));

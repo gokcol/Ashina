@@ -2,9 +2,10 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.8.0** (Mac build **307**) gives document tabs more room and records the signer’s local time and UTC offset in digital signatures.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.8.0** (Mac build **308**) gives document tabs more room and records the signer’s local time and UTC offset in digital signatures.
 
-- **Draw → Eraser** starts in **Ink** mode. Choose **Objects** in the inspector to erase whole lines, arrows and shapes. Release to remove the red preview, press Esc to cancel, or undo the entire gesture at once.
+- **Draw → Eraser** starts in **Ink** mode. Choose **Objects** in the inspector to erase whole lines, arrows and shapes. Release to erase the drawings highlighted in red. Press Esc to cancel or Undo to restore a whole swipe.
+- Thick outlines now join cleanly at all corners on the page and in drawing previews.
 - **Edit** now finds text in PDFs that define fonts once for several pages, including documents created with dompdf.
 - On Windows, open **☰** beside Home or press **F10**. Choose **Show menu bar** to keep the full row visible. **Alt+F** still opens File directly.
 - On **Home**, find **Settings** and **Appearance** on the same row as **Performance** and **Customize**.

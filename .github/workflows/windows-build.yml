@@ -99,7 +99,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: dist/ocr/windows-${{ matrix.arch }}
-          key: windows-ocr-${{ matrix.arch }}-${{ hashFiles('scripts/build-ocr-windows.ps1', 'packaging/windows/ocr/**') }}
+          # Share the identical x64 bundle with windows-msix.yml. ARM64 has a
+          # separate native runtime. Both still run the scanned-PDF OCR test.
+          key: windows-ocr-${{ matrix.arch == 'arm64' && 'arm64-' || '' }}${{ hashFiles('scripts/build-ocr-windows.ps1', 'packaging/windows/ocr/**') }}
       - name: Build offline OCR runtime and language models
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         shell: pwsh
