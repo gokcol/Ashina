@@ -475,7 +475,7 @@ impl Viewer {
                                     .size(11.5)
                                     .color(theme::muted()),
                             );
-                        } else {
+                        } else if tab.xfa.is_none() {
                             unlock = ui
                                 .add(ActionButton::new(Icon::Pen, "Enable editing…"))
                                 .on_hover_text(
@@ -550,7 +550,7 @@ impl Viewer {
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(16.))
             .show(ctx, |ui| {
                 close = panels::closable_heading(ui, "Signatures", "Close signature panel");
-                if tab.signed_original.is_none() && tab.signed {
+                if tab.signed_original.is_none() && tab.signed && tab.xfa.is_none() {
                     unlock = ui.add(ActionButton::new(Icon::Pen, "Enable editing…")).clicked();
                 }
                 egui::ScrollArea::vertical().id_salt("signature_details").show(ui, |ui| {
@@ -738,7 +738,7 @@ impl Viewer {
                                     if ui.add(ActionButton::new(Icon::Read, "View signed version")).clicked() {
                                         view_signed = Some(v.field.name.clone());
                                     }
-                                    if ui.add(ActionButton::new(Icon::Trash, "Remove signature…")).clicked() {
+                                    if tab.xfa.is_none() && ui.add(ActionButton::new(Icon::Trash, "Remove signature…")).clicked() {
                                         remove = Some(v.field.name.clone());
                                     }
                                 });

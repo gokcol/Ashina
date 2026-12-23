@@ -1147,10 +1147,7 @@ fn acroform(doc: &mut Document) -> Result<ObjectId> {
         }
     };
     let form = doc.get_dictionary(id)?.clone();
-    ensure!(
-        !form.has(b"XFA"),
-        "This PDF uses an XFA form. Ashina works with standard PDF forms."
-    );
+    ensure!(!form.has(b"XFA"), crate::forms::xfa::READ_ONLY);
     let fields = form
         .get(b"Fields")
         .ok()
@@ -1322,7 +1319,7 @@ pub fn describe(bytes: &[u8]) -> Result<Vec<Designed>> {
     }
     ensure!(
         !acroform_dict(&doc).is_some_and(|f| f.has(b"XFA")),
-        "This PDF uses an XFA form. Ashina works with standard PDF forms."
+        crate::forms::xfa::READ_ONLY
     );
     let geometry = crate::annotations::page_geometry(bytes)?;
     let (pages, _) = page_map(&doc);

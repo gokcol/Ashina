@@ -1449,6 +1449,7 @@ fn change_label(
 
 #[derive(Clone, Debug)]
 pub struct Capabilities {
+    pub xfa: bool,
     pub signed: bool,
     pub certified: bool,
     pub encrypted: bool,
@@ -1457,14 +1458,15 @@ pub struct Capabilities {
     pub unlocked: bool,
 }
 impl Capabilities {
-    /// Whether this document may be rewritten: unsigned and unencrypted, or a
+    /// Whether this non-XFA document may be rewritten: unsigned and unencrypted, or a
     /// signed document the user unlocked (saved as an incremental update).
     pub fn rewritable(&self) -> bool {
-        !self.encrypted && (!(self.signed || self.certified) || self.unlocked)
+        !self.xfa && !self.encrypted && (!(self.signed || self.certified) || self.unlocked)
     }
 }
 pub fn inspect(doc: &Document) -> Capabilities {
     Capabilities {
+        xfa: crate::forms::xfa::present(doc),
         unlocked: crate::signature_edit::is_unlocked(doc),
         signed: crate::document::has_signatures(doc),
         certified: doc.catalog().is_ok_and(|d| d.get(b"Perms").is_ok()),

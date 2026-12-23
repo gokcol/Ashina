@@ -43,6 +43,10 @@ fn fingerprints(doc: &Document) -> Vec<[u8; 32]> {
 /// then use [`incremental_update`] against these bytes.
 pub fn unlock(bytes: &[u8]) -> Result<()> {
     let doc = Document::load_mem(bytes)?;
+    ensure!(
+        !crate::forms::xfa::present(&doc),
+        crate::forms::xfa::READ_ONLY
+    );
     ensure!(!doc.is_encrypted(), "Encrypted PDFs cannot be edited");
     registry().lock().unwrap().extend(fingerprints(&doc));
     Ok(())
@@ -76,6 +80,10 @@ pub fn incremental_update(original: &[u8], edited: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn append_changes(original: &[u8], prev: &Document, next: &Document) -> Result<Vec<u8>> {
+    ensure!(
+        !crate::forms::xfa::present(prev),
+        crate::forms::xfa::READ_ONLY
+    );
     ensure!(!prev.is_encrypted(), "Encrypted PDFs cannot be edited");
     let mut update = IncrementalDocument::create_from(original.to_vec(), prev.clone());
     let mut changed = 0;
@@ -333,6 +341,10 @@ fn placed_widget(field: &Dictionary, field_id: ObjectId, sig_id: ObjectId) -> bo
 pub fn remove_signature(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
     let doc = Document::load_mem(bytes)?;
     ensure!(!doc.is_encrypted(), "Encrypted PDFs cannot be edited");
+    ensure!(
+        !crate::forms::xfa::present(&doc),
+        crate::forms::xfa::READ_ONLY
+    );
     let (field_id, sig_id, _) = signature_dictionary(&doc, field)?;
     let widgets = signature_widgets(&doc)
         .into_iter()

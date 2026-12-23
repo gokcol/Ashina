@@ -769,6 +769,7 @@ pub enum Event {
         capabilities: crate::annotations::Capabilities,
         editing_warning: Option<String>,
         recovered: bool,
+        xfa: Option<crate::forms::xfa::Preview>,
     },
     Indexed {
         page: usize,
@@ -971,6 +972,7 @@ fn run_worker(
         return Ok(());
     }
     let mut recovered = false;
+    let mut xfa = None;
     let allow_copy = restricted.as_ref().is_none_or(|view| view.copy);
     let (annotations, capabilities, rendering, editing_warning) = if let Some(view) = &restricted {
         (
@@ -987,6 +989,9 @@ fn run_worker(
             }
             Ok(mut doc) => {
                 let caps = crate::annotations::inspect(&doc);
+                if caps.xfa {
+                    xfa = Some(crate::forms::xfa::preview(&doc));
+                }
                 if doc.xref_start == 0 && caps.rewritable() {
                     // Rebase only reconstructed, unsigned files. Keep the damaged input
                     // on disk until the user has explicitly chosen a destination.
@@ -1008,6 +1013,7 @@ fn run_worker(
             Err(e) => (
                 vec![],
                 crate::annotations::Capabilities {
+                    xfa: false,
                     signed: bytes.windows(10).any(|w| w == b"/ByteRange"),
                     certified: true,
                     encrypted: false,
@@ -1057,6 +1063,7 @@ fn run_worker(
         annotations,
         capabilities,
         editing_warning,
+        xfa,
         recovered,
     });
     let mut render_cache = hayro::RenderCache::new();

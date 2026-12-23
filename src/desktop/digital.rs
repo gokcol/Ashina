@@ -1052,6 +1052,7 @@ fn sign_using(
 
 pub(super) fn signing_limitation(tab: &Tab) -> Option<&'static str> {
     match &tab.capabilities {
+        Some(c) if c.xfa => Some("XFA forms are view-only in Ashina."),
         Some(c) if c.certified => {
             Some("Certification restrictions are unsupported; this PDF cannot be extended here.")
         }

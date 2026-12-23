@@ -227,6 +227,10 @@ fn checked_input(
 fn checked_document(bytes: &[u8], field: &str) -> Result<Vec<SignatureEvidence>> {
     let doc = lopdf::Document::load_mem(bytes)?;
     ensure!(
+        !crate::forms::xfa::present(&doc),
+        crate::forms::xfa::READ_ONLY
+    );
+    ensure!(
         matches!(
             doc.reference_table.cross_reference_type,
             lopdf::xref::XrefType::CrossReferenceTable

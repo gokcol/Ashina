@@ -3732,6 +3732,7 @@ dependencies = [
  "resvg",
  "rfd",
  "rhai",
+ "roxmltree",
  "rpassword",
  "rsa",
  "rustybuzz",
