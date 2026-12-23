@@ -1788,12 +1788,10 @@ impl Viewer {
                                 self.tab_controls.request_window_drag();
                             }
                         }
-                        let mut home = ActionButton::new(Icon::Home, "Home")
+                        let home = ActionButton::new(Icon::Home, "Home")
                             .tab()
+                            .compact()
                             .selected(self.home.visible);
-                        if ui.available_width() < 850. {
-                            home = home.compact();
-                        }
                         if ui
                             .add(home)
                             .on_hover_text(format!(
@@ -1808,26 +1806,6 @@ impl Viewer {
                             action = Some("home");
                         }
                         self.document_tabs(ui, ctx);
-                        if ui
-                            .add(ActionButton::new(Icon::Plus, "Open PDF").compact())
-                            .clicked()
-                        {
-                            action = Some("open");
-                        }
-                        if ui
-                            .add(ActionButton::new(Icon::Settings, "Settings").compact())
-                            .on_hover_text(if cfg!(target_os = "macos") {
-                                "Settings · ⌘,"
-                            } else {
-                                "Settings · Ctrl+,"
-                            })
-                            .clicked()
-                        {
-                            action = Some("settings");
-                        }
-                        if let Some(choice) = ui::theme_menu(ui) {
-                            action = Some(choice);
-                        }
                     });
                 })
             });

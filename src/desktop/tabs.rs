@@ -1577,10 +1577,7 @@ impl Viewer {
         let area = ui.interact(
             Rect::from_min_size(
                 ui.next_widget_position(),
-                vec2(
-                    (ui.available_width() - 4. * ui::control_height()).max(1.),
-                    ui::target_size(32.),
-                ),
+                vec2(ui.available_width().max(1.), ui::target_size(32.)),
             ),
             ui.id().with("tab_area"),
             egui::Sense::click_and_drag(),
@@ -1611,8 +1608,9 @@ impl Viewer {
             })
             .clamp(ui::target_size(30.), 96.)
         });
-        // The caller renders Open, Settings and Appearance after this area.
-        let available = (ui.available_width() - chooser_width - 4. * ui::control_height()).max(36.);
+        // Only the document chooser follows the scrollable tabs.
+        let gap = ui.spacing().item_spacing.x;
+        let available = (ui.available_width() - chooser_width - gap).max(36.);
         let selected = (!self.home.visible)
             .then(|| self.tabs.get(self.active).map(|t| t.id))
             .flatten();
@@ -1626,7 +1624,7 @@ impl Viewer {
             tab_widths.iter().sum::<f32>() + 4. * visible.len().saturating_sub(1) as f32;
         let overflow = content_width > available + 0.5;
         let viewport = if overflow {
-            (available - 2. * (ui::control_height() + 4.)).max(24.)
+            (available - 2. * (ui::control_height() + gap)).max(24.)
         } else {
             available
         };
