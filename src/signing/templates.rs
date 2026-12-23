@@ -1,12 +1,22 @@
 use super::DesktopSigningRequest;
+use super::SigningTime;
 use crate::{
     annotations::{Annotation, Box2, Kind, Style},
     assets::Asset,
     signature_art::Lettering,
 };
 use anyhow::{Result, ensure};
+use chrono::Datelike;
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
+
+pub(super) fn clock(now: SigningTime, seconds: bool) -> String {
+    let time = now.format(if seconds { "%H:%M:%S" } else { "%H:%M" });
+    if now.offset().local_minus_utc() == 0 {
+        format!("{time} UTC")
+    } else {
+        format!("{time} UTC{}", now.offset())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SignatureTemplate {
@@ -95,10 +105,17 @@ impl SignatureLanguage {
         self.words()[3]
     }
 
-    pub(super) fn date(self, now: OffsetDateTime) -> String {
-        let (year, month, day) = now.to_calendar_date();
-        let month = u8::from(month) as usize;
-        let date = match self {
+    pub(super) fn date(self, now: SigningTime) -> String {
+        format!("{} · {}", self.calendar_date(now), clock(now, false))
+    }
+
+    pub fn signing_details(self, now: SigningTime) -> String {
+        format!("{} · {}", self.calendar_date(now), clock(now, true))
+    }
+
+    fn calendar_date(self, now: SigningTime) -> String {
+        let (year, month, day) = (now.year(), now.month() as usize, now.day());
+        match self {
             Self::English => {
                 let names = [
                     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
@@ -114,8 +131,7 @@ impl SignatureLanguage {
                 format!("{day} {} {year}", names[month - 1])
             }
             Self::German => format!("{day:02}.{month:02}.{year}"),
-        };
-        format!("{date} · {:02}:{:02} UTC", now.hour(), now.minute())
+        }
     }
 }
 
@@ -294,7 +310,7 @@ pub(super) fn compose(
     scale: f32,
     artwork: Option<&Asset>,
     place_artwork: impl Fn(&Asset, Box2, f32) -> Result<Annotation>,
-    now: OffsetDateTime,
+    now: SigningTime,
 ) -> Result<Vec<Annotation>> {
     let [w, h] = dimensions;
     let template = request.design.template;
@@ -351,4 +367,30 @@ pub(super) fn compose(
         }
     }
     Ok(marks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SignatureLanguage::*;
+    use crate::signing::parse_signing_time;
+
+    #[test]
+    fn dates_preserve_local_clock_and_offset_in_every_language() {
+        let at = parse_signing_time("D:20261127212714+03'00").unwrap();
+        assert_eq!(English.date(at), "27 Nov 2026 · 21:27 UTC+03:00");
+        assert_eq!(Turkish.date(at), "27 Kas 2026 · 21:27 UTC+03:00");
+        assert_eq!(German.date(at), "27.11.2026 · 21:27 UTC+03:00");
+        assert_eq!(
+            English.date(at.to_utc().fixed_offset()),
+            "27 Nov 2026 · 18:27 UTC"
+        );
+        let midnight = parse_signing_time("D:20270101001000+05'45").unwrap();
+        assert_eq!(English.date(midnight), "1 Jan 2027 · 00:10 UTC+05:45");
+        assert_eq!(
+            English.date(midnight.to_utc().fixed_offset()),
+            "31 Dec 2026 · 18:25 UTC"
+        );
+        assert!(parse_signing_time("D:20261127212714").is_none());
+        assert!(parse_signing_time("D:20261127212714+24'60").is_none());
+    }
 }

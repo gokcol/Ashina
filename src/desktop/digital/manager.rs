@@ -148,7 +148,12 @@ pub(super) struct ManagerState {
     /// Rendered previews by what they show, shared by cards and editors.
     previews: HashMap<u64, PreviewResult>,
     pending: HashSet<u64>,
-    queued: std::collections::VecDeque<(u64, DesktopSigningRequest, egui::Context)>,
+    queued: std::collections::VecDeque<(
+        u64,
+        DesktopSigningRequest,
+        egui::Context,
+        signing::SigningTime,
+    )>,
     active: usize,
     last_previews: HashMap<String, SignaturePreview>,
     slot_keys: HashMap<String, u64>,
@@ -242,37 +247,54 @@ impl ManagerState {
             .collect()
     }
     /// The preview of `request`, drawn in the background the first time.
+    #[cfg(test)]
     pub fn preview(
         &mut self,
         ctx: &egui::Context,
         request: &DesktopSigningRequest,
     ) -> Option<PreviewResult> {
-        let key = request_key(request);
+        let now = signing::signing_time_now();
+        self.preview_at(ctx, request, now, request_key(request, now))
+    }
+
+    fn preview_at(
+        &mut self,
+        ctx: &egui::Context,
+        request: &DesktopSigningRequest,
+        now: signing::SigningTime,
+        key: u64,
+    ) -> Option<PreviewResult> {
+        if request.show_date && request.layout != AppearanceLayout::ImageOnly {
+            let until_next_minute = 60_000 - now.timestamp_millis().rem_euclid(60_000);
+            ctx.request_repaint_after(std::time::Duration::from_millis(until_next_minute as u64));
+        }
         if let Some(found) = self.previews.get(&key) {
             return Some(found.clone());
         }
         if self.pending.insert(key) {
             if self.queued.len() >= 96
-                && let Some((old, _, _)) = self.queued.pop_front()
+                && let Some((old, ..)) = self.queued.pop_front()
             {
                 self.pending.remove(&old);
             }
-            self.queued.push_back((key, request.clone(), ctx.clone()));
+            self.queued
+                .push_back((key, request.clone(), ctx.clone(), now));
             self.start_previews();
         }
         None
     }
     fn start_previews(&mut self) {
         while self.active < 2 {
-            let Some((key, request, wake)) = self.queued.pop_front() else {
+            let Some((key, request, wake, now)) = self.queued.pop_front() else {
                 break;
             };
             self.active += 1;
             let tx = self.tx.clone();
             std::thread::spawn(move || {
-                let result = std::panic::catch_unwind(|| signing::signature_appearance(&request))
-                    .map_err(|_| "The preview could not be drawn.".to_string())
-                    .and_then(|r| r.map_err(|e| format!("{e:#}")));
+                let result =
+                    std::panic::catch_unwind(|| signing::signature_appearance_at(&request, now))
+                        .map_err(|_| "The preview could not be drawn.".to_string())
+                        .and_then(|r| r.map_err(|e| format!("{e:#}")));
                 let _ = tx.send((key, result));
                 wake.request_repaint();
             });
@@ -284,10 +306,11 @@ impl ManagerState {
         slot: &str,
         request: &DesktopSigningRequest,
     ) -> Option<PreviewResult> {
-        let key = request_key(request);
+        let now = signing::signing_time_now();
+        let key = request_key(request, now);
         if let Some(old) = self.slot_keys.insert(slot.into(), key)
             && old != key
-            && let Some(i) = self.queued.iter().position(|(k, _, _)| *k == old)
+            && let Some(i) = self.queued.iter().position(|(k, ..)| *k == old)
         {
             self.queued.remove(i);
             self.pending.remove(&old);
@@ -296,7 +319,7 @@ impl ManagerState {
             self.slot_keys.retain(|k, _| k == slot);
             self.last_previews.retain(|k, _| k == slot);
         }
-        match self.preview(ctx, request) {
+        match self.preview_at(ctx, request, now, key) {
             Some(Ok(texture)) => {
                 self.last_previews.insert(slot.into(), texture.clone());
                 Some(Ok(texture))
@@ -308,7 +331,7 @@ impl ManagerState {
 }
 
 /// What a preview depends on.
-fn request_key(request: &DesktopSigningRequest) -> u64 {
+fn request_key(request: &DesktopSigningRequest, now: signing::SigningTime) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     request.name.hash(&mut h);
     request.reason.hash(&mut h);
@@ -317,7 +340,11 @@ fn request_key(request: &DesktopSigningRequest) -> u64 {
     request.show_date.hash(&mut h);
     request.design.hash(&mut h);
     if request.show_date && request.layout != AppearanceLayout::ImageOnly {
-        (time::OffsetDateTime::now_utc().unix_timestamp() / 60).hash(&mut h);
+        (
+            now.timestamp().div_euclid(60),
+            now.offset().local_minus_utc(),
+        )
+            .hash(&mut h);
     }
     serde_json::to_string(&request.text_style)
         .unwrap_or_default()
@@ -3037,23 +3064,45 @@ mod image_management_tests {
 mod preview_stability_tests {
     use super::*;
     #[test]
+    fn preview_refreshes_on_a_new_minute_or_offset_only_when_showing_time() {
+        let mut request = DesktopSigningRequest {
+            show_date: true,
+            ..Default::default()
+        };
+        let now = signing::parse_signing_time("D:20261127212714+03'00").unwrap();
+        let later = now + chrono::Duration::minutes(1);
+        let utc = now.to_utc().fixed_offset();
+        assert_eq!(
+            request_key(&request, now),
+            request_key(&request, now + chrono::Duration::seconds(1))
+        );
+        assert_ne!(request_key(&request, now), request_key(&request, later));
+        assert_ne!(request_key(&request, now), request_key(&request, utc));
+        request.show_date = false;
+        assert_eq!(request_key(&request, now), request_key(&request, later));
+        request.show_date = true;
+        request.layout = AppearanceLayout::ImageOnly;
+        assert_eq!(request_key(&request, now), request_key(&request, utc));
+    }
+    #[test]
     fn edge_spacing_invalidates_both_preview_caches() {
         let mut request = DesktopSigningRequest::default();
-        let original = request_key(&request);
+        let now = signing::signing_time_now();
+        let original = request_key(&request, now);
         request.transform.image_insets[0] = 12.;
-        assert_ne!(original, request_key(&request));
-        let image = request_key(&request);
+        assert_ne!(original, request_key(&request, now));
+        let image = request_key(&request, now);
         request.text_style.insets[3] = 15.;
-        assert_ne!(image, request_key(&request));
-        let previous = request_key(&request);
+        assert_ne!(image, request_key(&request, now));
+        let previous = request_key(&request, now);
         request.transform.outer_padding = Some(0.);
-        assert_ne!(previous, request_key(&request));
-        let previous = request_key(&request);
+        assert_ne!(previous, request_key(&request, now));
+        let previous = request_key(&request, now);
         request.transform.image_text_gap = Some(12.);
-        assert_ne!(previous, request_key(&request));
-        let previous = request_key(&request);
+        assert_ne!(previous, request_key(&request, now));
+        let previous = request_key(&request, now);
         request.transform.fit_to_content = true;
-        assert_ne!(previous, request_key(&request));
+        assert_ne!(previous, request_key(&request, now));
     }
     #[test]
     fn rapid_changes_keep_last_preview_and_bound_render_workers() {

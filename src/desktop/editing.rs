@@ -1849,7 +1849,7 @@ pub(super) fn page_object_interaction(
             ));
         }
     }
-    if editor.tool == Tool::Eraser && matches!(editor.mode, Mode::Draw | Mode::Annotate) {
+    if editor.tool == Tool::Eraser && editor.mode == Mode::Draw {
         pen_tools::overlay(
             &mut editor.eraser,
             tab,
@@ -2762,7 +2762,7 @@ fn draw_signature_pad(ui: &mut egui::Ui, editor: &mut EditorState) -> Rect {
             {
                 editor.signature_strokes.pop();
             }
-            if ui.add(ActionButton::new(Icon::Eraser, "Clear")).clicked() {
+            if ui.add(ActionButton::new(Icon::Trash, "Clear")).clicked() {
                 editor.signature_strokes.clear();
             }
         });
@@ -3890,7 +3890,7 @@ impl Viewer {
                             self.editor.text_editing |= property_slider(ui, "Text size", &mut self.editor.style.font_size, 6.0..=72.0, " pt").is_some();
                             color_palette(ui, &mut self.editor.style.color);
                             annotation_text::fill_controls(ui, &mut self.editor.style);
-                        } else if self.editor.tool == Tool::Eraser {
+                        } else if drawing && self.editor.tool == Tool::Eraser {
                             pen_tools::controls(ui, &mut self.editor.eraser);
                         } else {
                             color_palette(ui, &mut self.editor.style.color);

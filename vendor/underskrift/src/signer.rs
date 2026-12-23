@@ -99,6 +99,9 @@ pub struct SigningOptions {
     /// Requires the `visual` feature flag for image-based appearances.
     #[cfg(feature = "visual")]
     pub visible_signature: Option<VisibleSignatureConfig>,
+    /// Claimed PDF /M time, shared with a caller-rendered appearance.
+    /// Defaults to the local time when signing begins.
+    pub pdf_signing_time: Option<chrono::DateTime<chrono::FixedOffset>>,
     /// CMS signing time to embed in the CMS SignedData structure.
     ///
     /// When set, the `signingTime` attribute (OID 1.2.840.113549.1.9.5) is
@@ -137,6 +140,7 @@ impl Default for SigningOptions {
             algorithm_registry: None,
             #[cfg(feature = "visual")]
             visible_signature: None,
+            pdf_signing_time: None,
             cms_signing_time: None,
             signing_time_placement: SigningTimePlacement::default(),
             existing_field: None,
@@ -224,7 +228,9 @@ impl PdfSigner {
         let sub_filter: SigSubFilter = self.options.sub_filter.into();
         // contents_size is in bytes; hex encoding doubles it
         let contents_hex_size = self.options.content_size * 2;
-        let mut sig_dict = sig_dict::build_sig_dict(sub_filter, self.options.content_size);
+        let signed_at = self.options.pdf_signing_time
+            .unwrap_or_else(|| chrono::Local::now().fixed_offset());
+        let mut sig_dict = sig_dict::build_sig_dict_at(sub_filter, self.options.content_size, signed_at);
 
         // Add optional entries to the sig dict
         if let Some(reason) = &self.options.reason {
@@ -264,8 +270,8 @@ impl PdfSigner {
                     reason: self.options.reason.clone(),
                     location: self.options.location.clone(),
                     date: Some(
-                        chrono::Utc::now()
-                            .format("%Y-%m-%d %H:%M:%S UTC")
+                        signed_at
+                            .format("%Y-%m-%d %H:%M:%S UTC%:z")
                             .to_string(),
                     ),
                     contact_info: self.options.contact_info.clone(),

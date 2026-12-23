@@ -1921,9 +1921,6 @@ impl Viewer {
                                     viewer.content.new_commit = true;
                                     viewer.content.exit_text_tool = true;
                                 }
-                                if viewer.editor.mode != mode {
-                                    viewer.editor.eraser.finish();
-                                }
                                 viewer.editor.mode = mode;
                                 if mode == editing::Mode::Edit {
                                     viewer.automatic_edit(ctx);
@@ -2033,6 +2030,11 @@ impl Viewer {
             });
         if let Some(choice) = file_action.take() {
             self.recent_menu_action(choice, ctx);
+        }
+        // A command can also switch modes. Disarm the brush before drawing
+        // the guidance, inspector and canvas for the new mode.
+        if self.editor.mode != editing::Mode::Draw && self.editor.tool == editing::Tool::Eraser {
+            self.editor.select_tool(editing::Tool::Select);
         }
         egui::TopBottomPanel::bottom("document_navigation")
             .frame(
@@ -4506,6 +4508,56 @@ mod tests {
         assert!(app.editor.tool == editing::Tool::Lasso);
         assert!(!egui::Popup::is_any_open(&ctx));
         assert!(app.tabs[0].session.as_ref().unwrap().annotations.is_empty());
+    }
+
+    #[test]
+    fn eraser_is_draw_only_and_disarms_on_mode_change() {
+        use editing::{Mode, Tool};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        until(&mut app, &ctx, |app| app.tabs[0].session.is_some());
+        app.editor.mode = Mode::Draw;
+        touch_tools::preview(&ctx);
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 820.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            )
+        };
+        let click = |app: &mut Viewer, label| {
+            let at = test_button_center(&frame(app, vec![]), label);
+            for pressed in [true, false] {
+                frame(app, click_event(at, pressed));
+            }
+        };
+        let eraser_count = |app: &mut Viewer| {
+            for _ in 0..3 {
+                frame(app, vec![]);
+            }
+            let output = frame(app, vec![]);
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            assert!(nodes.iter().any(|(_, n)| n.label() == Some("Highlighter")));
+            nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some("Eraser"))
+                .count()
+        };
+        assert_eq!(eraser_count(&mut app), 2, "ribbon and touch palette");
+        click(&mut app, "Eraser");
+        assert!(app.editor.tool == Tool::Eraser);
+        click(&mut app, "Annotate");
+        assert_eq!(app.editor.mode, Mode::Annotate);
+        assert!(app.editor.tool == Tool::Select);
+        assert_eq!(eraser_count(&mut app), 0, "including the inspector");
+        click(&mut app, "Draw");
+        assert_eq!(eraser_count(&mut app), 2);
+        assert!(app.editor.tool == Tool::Select);
     }
 
     #[test]

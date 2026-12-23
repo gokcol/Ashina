@@ -547,7 +547,8 @@ impl Viewer {
                 ui.set_max_width(ui::dialog_width(ctx, 420.));
                 ui.spacing_mut().interact_size.y = ui::target_size(44.);
                 ui.spacing_mut().item_spacing = vec2(6., 8.);
-                if self.editor.mode == editing::Mode::Draw {
+                let drawing = self.editor.mode == editing::Mode::Draw;
+                if drawing {
                     let mut enabled = draw_with_finger(ctx);
                     if ui.checkbox(&mut enabled, "Draw with finger").changed() {
                         set_finger(ctx, enabled);
@@ -573,6 +574,9 @@ impl Viewer {
                             (editing::Tool::Eraser, "Eraser"),
                             (editing::Tool::Lasso, "Lasso"),
                         ] {
+                            if value == editing::Tool::Eraser && !drawing {
+                                continue;
+                            }
                             if ui
                                 .add(
                                     egui::Button::new(label)

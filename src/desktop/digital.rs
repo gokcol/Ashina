@@ -2304,8 +2304,8 @@ impl Viewer {
                                                     (
                                                         "Claimed signing time",
                                                         sig.claimed_signing_time
-                                                            .clone()
-                                                            .unwrap_or_else(|| "Not provided".into()),
+                                                            .as_deref()
+                                                            .map_or_else(|| "Not provided".into(), super::signatures::pdf_date),
                                                     ),
                                                     ("Certificate validity", sig.certificate_validity.clone()),
                                                     ("Revocation", "Not checked (offline)".into()),
@@ -4491,6 +4491,7 @@ mod tests {
             assert!(!app.digital.busy);
             assert!(app.digital.error.as_deref().unwrap().contains("Wait"));
             app.content.busy = false;
+            let started = signing::signing_time_now().timestamp();
             app.quick_sign_now(&ctx);
             until(&mut app, &|a| a.tabs.len() == 2 && !a.digital.busy);
             assert!(!app.digital.open && !app.digital.quick_prompt && !app.digital.quick);
@@ -4518,6 +4519,11 @@ mod tests {
             );
             let report = signing::verify(&std::fs::read(&signed).unwrap(), None).unwrap();
             assert_eq!(report.len(), 1);
+            let at =
+                signing::parse_signing_time(report[0].claimed_signing_time.as_deref().unwrap())
+                    .unwrap();
+            assert!((started..=signing::signing_time_now().timestamp()).contains(&at.timestamp()));
+            assert_eq!(at.offset(), at.with_timezone(&chrono::Local).offset());
             assert!(
                 report[0].crypto_valid && report[0].digest_matches && report[0].byte_range_valid
             );

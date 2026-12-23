@@ -79,7 +79,11 @@ fn common_name(subject: &str) -> String {
         .to_owned()
 }
 /// "D:20261013162310+03'00'" as "2026/10/13 16:23:10 +03:00", like Acrobat.
-fn pdf_date(raw: &str) -> String {
+pub(super) fn pdf_date(raw: &str) -> String {
+    if let Some(at) = signing::parse_signing_time(raw) {
+        return signing::SignatureLanguage::English.signing_details(at);
+    }
+    // Legacy partial dates have no reliable offset. Keep their original local clock.
     let Some(d) = raw.strip_prefix("D:") else {
         return raw.to_owned();
     };
@@ -90,22 +94,8 @@ fn pdf_date(raw: &str) -> String {
     let part = |range: std::ops::Range<usize>, default: &'static str| {
         digits.get(range).unwrap_or(default).to_owned()
     };
-    let zone = match &d[digits.len()..] {
-        "" => String::new(),
-        z if z.starts_with('Z') => " +00:00".into(),
-        z if z.starts_with(['+', '-']) => {
-            let n: String = z[1..].chars().filter(char::is_ascii_digit).collect();
-            format!(
-                " {}{}:{}",
-                &z[..1],
-                n.get(0..2).unwrap_or("00"),
-                n.get(2..4).unwrap_or("00")
-            )
-        }
-        _ => String::new(),
-    };
     format!(
-        "{}/{}/{} {}:{}:{}{zone}",
+        "{}/{}/{} {}:{}:{}",
         &digits[0..4],
         &digits[4..6],
         &digits[6..8],
@@ -651,7 +641,7 @@ impl Viewer {
                                     None => "The signer's identity is unknown because the certificate is not in your trusted certificates.".to_owned(),
                                 };
                                 let time = if e.timestamp.is_some() {
-                                    "Signing time comes from an embedded timestamp (not independently checked)."
+                                    "The signer’s clock supplies the signing time. A separate embedded timestamp has not been independently checked."
                                 } else {
                                     "Signing time is from the clock on the signer's computer."
                                 };
@@ -964,10 +954,18 @@ mod tests {
 
     #[test]
     fn signing_times_and_names_read_like_acrobat() {
-        assert_eq!(pdf_date("D:20261013162310Z"), "2026/10/13 16:23:10 +00:00");
+        assert_eq!(pdf_date("D:20261013162310Z"), "13 Oct 2026 · 16:23:10 UTC");
         assert_eq!(
             pdf_date("D:20240102030405+03'00'"),
-            "2024/01/02 03:04:05 +03:00"
+            "2 Jan 2024 · 03:04:05 UTC+03:00"
+        );
+        assert_eq!(
+            pdf_date("D:20261127212714+03'00"),
+            "27 Nov 2026 · 21:27:14 UTC+03:00"
+        );
+        assert_eq!(
+            pdf_date("D:20261127212714-03'30'"),
+            "27 Nov 2026 · 21:27:14 UTC-03:30"
         );
         assert_eq!(pdf_date("D:20240102"), "2024/01/02 00:00:00");
         assert_eq!(pdf_date("yesterday"), "yesterday");
