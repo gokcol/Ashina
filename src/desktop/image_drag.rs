@@ -100,20 +100,8 @@ impl ImageLayer {
         } else {
             // Immediate feedback even on the very first movement, before the
             // worker has separated the foreground and the underlying content.
-            let size = tab.pages[page];
-            let wanted = viewer::raster_key(
-                page,
-                size,
-                self.scale * painter.ctx().pixels_per_point(),
-                false,
-            );
-            let Some(raster) = tab
-                .rasters
-                .iter()
-                .filter(|(k, _)| k.page == page && !k.thumbnail)
-                .min_by_key(|(k, _)| k.scale.abs_diff(wanted.scale))
-                .map(|(_, r)| r)
-                .or_else(|| tab.stale.get(&page))
+            let Some(texture) =
+                displayed_texture(tab, page, self.scale * painter.ctx().pixels_per_point())
             else {
                 return;
             };
@@ -126,7 +114,7 @@ impl ImageLayer {
                 |rect| egui::emath::RectTransform::from_to(rect, unit).transform_rect(clipped);
             target =
                 egui::emath::RectTransform::from_to(unit, target).transform_rect(map(original));
-            (raster.texture.id(), map(self.page_rect))
+            (texture, map(self.page_rect))
         };
         let mut mesh = egui::Mesh::with_texture(texture);
         mesh.add_rect_with_uv(target, uv, Color32::WHITE);
