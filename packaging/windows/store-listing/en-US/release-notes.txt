@@ -3,4 +3,5 @@ Ashina 3.8.4
 • Edit mode warns when text runs past the page edge or may overlap nearby text, images, fields or table borders.
 • Choose Fit font to shrink the current block, then review it before clicking Done. Resizing a box keeps its font sizes and wraps the text within the new width.
 • Other objects and page breaks stay in place. Text never flows automatically onto another page.
-• Typing and resizing reuse measurements for unchanged words. If text cannot fit, your draft stays open for correction.
+• If text cannot fit, your draft stays open for correction. The font size slider stays in place as you adjust the selection.
+• Moving text keeps it visible where you dropped it while the page updates. Quick drags keep the editor active, and opening a text block no longer briefly shows the words twice.

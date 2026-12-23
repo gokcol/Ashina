@@ -3121,11 +3121,42 @@ fn write_annotations(bytes: &[u8], annotations: &[Annotation], replace: bool) ->
 /// Keep the same parsed document throughout a text-layer edit. The geometry
 /// and document must come from the same input revision.
 pub(crate) fn write_parsed(
-    mut doc: Document,
+    doc: Document,
     geometry: &[(Box2, [f64; 6])],
     annotations: &[Annotation],
     replace: bool,
 ) -> Result<Vec<u8>> {
+    let (out, expected_count) = encode_annotations(doc, geometry, annotations, replace)?;
+    let saved = load(&Document::load_mem(&out)?);
+    ensure!(
+        saved.len() == expected_count,
+        "Saved annotations failed the reopen check"
+    );
+    Ok(out)
+}
+
+/// The desktop session needs the checked annotations, too. Count and retain
+/// them on the same reopen, avoiding a second full parse of the output.
+pub(crate) fn prepare_annotations(
+    doc: Document,
+    geometry: &[(Box2, [f64; 6])],
+    annotations: &[Annotation],
+) -> Result<PreparedDocument> {
+    let (out, expected_count) = encode_annotations(doc, geometry, annotations, true)?;
+    let saved = PreparedDocument::from_bytes(out)?;
+    ensure!(
+        saved.annotations.len() == expected_count,
+        "Saved annotations failed the reopen check"
+    );
+    Ok(saved)
+}
+
+fn encode_annotations(
+    mut doc: Document,
+    geometry: &[(Box2, [f64; 6])],
+    annotations: &[Annotation],
+    replace: bool,
+) -> Result<(Vec<u8>, usize)> {
     ensure!(annotations.len() <= 5000, "Too many annotations");
     ensure!(
         inspect(&doc).rewritable(),
@@ -3555,12 +3586,7 @@ pub(crate) fn write_parsed(
     );
     // Release the input streams before allocating the independent reopen check.
     drop(doc);
-    let saved = load(&Document::load_mem(&out)?);
-    ensure!(
-        saved.len() == expected_count,
-        "Saved annotations failed the reopen check"
-    );
-    Ok(out)
+    Ok((out, expected_count))
 }
 
 #[cfg(test)]

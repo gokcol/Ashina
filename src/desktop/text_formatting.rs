@@ -196,6 +196,7 @@ pub(super) fn panel(
         let old_size = *size;
         font_size_controls(ui, size);
         if *size != old_size {
+            ui.ctx().request_repaint();
             changes.push(Change::Size(*size));
         }
     }
@@ -297,14 +298,21 @@ fn font_size_step(ui: &mut egui::Ui, name: &str, symbol: &str) -> egui::Response
 fn font_size_controls(ui: &mut egui::Ui, size: &mut f32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.;
-        let response = ui::numeric_value(
-            ui,
-            egui::DragValue::new(size)
-                .range(4. ..=144.)
-                .speed(0.5)
-                .max_decimals(1)
-                .suffix(" pt"),
-        );
+        // Keep the slider endpoints still as the value crosses 9/10 or
+        // 99/100. A changing value field otherwise moves the rail mid-drag.
+        let response = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size.x = 66.;
+                ui::numeric_value(
+                    ui,
+                    egui::DragValue::new(size)
+                        .range(4. ..=144.)
+                        .speed(0.5)
+                        .max_decimals(1)
+                        .suffix(" pt"),
+                )
+            })
+            .inner;
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::DragValue, ui.is_enabled(), "Font size")
         });
@@ -316,12 +324,16 @@ fn font_size_controls(ui: &mut egui::Ui, size: &mut f32) {
         let response = ui::numeric_slider(
             ui,
             egui::Slider::new(size, 4. ..=144.)
+                .smart_aim(false)
                 .show_value(false)
                 .trailing_fill(true),
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), "Font size")
         });
+        if response.changed() {
+            *size = (*size * 10.).round() / 10.;
+        }
         remember_control(ui, "Font size slider", response);
         if font_size_step(ui, "Increase font size", "+").clicked() {
             *size = (*size + 1.).clamp(4., 144.);
@@ -946,6 +958,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn font_slider_stays_fixed_and_does_not_round_an_untouched_size() {
+        let ctx = egui::Context::default();
+        let frame = |size: &mut f32, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(262., 700.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(246.);
+                        font_size_controls(ui, size);
+                    });
+                },
+            );
+            ctx.data(|d| {
+                d.get_temp::<Rect>(egui::Id::new(("text_style_control", "Font size slider")))
+                    .unwrap()
+            })
+        };
+        let mut value = 10.90909;
+        let rail = frame(&mut value, vec![]);
+        assert_eq!(value, 10.90909);
+        for mut size in [4., 9.9, 10., 15.7, 100., 144.] {
+            assert_eq!(frame(&mut size, vec![]), rail);
+        }
+        for i in 0..30 {
+            let pos = pos2(
+                rail.left() + rail.width() * (0.1 + 0.8 * i as f32 / 29.),
+                rail.center().y,
+            );
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if i == 0 || i == 29 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: i == 0,
+                    modifiers: Default::default(),
+                });
+            }
+            let previous = value;
+            assert_eq!(frame(&mut value, events), rail);
+            if i > 0 {
+                assert!(value >= previous);
+            }
+        }
+        assert!(value > 110., "drag ended at {value} on {rail:?}");
     }
 
     #[test]

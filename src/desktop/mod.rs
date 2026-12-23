@@ -2922,6 +2922,8 @@ impl eframe::App for Viewer {
         self.page_events(ctx);
         self.events(ctx);
         self.content
+            .check_text_commit(self.tabs.get(self.active), self.editor.mode);
+        self.content
             .check_image_drag(self.tabs.get(self.active), self.editor.mode);
         self.translation_tick(ctx);
         self.editor_events();
