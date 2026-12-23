@@ -114,6 +114,13 @@ pub struct ImageObject {
 #[derive(Clone, Debug)]
 pub enum ImageEdit {
     Replace(Vec<u8>),
+    /// The first adjustment isolates one occurrence. None restores the original
+    /// resource (including its compression, color space, and transparency mask).
+    Appearance {
+        original: String,
+        replacement: String,
+        png: Option<Vec<u8>>,
+    },
     Place([f32; 4]),
     Rotate(f32),
     ResetRotation,
@@ -514,14 +521,20 @@ pub fn image_drag_layers(
 /// Extract only the selected image, preserving its transparency. PDF-specific
 /// color spaces, Decode arrays and masks are handled by the PDF renderer.
 pub fn image_png(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
-    image_png_direct(bytes, page, index).or_else(|_| render_image_png(bytes, page, index))
-}
-
-fn image_png_direct(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
     let selected = images(bytes, page)?
         .into_iter()
         .find(|i| i.index == index)
         .context("Image no longer exists")?;
+    image_resource_png(bytes, page, &selected)
+}
+
+/// Read a page image by its inspected resource name. The appearance inspector
+/// can also address the original resource while editing its replacement.
+pub fn image_resource_png(bytes: &[u8], page: u32, selected: &ImageObject) -> Result<Vec<u8>> {
+    image_png_direct(bytes, page, selected).or_else(|_| render_image_png(bytes, page, selected))
+}
+
+fn image_png_direct(bytes: &[u8], page: u32, selected: &ImageObject) -> Result<Vec<u8>> {
     let doc = Document::load_mem(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
     let resources = resources(&doc, id)?;
@@ -596,11 +609,7 @@ fn image_png_direct(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
 
 /// Build a temporary one-image PDF. Never rasterize the original page: text,
 /// neighbouring artwork and annotations must not become part of the copy.
-fn render_image_png(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
-    let selected = images(bytes, page)?
-        .into_iter()
-        .find(|i| i.index == index)
-        .context("Image no longer exists")?;
+fn render_image_png(bytes: &[u8], page: u32, selected: &ImageObject) -> Result<Vec<u8>> {
     let [width, height] = selected.pixels;
     ensure!(
         width > 0 && height > 0 && width <= 4096 && height <= 4096,
@@ -622,7 +631,7 @@ fn render_image_png(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
                 0.into(),
             ],
         ),
-        Operation::new("Do", vec![Object::Name(selected.name.into_bytes())]),
+        Operation::new("Do", vec![Object::Name(selected.name.as_bytes().to_vec())]),
         Operation::new("Q", vec![]),
     ];
     let contents = doc.add_object(Stream::new(
@@ -713,20 +722,67 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
         ImageEdit::Delete => {
             content.operations.remove(index);
         }
-        ImageEdit::Replace(bytes) => {
-            let image = decode_image(bytes)?;
-            let image_id = embed_image(&mut doc, &image)?;
+        ImageEdit::Replace(_) | ImageEdit::Appearance { .. } => {
             let mut res = resources(&doc, id)?;
             let mut xo = doc.dereference(res.get(b"XObject")?)?.1.as_dict()?.clone();
-            let mut n = 0;
-            let name = loop {
-                let name = format!("MyPDFImage{n}");
-                if !xo.has(name.as_bytes()) {
-                    break name;
-                }
-                n += 1;
+            let (bytes, original, replacement) = match edit {
+                ImageEdit::Replace(bytes) => (Some(bytes), None, None),
+                ImageEdit::Appearance {
+                    original,
+                    replacement,
+                    png,
+                } => (png.as_ref(), Some(original), Some(replacement)),
+                _ => unreachable!(),
             };
-            xo.set(name.as_str(), image_id);
+            // A private entry is safe to overwrite only for the same adjustment
+            // session and a single Do. Other occurrences keep the original.
+            let private = original.is_some_and(|name| *name != selected.name)
+                && selected.name.starts_with("AshinaIm")
+                && content
+                    .operations
+                    .iter()
+                    .filter(|op| {
+                        op.operator == "Do"
+                            && op.operands.first().and_then(|o| o.as_name().ok())
+                                == Some(selected.name.as_bytes())
+                    })
+                    .count()
+                    == 1;
+            let name = if let Some(bytes) = bytes {
+                let image = decode_image(bytes)?;
+                let image_id = embed_image(&mut doc, &image)?;
+                let name = if let Some(replacement) = replacement {
+                    ensure!(
+                        !xo.has(replacement.as_bytes()),
+                        "Image resource already exists"
+                    );
+                    if private {
+                        xo.remove(selected.name.as_bytes());
+                    }
+                    replacement.clone()
+                } else {
+                    let mut n = 0;
+                    loop {
+                        let name = format!("MyPDFImage{n}");
+                        if !xo.has(name.as_bytes()) {
+                            break name;
+                        }
+                        n += 1;
+                    }
+                };
+                xo.set(name.as_str(), image_id);
+                name
+            } else {
+                let original = original.context("Missing original image")?;
+                ensure!(
+                    xo.has(original.as_bytes()),
+                    "The original image is unavailable"
+                );
+                if private {
+                    xo.remove(selected.name.as_bytes());
+                }
+                original.clone()
+            };
             res.set("XObject", xo);
             doc.get_dictionary_mut(id)?.set("Resources", res);
             content.operations[index].operands = vec![Object::Name(name.into_bytes())];

@@ -147,6 +147,13 @@ impl Viewer {
             if let Some(session) = &mut tab.session {
                 // A newer edit made while saving remains dirty.
                 session.mark_saved(saved.revision);
+                // A save after Undo also ends the adjustment session for the redo stack.
+                let through = if session.dirty() {
+                    saved.revision
+                } else {
+                    u64::MAX
+                };
+                self.content.finish_image_save(saved.id, through);
             }
             if tab.session.as_ref().is_none_or(|s| !s.dirty()) {
                 self.recovery.clear(saved.id);

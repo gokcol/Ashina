@@ -235,6 +235,7 @@ struct AppliedChange {
     id: u64,
     revision: u64,
     bytes: Vec<u8>,
+    appearance: Option<image_effects::Applied>,
     note: Option<String>,
     recorded: Option<mypdf_milestone0::automation::Step>,
     field_input: Option<(lopdf::ObjectId, String)>,
@@ -285,6 +286,7 @@ pub(super) enum Edit {
         page: u32,
         block: text_block::Replacement,
     },
+    ImageAppearance(image_effects::Apply),
     Image {
         page: u32,
         index: usize,
@@ -354,11 +356,12 @@ pub(super) enum AfterText {
 }
 #[derive(Debug)]
 struct ImageReselect {
-    tab: u64,
-    page: usize,
+    source: Key,
+    index: usize,
     /// Set to the committed revision before restoring this image selection.
     revision: Option<u64>,
     resolved: bool,
+    replaced: bool,
     ordinal: usize,
     name: String,
     rect: [f32; 4],
@@ -407,6 +410,7 @@ pub(super) struct ContentState {
     image_reselect: Option<ImageReselect>,
     image_nudge_delta: [f32; 2],
     image_effects: Option<image_effects::EmbeddedEffects>,
+    adjustments: image_effects::Adjustments,
     image_layers: Option<image_drag::Layers>,
     image_gesture: Option<ImageGesture>,
     // Hold the final pose while the original page texture is still on screen.
@@ -459,10 +463,50 @@ impl ContentState {
         Some(block.transformed.as_ref()?.id.as_str())
     }
 
+    pub(super) fn finish_image_save(&mut self, tab: u64, revision: u64) {
+        self.adjustments.saved(tab, revision);
+        if self
+            .image_effects
+            .as_ref()
+            .is_some_and(|e| e.saved_by(tab, revision))
+        {
+            self.image_effects = None;
+        }
+    }
+
+    fn appearance_committed(&mut self, change: image_effects::Applied, revision: u64) {
+        let (key, index, options) = (change.key, change.index, change.options);
+        self.adjustments.record(change, revision);
+        if let Some(effects) = &mut self.image_effects
+            && effects.key == (key, index)
+        {
+            effects.committed(revision, options);
+        }
+        // A replacement keeps this Do operator but gets a fresh XObject name.
+        // Never pull focus back if the user has already selected something else.
+        if self.image_mode
+            && let Some(ordinal) = self.selected
+            && let Some(info) = self.inspection.as_ref().filter(|i| i.key == key)
+            && let Ok(images) = &info.images
+            && let Some(image) = images.get(ordinal).filter(|image| image.index == index)
+        {
+            self.image_reselect = Some(ImageReselect {
+                source: key,
+                index,
+                revision: Some(revision),
+                resolved: false,
+                replaced: true,
+                ordinal,
+                name: image.name.clone(),
+                rect: image.rect,
+            });
+        }
+    }
+
     pub(super) fn image_nudge_pending(&self, tab: u64) -> bool {
         self.image_reselect
             .as_ref()
-            .is_some_and(|target| target.tab == tab)
+            .is_some_and(|target| target.source.0 == tab)
     }
     pub(super) fn queue_image_nudge(&mut self, tab: u64, delta: [f32; 2]) {
         if self.image_nudge_pending(tab) {
@@ -506,12 +550,12 @@ impl ContentState {
     }
 
     pub(super) fn release_tab(&mut self, id: u64) {
+        self.finish_image_save(id, u64::MAX);
         if self.key.is_some_and(|key| key.0 == id) {
             self.key = None;
             self.inspection = None;
             self.loading = false;
             self.selected = None;
-            self.image_effects = None;
             self.image_layers = None;
             self.image_gesture = None;
             self.image_drop = None;
@@ -1029,6 +1073,7 @@ impl ContentState {
             image_reselect: None,
             image_nudge_delta: [0.; 2],
             image_effects: None,
+            adjustments: Default::default(),
             image_layers: None,
             image_gesture: None,
             image_drop: None,
@@ -1112,10 +1157,11 @@ impl Viewer {
                 _ => image.rect,
             };
             self.content.image_reselect = Some(ImageReselect {
-                tab: key.0,
-                page: key.2,
+                source: key,
+                index: image.index,
                 revision: None,
                 resolved: false,
+                replaced: false,
                 ordinal,
                 name: image.name,
                 rect,
@@ -1153,6 +1199,7 @@ impl Viewer {
                     id,
                     revision,
                     bytes,
+                    appearance,
                     note,
                     recorded,
                     field_input,
@@ -1185,12 +1232,15 @@ impl Viewer {
                                     self.forms.value_applied(id, field, &input);
                                 }
                                 self.productivity.record_commit(id, s.revision(), recorded);
+                                if let Some(change) = appearance {
+                                    self.content.appearance_committed(change, s.revision());
+                                }
                                 if let Some(target) = &mut self.content.image_reselect
-                                    && target.tab == id
+                                    && target.source.0 == id
                                 {
                                     target.revision = Some(s.revision());
                                     if let Some(g) = &mut self.content.image_drop
-                                        && g.key == (id, revision, target.page)
+                                        && g.key == (id, revision, target.source.2)
                                     {
                                         g.committed = target.revision;
                                     }
@@ -1309,19 +1359,23 @@ impl Viewer {
                     ));
                 }
                 if let Some(target) = &mut self.content.image_reselect
-                    && (target.tab, target.revision, target.page)
+                    && (target.source.0, target.revision, target.source.2)
                         == (inspection.key.0, Some(inspection.key.1), inspection.key.2)
                 {
                     if let Ok(images) = &inspection.images {
                         // Place inserts PDF operators, so operator indices can change.
                         // Verify the same image occurrence at its committed bounds.
                         let matches = |image: &content::ImageObject| {
-                            image.name == target.name
-                                && image
-                                    .rect
-                                    .iter()
-                                    .zip(target.rect)
-                                    .all(|(a, b)| (a - b).abs() < 0.05)
+                            let same = if target.replaced {
+                                image.index == target.index
+                            } else {
+                                image.name == target.name
+                            };
+                            same && image
+                                .rect
+                                .iter()
+                                .zip(target.rect)
+                                .all(|(a, b)| (a - b).abs() < 0.05)
                         };
                         let selected = images
                             .get(target.ordinal)
@@ -1329,6 +1383,15 @@ impl Viewer {
                             .map(|_| target.ordinal)
                             .or_else(|| images.iter().position(matches));
                         if let Some(selected) = selected {
+                            // Moving or resizing changes the operator index, but
+                            // the pixels and the adjustment baseline stay the same.
+                            if !target.replaced
+                                && let Some(effects) = &mut self.content.image_effects
+                                && effects.key == (target.source, target.index)
+                            {
+                                effects.key = (inspection.key, images[selected].index);
+                            }
+                            target.name.clone_from(&images[selected].name);
                             target.ordinal = selected;
                             target.resolved = true;
                             let rect = images[selected].rect;
@@ -1386,7 +1449,7 @@ impl Viewer {
         let current = active.and_then(|tab| tab.session.as_ref());
         let valid = self.editor.mode == editing::Mode::Edit
             && self.content.image_mode
-            && active.is_some_and(|tab| tab.id == target.tab && tab.page == target.page)
+            && active.is_some_and(|tab| tab.id == target.source.0 && tab.page == target.source.2)
             && current.is_some_and(|session| {
                 target
                     .revision
@@ -1400,7 +1463,7 @@ impl Viewer {
         if self.content.busy || !target.resolved || !current.unwrap().editable {
             return;
         }
-        let key = (target.tab, target.revision.unwrap(), target.page);
+        let key = (target.source.0, target.revision.unwrap(), target.source.2);
         let selected_matches = self.content.selected == Some(target.ordinal)
             && self.content.inspection.as_ref().is_some_and(|inspection| {
                 inspection.key == key
@@ -1470,6 +1533,7 @@ impl Viewer {
             Edit::TableDelete { .. } => "Delete table",
             Edit::TableCells { .. } => "Edit table cell",
             Edit::Image { .. } => "Edit image",
+            Edit::ImageAppearance(_) => "Change image appearance",
             Edit::HeaderFooter(_) => "Add header or footer",
             Edit::RemoveHeaderFooter(_) => "Remove header or footer",
             Edit::Redact { .. } => "Redact content",
@@ -1506,6 +1570,7 @@ impl Viewer {
                     }
                     let mut note = None;
                     let mut field_input = None;
+                    let mut appearance = None;
                     let recorded = if recording {
                         productivity::recorder::content_step(&edit, &bytes)
                     } else {
@@ -1557,6 +1622,13 @@ impl Viewer {
                                 ));
                             }
                             bytes
+                        }
+                        Edit::ImageAppearance(apply) => {
+                            let key = apply.change.key;
+                            anyhow::ensure!((key.0, key.1) == (id,revision), "This image has changed. Select it again.");
+                            let (updated, change) = apply.write(&bytes)?;
+                            appearance = Some(change);
+                            updated
                         }
                         Edit::Image { page, index, edit } => {
                             content::edit_image(&bytes, page, index, &edit)?
@@ -1787,6 +1859,7 @@ impl Viewer {
                         id,
                         revision,
                         bytes: result,
+                        appearance,
                         note,
                         recorded,
                         field_input,
@@ -1813,7 +1886,7 @@ impl Viewer {
             .content
             .image_reselect
             .as_ref()
-            .is_some_and(|target| (target.tab, target.page) != (key.0, key.2))
+            .is_some_and(|target| (target.source.0, target.source.2) != (key.0, key.2))
         {
             self.content.image_reselect = None;
             self.content.image_nudge_delta = [0.; 2];
@@ -1949,14 +2022,28 @@ impl Viewer {
                 .as_ref()
                 .is_none_or(|e| e.key != key)
             {
-                let source = content::image_png(&session.source, page as u32 + 1, index)
-                    .map_err(|e| e.to_string());
-                self.content.image_effects = Some(image_effects::EmbeddedEffects::new(key, source));
+                self.content.image_effects = Some(image_effects::EmbeddedEffects::new(
+                    ctx,
+                    info.key,
+                    image,
+                    session.source.clone(),
+                    self.content.adjustments.get(info.key.0, &image.name),
+                ));
             }
         }
 
         panels::right("content_inspector", 310., 280.0..=380.0).frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.)).show(ctx,|ui|{
-            egui::ScrollArea::vertical().id_salt("content_image_scroll").show(ui,|ui|{
+            // A tap can deliver the pointer move and press in the same frame.
+            // Only movement after contact should drag the inspector.
+            let drag = ui.input(|i| !i.pointer.any_pressed() && !i.pointer.any_click());
+            egui::ScrollArea::vertical()
+                .scroll_source(egui::scroll_area::ScrollSource { drag, ..Default::default() })
+                .id_salt("content_image_scroll").show(ui,|ui|{
+            let height_id = ui.id().with("image_inspector_height");
+            if self.content.loading && self.content.image_reselect.is_some()
+                && let Some(height) = ui.data(|d| d.get_temp::<f32>(height_id)) {
+                ui.set_min_height(height);
+            }
             panels::heading(ui, "Image");ui.label(RichText::new(format!("Page {}",page+1)).small().color(theme::muted()));ui.add_space(12.);
             if ui.add_enabled(editable && !self.content.busy, ActionButton::new(Icon::Crop, "Copy region").selected(self.content.region.active)).on_hover_text("Draw a rectangle around any artwork, logo or scanned content to copy it into an editable image layer").clicked() {
                 self.content.region.active = !self.content.region.active;
@@ -1966,14 +2053,26 @@ impl Viewer {
             }
             if self.content.region.active { ui.label("Drag around the artwork on the page. Esc cancels."); }
             ui.add_space(8.);
-            if self.content.loading{ui.spinner();ui.label("Inspecting page…");return;}
+            if self.content.loading {
+                ui.spinner();ui.label("Inspecting page…");return;
+            }
             let Some(info)=&self.content.inspection else{ui.label("Open a PDF to begin.");return};
-            if !editable{ui.label(RichText::new(if self.content.busy{"Applying changes…"}else{"This document is read-only."}).color(theme::muted()));}
+            if !editable && !self.content.busy && self.content.image_reselect.is_none(){ui.label(RichText::new("This document is read-only.").color(theme::muted()));}
             {
                 if self.content.image_mode{
                     match &info.images{Err(e)=>{ui.label(e);},Ok(images)=>{
                         ui.label(RichText::new("Select an image here or on the page.").small().color(theme::muted()));
-                        egui::ScrollArea::vertical().id_salt("image_objects").max_height(205.).show(ui,|ui|{for (i,image) in images.iter().enumerate(){if ui.selectable_label(self.content.selected==Some(i),format!("{}  ·  {} × {} px",image.name,image.pixels[0],image.pixels[1])).clicked(){self.content.selected=Some(i);self.content.rect=[image.rect[0],image.rect[1],image.rect[2]-image.rect[0],image.rect[3]-image.rect[1]];}}});
+                        egui::ScrollArea::vertical().id_salt("image_objects").max_height(205.).show(ui, |ui| {
+                            for (i, image) in images.iter().enumerate() {
+                                // Resource names can change on every Apply. Keep the row stable.
+                                let label = format!("Image {}  ·  {} × {} px", i + 1, image.pixels[0], image.pixels[1]);
+                                if ui.selectable_label(self.content.selected == Some(i), label).clicked() {
+                                    self.content.selected = Some(i);
+                                    let [x, y, right, bottom] = image.rect;
+                                    self.content.rect = [x, y, right - x, bottom - y];
+                                }
+                            }
+                        });
                         if images.is_empty(){ui.label("No separate image objects found. Use Copy region for logos, grouped artwork or scanned page details.");}
                         if let Some(image)=self.content.selected.and_then(|i|images.get(i)){
                             ui.separator();ui.label("Position & size · points");
@@ -1983,7 +2082,7 @@ impl Viewer {
                                 if ui.add(ActionButton::new(Icon::FieldImage,"Remove background…")).clicked(){remove_background=Some(image.index);}
                                 if let Some(effects) = &mut self.content.image_effects && effects.key == (info.key, image.index) {
                                     ui.separator();
-                                    if let Some(png) = effects.panel(ui) { change=Some(Edit::Image{page:page as u32+1,index:image.index,edit:content::ImageEdit::Replace(png)}); }
+                                    if let Some(apply) = effects.panel(ui) { change = Some(Edit::ImageAppearance(apply)); }
                                 }
                                 if ui.add(ActionButton::new(Icon::Trash,"Delete image")).clicked(){change=Some(Edit::Image{page:page as u32+1,index:image.index,edit:content::ImageEdit::Delete});}
                             });
@@ -1994,6 +2093,8 @@ impl Viewer {
                     ui.label("Click text on the page to edit it.");
                 }
             }
+            let height = ui.min_rect().height();
+            ui.data_mut(|d| d.insert_temp(height_id, height));
         });
         });
         if let Some(index) = remove_background {
@@ -2431,10 +2532,11 @@ impl Viewer {
             let moved = moved_text_rect(image.rect, vec2(delta[0], delta[1]), page);
             if moved != image.rect {
                 self.content.image_reselect = Some(ImageReselect {
-                    tab: key.0,
-                    page: key.2,
+                    source: key,
+                    index: image.index,
                     revision: None,
                     resolved: false,
+                    replaced: false,
                     ordinal: self.content.selected.unwrap(),
                     name: image.name.clone(),
                     rect: moved,
@@ -6494,6 +6596,7 @@ mod tests {
                 id: app.tabs[0].id,
                 revision,
                 bytes: convert::blank(400., 400.).unwrap(),
+                appearance: None,
                 note: None,
                 recorded: None,
                 field_input: None,
@@ -9458,6 +9561,167 @@ mod tests {
         app.content.image_mode = true;
         app.content.selected = Some(0);
         (app, ctx, source)
+    }
+
+    #[test]
+    fn image_appearance_reapplies_from_original_until_save_and_is_undoable() {
+        use super::super::tests::{click_event, test_button_center};
+        use mypdf_milestone0::file_save;
+        let (mut app, ctx, original) = embedded_image_fixture();
+        app.tabs[0].bytes = Some(app.tabs[0].session.as_ref().unwrap().source.clone());
+        ctx.enable_accesskit();
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 1200.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.content_panel(ctx),
+            )
+        };
+        let sliders = |output: &egui::FullOutput| {
+            let mut sliders: Vec<_> = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::Slider)
+                .map(|(_, n)| (n.bounds().unwrap(), n.numeric_value().unwrap()))
+                .collect();
+            sliders.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
+            assert_eq!(sliders.len(), 3);
+            sliders
+        };
+        let enabled = |out: &egui::FullOutput| {
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Apply image appearance") && !n.is_disabled())
+        };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut previous = 1.;
+        let changes = [(0., 0), (0.5, 128), (0.8, 204), (1., 255), (0.5, 128)];
+        for (amount, alpha) in changes {
+            let out = frame(&mut app, vec![]);
+            let (b, value) = sliders(&out)[0];
+            assert!((value - previous).abs() < 0.001);
+            assert!(!enabled(&out));
+            let action = test_button_center(&out, "Apply image appearance");
+            let inset = (b.y1 - b.y0) * 0.45 / 2.5;
+            let at = pos2(
+                (b.x0 + inset + (b.x1 - b.x0 - inset * 2.) * amount) as f32,
+                ((b.y0 + b.y1) * 0.5) as f32,
+            );
+            for down in [true, false] {
+                frame(&mut app, click_event(at, down));
+            }
+            loop {
+                let out = frame(&mut app, vec![]);
+                assert_eq!(test_button_center(&out, "Apply image appearance"), action);
+                if enabled(&out) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            for down in [true, false] {
+                frame(&mut app, click_event(action, down));
+            }
+            assert!(app.content.busy);
+            loop {
+                app.content_events(&ctx);
+                app.page_events(&ctx);
+                app.events(&ctx);
+                app.inspect_content(&ctx);
+                if !app.content.busy && !app.content.loading && app.content.image_reselect.is_none()
+                {
+                    break;
+                }
+                assert!(std::time::Instant::now() < until, "{:?}", app.status);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(app.content.selected, Some(0));
+            let out = frame(&mut app, vec![]);
+            assert!(!enabled(&out), "Apply should wait for a new adjustment");
+            assert!((sliders(&out)[0].1 - amount).abs() < 0.001);
+            app.editor.mode = editing::Mode::Read;
+            let pdf = app.tabs[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .snapshot_bytes()
+                .unwrap();
+            let image = &content::images(&pdf, 1).unwrap()[0];
+            if amount == 1. {
+                assert_eq!(image.name, content::images(&original, 1).unwrap()[0].name);
+            } else {
+                assert!(
+                    app.content
+                        .adjustments
+                        .get(app.tabs[0].id, &image.name)
+                        .is_some()
+                );
+            }
+            let png = content::image_png(&pdf, 1, image.index).unwrap();
+            let pixels = content::decode_image(&png).unwrap();
+            assert_eq!(pixels.get_pixel(0, 0).0, [20, 70, 200, alpha]);
+            // Switching to another image also releases the preview and decoded pixels.
+            app.content.image_effects = None;
+            app.automatic_edit(&ctx);
+            app.content.image_mode = true;
+            app.content.selected = Some(0);
+            previous = amount;
+        }
+
+        // An external change can prevent a save even after the user clicks Save.
+        // It must not discard the original or turn 50% into the new baseline.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("image.pdf");
+        let tab = &mut app.tabs[0];
+        let id = tab.id;
+        let current = content::images(&tab.session.as_ref().unwrap().source, 1).unwrap();
+        tab.path = path.clone();
+        tab.has_destination = true;
+        tab.disk_fingerprint = Some(file_save::write(&path, &original, None).unwrap());
+        let save = |app: &mut Viewer| {
+            app.action("save", &ctx);
+            while app.saving_tab.is_some() {
+                assert!(std::time::Instant::now() < until);
+                app.events(&ctx);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        std::fs::write(&path, b"external change").unwrap();
+        save(&mut app);
+        assert!(app.status.as_ref().unwrap().0.contains("changed outside"));
+        assert!(app.content.adjustments.get(id, &current[0].name).is_some());
+        assert_eq!(sliders(&frame(&mut app, vec![]))[0].1, 0.5);
+
+        std::fs::write(&path, &original).unwrap();
+        save(&mut app);
+        assert!(
+            !app.tabs[0].session.as_ref().unwrap().dirty(),
+            "{:?}",
+            app.status
+        );
+        assert!(app.content.adjustments.get(id, &current[0].name).is_none());
+        assert!(app.content.image_effects.is_none());
+        assert_eq!(sliders(&frame(&mut app, vec![]))[0].1, 1.);
+        let saved = std::fs::read(path).unwrap();
+        let image = &content::images(&saved, 1).unwrap()[0];
+        let png = content::image_png(&saved, 1, image.index).unwrap();
+        assert_eq!(content::decode_image(&png).unwrap().get_pixel(0, 0)[3], 128);
+        let session = app.tabs[0].session.as_mut().unwrap();
+        for _ in changes {
+            session.undo();
+        }
+        assert_eq!(&*session.source, original);
     }
 
     #[test]
