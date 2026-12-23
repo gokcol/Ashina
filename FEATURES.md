@@ -2,12 +2,13 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.7.3** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.7.4** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
 ## Open, read and navigate
 
+- On Windows, use the menu button beside Home or press F10. Choose **Show menu bar** to restore the full row. Ashina remembers the setting. Alt shortcuts such as Alt+F still open individual menus.
 - Reorder tabs, use named groups and restore a workspace. Ashina suggests grouping once when you reach ten tabs.
 - In **Settings → Appearance → Document tabs**, set the tab limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
 - In Read mode, right-click or long-press a word or passage. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.

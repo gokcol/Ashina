@@ -208,6 +208,16 @@ const MENUS: &[(&str, &[Entry])] = &[
 
 fn submenu_icon(label: &str) -> Icon {
     match label {
+        "File" => Icon::Document,
+        "Edit" => Icon::Pen,
+        "View" => Icon::Read,
+        "Annotate" => Icon::Highlight,
+        "Edit PDF" => Icon::Text,
+        "Scan & OCR" => Icon::Ocr,
+        "Sign" => Icon::Sign,
+        "Tools" => Icon::ToolSearch,
+        "Window" => Icon::Copy,
+        "Help" => Icon::Info,
         "Automations" => Icon::Sparkle,
         "Translation" => Icon::Translate,
         "Appearance" => Icon::Theme,
@@ -236,6 +246,7 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
                 | "check_updates"
                 | "quit"
                 | "home"
+                | "toggle_menu_bar"
                 | "zen"
                 | "theme_system"
                 | "theme_light"
@@ -264,8 +275,9 @@ fn entries(
     recent: &[recent_menu::Recent],
     scripts: productivity::ScriptMenu<'_>,
 ) -> Option<recent_menu::Action> {
+    // Allow the popup to use the window height before scrolling, especially with touch targets.
+    ui.set_max_height((ui.ctx().content_rect().height() - 64.).max(120.));
     egui::ScrollArea::vertical()
-        .max_height((ui.ctx().content_rect().height() - 64.).max(120.))
         .show(ui, |ui| {
             entries_contents(ui, items, document, saving, recent, scripts)
         })
@@ -386,6 +398,102 @@ fn entries_contents(
     }
     action
 }
+/// Return (hamburger, full bar). Mac uses its native menu and Linux keeps the bar.
+pub(super) fn layout(ctx: &egui::Context) -> (bool, bool) {
+    let windows = cfg!(windows)
+        || cfg!(test)
+            && ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::new("preview_portable_menu"))
+                    .unwrap_or(false)
+            });
+    (
+        windows,
+        if windows {
+            theme::menu_bar()
+        } else {
+            !cfg!(target_os = "macos")
+        },
+    )
+}
+
+fn menu_shortcut(ui: &egui::Ui, name: &str) -> bool {
+    use egui::Key;
+    let key = match name {
+        "File" => Key::F,
+        "Edit" => Key::E,
+        "View" => Key::V,
+        "Annotate" => Key::A,
+        "Edit PDF" => Key::P,
+        "Scan & OCR" => Key::O,
+        "Sign" => Key::S,
+        "Tools" => Key::T,
+        "Window" => Key::W,
+        _ => Key::H,
+    };
+    ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key))
+}
+
+/// Keep the application menu reachable even with the classic bar displayed.
+/// Both layouts use the same command tree, shortcuts and document availability.
+pub(super) fn hamburger(
+    ui: &mut egui::Ui,
+    document: bool,
+    saving: bool,
+    recent: &[recent_menu::Recent],
+    scripts: productivity::ScriptMenu<'_>,
+) -> Option<recent_menu::Action> {
+    let id = ui.make_persistent_id("windows_application_menu");
+    let shown = theme::menu_bar();
+    let button = ui
+        .add(
+            ActionButton::new(Icon::Menu, "Application menu")
+                .tab()
+                .compact()
+                .selected(egui::Popup::is_id_open(ui.ctx(), id)),
+        )
+        .on_hover_text("Application menu · F10");
+    let f10 = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10));
+    let direct = id.with("category");
+    if button.clicked() || f10 {
+        ui.data_mut(|d| d.remove::<usize>(direct));
+        if f10 {
+            egui::Popup::toggle_id(ui.ctx(), id);
+        }
+    } else if !shown
+        && ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        })
+        && let Some(index) = MENUS.iter().position(|(name, _)| menu_shortcut(ui, name))
+    {
+        // Alt+F etc. still go directly to the same menu when the bar is hidden.
+        ui.data_mut(|d| d.insert_temp(direct, index));
+        egui::Popup::open_id(ui.ctx(), id);
+    }
+
+    egui::Popup::menu(&button)
+        .id(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if let Some(index) = ui.data(|d| d.get_temp::<usize>(direct)) {
+                return entries(ui, MENUS[index].1, document, saving, recent, scripts);
+            }
+            let toggle = if shown {
+                "Hide menu bar"
+            } else {
+                "Show menu bar"
+            };
+            let items: Vec<_> = MENUS
+                .iter()
+                .map(|&(name, children)| M(name, children))
+                .chain([S, C("toggle_menu_bar", toggle)])
+                .collect();
+            entries(ui, &items, document, saving, recent, scripts)
+        })
+        .and_then(|popup| popup.inner)
+}
+
 pub(super) fn bar(
     ui: &mut egui::Ui,
     document: bool,
@@ -401,19 +509,7 @@ pub(super) fn bar(
                     action = Some(id);
                 }
             });
-            let key = match *name {
-                "File" => egui::Key::F,
-                "Edit" => egui::Key::E,
-                "View" => egui::Key::V,
-                "Annotate" => egui::Key::A,
-                "Edit PDF" => egui::Key::P,
-                "Scan & OCR" => egui::Key::O,
-                "Sign" => egui::Key::S,
-                "Tools" => egui::Key::T,
-                "Window" => egui::Key::W,
-                _ => egui::Key::H,
-            };
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key)) {
+            if menu_shortcut(ui, name) {
                 egui::Popup::open_id(
                     ui.ctx(),
                     egui::Popup::default_response_id(&response.response),

@@ -1609,13 +1609,15 @@ mod tests {
                             preview_portable_menu,
                         );
                     });
-                    let portable_menu = !cfg!(target_os = "macos") || preview_portable_menu;
+                    let portable_menu =
+                        !cfg!(any(target_os = "macos", windows)) || preview_portable_menu;
                     let case = format!(
                         "width={width}, density={density:?}, portable_menu={portable_menu}"
                     );
                     let mut app =
                         Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
                     theme::set_density(density);
+                    theme::set_menu_bar(preview_portable_menu).unwrap();
                     let name = "Annual audit findings and corrective action plan";
                     let path = app.home.root.join(format!("{name}.pdf"));
                     app.home.history.as_mut().unwrap().entries = vec![Entry {
