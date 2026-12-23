@@ -806,6 +806,10 @@ impl Annotation {
         self.flip_y = !self.flip_y;
         self.rotation = -self.rotation;
     }
+    /// The painted contour without the potentially dense interior hatch pattern.
+    pub fn outline_primitives(&self) -> Vec<Primitive> {
+        styled_primitives(self, FillDetail::Outline)
+    }
     pub fn bounds(&self) -> Box2 {
         let mut points = vec![
             [self.rect[0], self.rect[1]],
@@ -813,7 +817,7 @@ impl Annotation {
             [self.rect[2], self.rect[3]],
             [self.rect[0], self.rect[3]],
         ];
-        for primitive in styled_primitives(self, FillDetail::Outline) {
+        for primitive in self.outline_primitives() {
             match primitive {
                 Primitive::Path { points: extra, .. } | Primitive::Head { points: extra, .. } => {
                     points.extend(extra)

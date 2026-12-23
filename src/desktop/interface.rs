@@ -129,7 +129,7 @@ impl Viewer {
                 Tool::Note => "Click to place a comment · Select a note to read or reply",
                 Tool::Text => "Click or drag to add a text annotation · Use Edit for PDF text",
                 Tool::Callout => "Click or drag to add a callout · Reclick the tool to select",
-                Tool::Eraser => "Drag across pen strokes to erase · Reclick the tool to select",
+                Tool::Eraser => self.editor.eraser.hint(),
                 _ => "Drag on the page to draw · Esc cancels",
             },
             Mode::Forms => "Fill a field or choose Design to add and arrange fields",

@@ -1,5 +1,6 @@
-Ashina PDF Editor 3.7.4
+Ashina PDF Editor 3.8.0
 
+• In Draw, choose Eraser and switch between Ink and Objects. Brush over lines, arrows and shapes to preview them in red. Release to remove them or press Esc to cancel. One Undo restores the whole gesture.
 • Edit mode now recognizes text in PDFs that share fonts across pages, including documents created with dompdf.
 • On Windows, open the menu beside Home or press F10. Choose Show menu bar to restore the full row or Hide menu bar to reclaim the space. Ashina remembers your choice. Alt+F still opens File.
 • Digital signatures and Quick Sign record your local time and UTC offset. Dated previews, signed documents and signature details show the offset, including half hours such as UTC+05:30.

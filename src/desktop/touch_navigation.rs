@@ -1632,6 +1632,44 @@ mod tests {
     }
 
     #[test]
+    fn touch_object_eraser_only_removes_the_preview_on_release() {
+        for phase in [TouchPhase::Cancel, TouchPhase::End] {
+            let (mut app, ctx, mut time, ink) = eraser_fixture();
+            let point = page_origin(&app, &ctx) + vec2(200., 150.);
+            let mut arrow = ink.clone();
+            arrow.kind = mypdf_milestone0::annotations::Kind::Line {
+                start: [0., 0.5],
+                end: [1., 0.5],
+                arrow: true,
+            };
+            let before = vec![ink.clone(), arrow];
+            app.tabs[0]
+                .session
+                .as_mut()
+                .unwrap()
+                .commit(before.clone())
+                .unwrap();
+            app.editor.eraser.select_objects(true);
+            document_frame(
+                &mut app,
+                &ctx,
+                &mut time,
+                native_touch(1, TouchPhase::Start, point),
+            );
+            assert!(app.editor.eraser.preview(app.tabs[0].id, 1));
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().annotations, before);
+            document_frame(&mut app, &ctx, &mut time, native_touch(1, phase, point));
+            assert!(!app.editor.eraser.active());
+            let session = app.tabs[0].session.as_mut().unwrap();
+            if phase == TouchPhase::End {
+                assert_eq!(session.annotations, vec![ink]);
+                session.undo();
+            }
+            assert_eq!(session.annotations, before);
+        }
+    }
+
+    #[test]
     fn touch_staggered_two_finger_eraser_navigation_and_cancel_leave_ink_unchanged() {
         let (mut app, ctx, mut time, ink) = eraser_fixture();
         let point = page_origin(&app, &ctx) + vec2(200., 150.);
