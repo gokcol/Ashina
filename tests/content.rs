@@ -237,6 +237,46 @@ fn selected_text_occurrence_and_certified_guard() {
     assert!(content::edit_image(&certified, 1, 0, &content::ImageEdit::Delete).is_err());
 }
 #[test]
+fn embedded_image_drag_separates_transparency_and_background_on_rotated_pages() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(16, 8, |x, _| {
+        image::Rgba([0, 0, 255, if x < 8 { 0 } else { 255 }])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    for rotation in [0, 90, 180, 270] {
+        let mut doc = Document::load_mem(&convert::blank(300., 300.).unwrap()).unwrap();
+        let page = doc.get_pages()[&1];
+        let contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"1 0 0 rg 0 0 300 300 re f".to_vec(),
+        ));
+        let dict = doc.get_dictionary_mut(page).unwrap();
+        dict.set("Rotate", rotation);
+        dict.set("Contents", contents);
+        let source = content::add_image(
+            &content::serialize(&mut doc).unwrap(),
+            1,
+            [60., 80., 160., 130.],
+            &png,
+        )
+        .unwrap();
+        let image = &content::images(&source, 1).unwrap()[0];
+        let layers = content::image_drag_layers(&source, 1, image, 2.).unwrap();
+        let (back, front) = (layers.background, layers.foreground);
+        assert_eq!(front.size, [200, 100]);
+        assert!(back.size[0] > front.size[0] && back.size[1] > front.size[1]);
+        assert_eq!(back[(150, 50)], epaint::Color32::RED, "rotate {rotation}");
+        assert_eq!(
+            front[(50, 50)],
+            epaint::Color32::TRANSPARENT,
+            "rotate {rotation}"
+        );
+        assert_eq!(front[(150, 50)], epaint::Color32::BLUE, "rotate {rotation}");
+    }
+}
+
+#[test]
 fn image_edits_isolate_resources_and_rotated_coordinates() {
     let images = content::images(fixture(), 1).unwrap();
     assert_eq!(images.len(), 1);

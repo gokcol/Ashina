@@ -1562,7 +1562,7 @@ pub fn load(doc: &Document) -> Vec<Annotation> {
     }
     result
 }
-fn remove_managed(doc: &mut Document) -> Result<()> {
+pub(crate) fn remove_managed(doc: &mut Document) -> Result<()> {
     for (_, page) in doc.get_pages() {
         let values = doc
             .get_dictionary(page)?

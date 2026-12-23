@@ -11,6 +11,9 @@ use mypdf_milestone0::{
 pub(super) mod context;
 #[path = "text_formatting.rs"]
 mod formatting;
+#[path = "image_drag.rs"]
+mod image_drag;
+pub(super) use image_drag::ImageLayer;
 #[path = "image_effects.rs"]
 mod image_effects;
 #[path = "image_region.rs"]
@@ -79,6 +82,7 @@ struct ImageGesture {
     rect: [f32; 4],
     rotation: f32,
     handle: i8,
+    committed: Option<u64>,
 }
 impl InlineText {
     fn layer_preview(&self) -> Option<mypdf_milestone0::annotations::Annotation> {
@@ -403,7 +407,10 @@ pub(super) struct ContentState {
     image_reselect: Option<ImageReselect>,
     image_nudge_delta: [f32; 2],
     image_effects: Option<image_effects::EmbeddedEffects>,
+    image_layers: Option<image_drag::Layers>,
     image_gesture: Option<ImageGesture>,
+    // Hold the final pose while the original page texture is still on screen.
+    image_drop: Option<ImageGesture>,
     image_transform: Option<(Key, usize, content::ImageEdit)>,
     region: region::State,
     pub image_mode: bool,
@@ -505,7 +512,9 @@ impl ContentState {
             self.loading = false;
             self.selected = None;
             self.image_effects = None;
+            self.image_layers = None;
             self.image_gesture = None;
+            self.image_drop = None;
             self.image_transform = None;
         }
         if self
@@ -1020,7 +1029,9 @@ impl ContentState {
             image_reselect: None,
             image_nudge_delta: [0.; 2],
             image_effects: None,
+            image_layers: None,
             image_gesture: None,
+            image_drop: None,
             image_transform: None,
             region: region::State::default(),
             image_mode: false,
@@ -1178,6 +1189,11 @@ impl Viewer {
                                     && target.tab == id
                                 {
                                     target.revision = Some(s.revision());
+                                    if let Some(g) = &mut self.content.image_drop
+                                        && g.key == (id, revision, target.page)
+                                    {
+                                        g.committed = target.revision;
+                                    }
                                 }
                                 if let Some(report) =
                                     recognition.as_ref().and_then(|p| p.take_result())
@@ -1920,7 +1936,9 @@ impl Viewer {
             &self.content.inspection,
             self.content.selected,
             self.tabs.get(self.active).and_then(|t| t.session.as_ref()),
-        ) && let Ok(images) = &info.images
+        ) && self.content.image_gesture.is_none()
+            && self.content.image_drop.is_none()
+            && let Ok(images) = &info.images
             && let Some(image) = images.get(index)
         {
             let index = image.index;
@@ -5004,6 +5022,21 @@ pub(super) fn overlay(
     if mode != editing::Mode::Edit || state.paused {
         return;
     }
+    if let Some(g) = &state.image_drop
+        && g.key.0 == tab.id
+        && g.key.2 == page
+    {
+        let painter = ui
+            .painter()
+            .with_clip_rect(page_rect.intersect(ui.clip_rect()));
+        let [x, y, x1, y1] = g.rect;
+        let rect = Rect::from_min_max(
+            page_rect.min + vec2(x, y) * scale,
+            page_rect.min + vec2(x1, y1) * scale,
+        );
+        image_outline(&painter, rect, g.rotation, false, page_rect);
+        return;
+    }
     if state.image_mode && state.region.active {
         region::overlay(&mut state.region, tab, ui, page, page_rect, scale);
         return;
@@ -5340,7 +5373,6 @@ fn embedded_image_overlay(
         .as_ref()
         .filter(|i| i.key == key)
         .and_then(|i| i.images.as_ref().ok())
-        .cloned()
     else {
         return;
     };
@@ -5355,10 +5387,26 @@ fn embedded_image_overlay(
         .with_clip_rect(page_rect.intersect(ui.clip_rect()));
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.image_gesture = None;
+        state.image_layers = None;
         state.selected = None;
         state.image_mode = false;
         return;
     }
+    let press = ui.input(|i| {
+        i.events.iter().find_map(|event| {
+            if let egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } = event
+            {
+                Some(*pos)
+            } else {
+                None
+            }
+        })
+    });
     for (ordinal, image) in images.iter().enumerate() {
         let selected = state.selected == Some(ordinal);
         let r = screen(image.rect);
@@ -5374,7 +5422,7 @@ fn embedded_image_overlay(
             egui::Id::new((tab.id, page, "content", ordinal)),
             egui::Sense::click_and_drag(),
         );
-        if response.clicked() && !state.busy {
+        if response.clicked() && !state.busy && state.image_gesture.is_none() {
             state.selected = Some(ordinal);
             state.rect = [
                 image.rect[0],
@@ -5407,31 +5455,17 @@ fn embedded_image_overlay(
                 _ => egui::CursorIcon::Grab,
             });
         }
-        let press = ui
-            .input(|i| {
-                i.events.iter().find_map(|event| {
-                    if let egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        ..
-                    } = event
-                    {
-                        Some(*pos)
-                    } else {
-                        None
-                    }
-                })
-            })
-            .filter(|p| {
-                area.intersect(page_rect)
-                    .intersect(ui.clip_rect())
-                    .contains(*p)
-                    && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())
-            });
+        let press = press.filter(|p| {
+            area.intersect(page_rect)
+                .intersect(ui.clip_rect())
+                .contains(*p)
+                && ui.ctx().layer_id_at(*p) == Some(ui.layer_id())
+        });
         if !state.busy
             && session.editable
             && state.image_gesture.is_none()
+            // Smart selection resolves overlapping images in paint order.
+            && (selected || state.selected.is_none())
             && let Some(start) = press.or_else(|| {
                 response
                     .drag_started()
@@ -5440,6 +5474,20 @@ fn embedded_image_overlay(
             })
         {
             state.selected = Some(ordinal);
+            // A click followed by a drag can reuse the already separated layers.
+            if state
+                .image_layers
+                .as_ref()
+                .is_none_or(|l| l.key != (key, ordinal))
+            {
+                state.image_layers = Some(image_drag::Layers::start(
+                    ui.ctx(),
+                    session.source.clone(),
+                    (key, ordinal),
+                    image,
+                    scale,
+                ));
+            }
             state.image_gesture = Some(ImageGesture {
                 key,
                 ordinal,
@@ -5448,6 +5496,7 @@ fn embedded_image_overlay(
                 rect: image.rect,
                 rotation: 0.,
                 handle: handle_at(start),
+                committed: None,
             });
         }
         let mut visible = image.rect;
@@ -5490,7 +5539,7 @@ fn embedded_image_overlay(
             }
             if ui.input(|i| i.pointer.primary_released()) {
                 let g = state.image_gesture.take().unwrap();
-                if g.rect != g.original || g.rotation.abs() > 0.01 {
+                if g.changed() {
                     state.image_transform = Some((
                         key,
                         ordinal,
@@ -5500,56 +5549,68 @@ fn embedded_image_overlay(
                             content::ImageEdit::Place(g.rect)
                         },
                     ));
+                    state.image_drop = Some(g);
+                    ui.ctx().request_repaint();
                 }
+            } else if g.handle < 0 {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }
         }
-        if selected || response.hovered() {
-            let frame = screen(visible);
-            let mut points = vec![
-                frame.left_top(),
-                frame.right_top(),
-                frame.right_bottom(),
-                frame.left_bottom(),
-            ];
-            if angle != 0. {
-                let center = frame.center();
-                let rot = egui::emath::Rot2::from_angle(angle.to_radians());
-                for p in &mut points {
-                    *p = center + rot * (*p - center);
-                }
-            }
-            painter.add(egui::Shape::closed_line(
-                points.clone(),
+        let selected = state.selected == Some(ordinal);
+        if selected
+            || response.hovered() && state.image_gesture.is_none() && state.image_drop.is_none()
+        {
+            let handles = selected && session.editable && state.image_drop.is_none();
+            image_outline(&painter, screen(visible), angle, handles, page_rect);
+        }
+    }
+}
+
+fn image_outline(painter: &egui::Painter, frame: Rect, angle: f32, handles: bool, page_rect: Rect) {
+    let mut points = vec![
+        frame.left_top(),
+        frame.right_top(),
+        frame.right_bottom(),
+        frame.left_bottom(),
+    ];
+    if angle != 0. {
+        let center = frame.center();
+        let rot = egui::emath::Rot2::from_angle(angle.to_radians());
+        for p in &mut points {
+            *p = center + rot * (*p - center);
+        }
+    }
+    painter.add(egui::Shape::closed_line(
+        points.clone(),
+        Stroke::new(1.5, theme::accent()),
+    ));
+    if handles {
+        for p in points {
+            painter.circle_filled(p, theme::handle_radius(4.5), Color32::WHITE);
+            painter.circle_stroke(
+                p,
+                theme::handle_radius(4.5),
                 Stroke::new(1.5, theme::accent()),
-            ));
-            if selected && session.editable {
-                for p in points {
-                    painter.circle_filled(p, theme::handle_radius(4.5), Color32::WHITE);
-                    painter.circle_stroke(
-                        p,
-                        theme::handle_radius(4.5),
-                        Stroke::new(1.5, theme::accent()),
-                    );
-                }
-                if state
-                    .image_gesture
-                    .as_ref()
-                    .is_none_or(|g| g.key != key || g.ordinal != ordinal)
-                {
-                    painter.line_segment(
-                        [frame.center_top(), rotation],
-                        Stroke::new(1., theme::accent()),
-                    );
-                }
-                painter.circle_filled(rotation, theme::handle_radius(7.), theme::paper());
-                ui::draw_icon(
-                    &painter,
-                    Rect::from_center_size(rotation, vec2(13., 13.)),
-                    Icon::RotateRight,
-                    theme::accent(),
-                );
-            }
+            );
         }
+        let mut rotation = pos2(
+            frame.center().x,
+            (frame.top() - 25.).max(page_rect.top() + 12.),
+        );
+        let mut anchor = frame.center_top();
+        if angle != 0. {
+            let rot = egui::emath::Rot2::from_angle(angle.to_radians());
+            rotation = frame.center() + rot * (rotation - frame.center());
+            anchor = frame.center() + rot * (anchor - frame.center());
+        }
+        painter.line_segment([anchor, rotation], Stroke::new(1., theme::accent()));
+        painter.circle_filled(rotation, theme::handle_radius(7.), theme::paper());
+        ui::draw_icon(
+            painter,
+            Rect::from_center_size(rotation, vec2(13., 13.)),
+            Icon::RotateRight,
+            theme::accent(),
+        );
     }
 }
 
@@ -5803,10 +5864,30 @@ mod tests {
             assert!(app.content.image_transform.is_some());
             app.content_events(&ctx);
             keyboard_wait(app, &ctx);
+            app.content
+                .check_image_drag(app.tabs.first(), app.editor.mode);
             refresh(app);
         };
         frame(&mut app, vec![]);
         pointer(&mut app, [120., 150.], None);
+        // An interrupted drag must never enqueue a document edit on release.
+        pointer(&mut app, [120., 150.], Some(true));
+        pointer(&mut app, [130., 160.], None);
+        assert!(app.content.image_gesture.is_some());
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        pointer(&mut app, [130., 160.], Some(false));
+        assert!(app.content.image_gesture.is_none() && app.content.image_layers.is_none());
+        assert!(app.content.image_transform.is_none() && app.content.image_drop.is_none());
+        refresh(&mut app);
         let start = rect.min + vec2(120., 150.);
         let end = rect.min + vec2(140., 170.);
         frame(
@@ -6029,7 +6110,11 @@ mod tests {
             "selection handles must remain visible when guides are hidden"
         );
         pointer(&mut app, [120., 150.], Some(true));
-        pointer(&mut app, [125., 155.], None);
+        let dragging = pointer(&mut app, [125., 155.], None);
+        let target = page_rect.min + vec2(25., 45.);
+        assert!(dragging.shapes.iter().any(|s|
+            matches!(&s.shape, egui::Shape::Mesh(m) if m.calc_bounds().min.distance(target) < 0.1)
+        ), "an inserted image must also follow the pointer before release");
         pointer(&mut app, [130., 160.], Some(false));
         let moved = app.tabs[0].session.as_ref().unwrap().annotations[0].clone();
         assert!((moved.rect[0] - 30.).abs() < 0.1, "{:?}", moved.rect);
@@ -9351,8 +9436,7 @@ mod tests {
         assert!(!session.can_undo());
     }
 
-    #[test]
-    fn keyboard_image_nudge_retains_selection_after_inspection_and_is_undoable() {
+    fn embedded_image_fixture() -> (Viewer, egui::Context, Vec<u8>) {
         let (mut app, ctx, source) = keyboard_fixture();
         let png = clipboard::png(2, 2, &[20, 70, 200, 255].repeat(4)).unwrap();
         let source = content::add_image(&source, 1, [100., 200., 180., 250.], &png).unwrap();
@@ -9373,6 +9457,128 @@ mod tests {
         });
         app.content.image_mode = true;
         app.content.selected = Some(0);
+        (app, ctx, source)
+    }
+
+    #[test]
+    fn embedded_image_moves_with_its_outline_before_release_and_during_redraw() {
+        let (mut app, ctx, source) = embedded_image_fixture();
+        let page = Rect::from_min_size(pos2(20., 30.), vec2(400., 500.));
+        let key = viewer::raster_key(0, app.tabs[0].pages[0], 1., false);
+        let (size, pixels) = viewer::render_page(&source, 0, 1.).unwrap();
+        let raster = Raster {
+            texture: ctx.load_texture(
+                "page",
+                egui::ColorImage::from_rgba_premultiplied(size, &pixels),
+                Default::default(),
+            ),
+            bytes: pixels.len(),
+            used: 0,
+        };
+        app.tabs[0].rasters.insert(key, raster.clone());
+        let frame = |app: &mut Viewer, pos, pressed: Option<bool>| {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let layer = ImageLayer::reserve(ui, page, 1.);
+                        overlay(
+                            &mut app.content,
+                            editing::Mode::Edit,
+                            &app.tabs[0],
+                            ui,
+                            0,
+                            page,
+                            1.,
+                        );
+                        layer.paint(&mut app.content, &app.tabs[0], 0);
+                    });
+                },
+            )
+        };
+        let start = pos2(160., 255.);
+        let end = start + vec2(38., -16.);
+        let expected = Rect::from_center_size(end, vec2(80., 50.));
+        let has_image = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if m.calc_bounds() == expected))
+        };
+        frame(&mut app, start, None);
+        frame(&mut app, start, Some(true));
+        let moving = frame(&mut app, end, None);
+        assert!(moving.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Circle(c) if c.center == expected.left_top())
+        ));
+        assert!(
+            has_image(&moving),
+            "the border moved but there are no image pixels at the pointer"
+        );
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().source.as_ref(),
+            source
+        );
+        // Check both the immediate page-texture fallback and the fully
+        // separated layers before releasing the pointer.
+        let original = Rect::from_center_size(start, expected.size());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let held = frame(&mut app, end, None);
+            assert!(has_image(&held));
+            if held.shapes.iter().any(|s|
+                matches!(&s.shape, egui::Shape::Mesh(m) if m.calc_bounds().contains_rect(original.expand(1.)) && m.texture_id != raster.texture.id())
+            ) { break; }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no background restored at the original position"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        assert!(has_image(&frame(&mut app, end, Some(false))));
+        app.content_events(&ctx);
+        keyboard_wait(&mut app, &ctx);
+        let moved = content::images(&app.tabs[0].session.as_ref().unwrap().source, 1).unwrap();
+        assert_eq!(moved[0].rect, [138., 184., 218., 234.]);
+        app.tabs[0].refresh_document(&ctx);
+        app.content
+            .check_image_drag(app.tabs.first(), app.editor.mode);
+        assert!(app.tabs[0].stale.contains_key(&0));
+        app.content.inspection = None;
+        assert!(
+            has_image(&frame(&mut app, end, None)),
+            "keep the dropped image over the old page"
+        );
+        app.tabs[0].stale.clear();
+        app.tabs[0].rasters.insert(key, raster);
+        app.content
+            .check_image_drag(app.tabs.first(), app.editor.mode);
+        assert!(
+            !has_image(&frame(&mut app, end, None)),
+            "stop painting once the page is ready"
+        );
+        app.tabs[0].session.as_mut().unwrap().undo();
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().source.as_ref(),
+            source
+        );
+    }
+
+    #[test]
+    fn keyboard_image_nudge_retains_selection_after_inspection_and_is_undoable() {
+        let (mut app, ctx, source) = embedded_image_fixture();
         assert!(app.nudge_content_selection(&ctx, [-1., 10.]));
         keyboard_wait(&mut app, &ctx);
         app.inspect_content(&ctx);

@@ -1191,12 +1191,25 @@ fn render_display_page<'a>(
     cache: &hayro::RenderCache<'a>,
     scale: f32,
 ) -> epaint::ColorImage {
+    render_display_layer(page, cache, scale, None, false)
+}
+
+pub(crate) fn render_display_layer<'a>(
+    page: &'a hayro::hayro_syntax::page::Page<'a>,
+    cache: &hayro::RenderCache<'a>,
+    scale: f32,
+    region: Option<[f32; 4]>,
+    transparent: bool,
+) -> epaint::ColorImage {
+    use hayro::vello_cpu::color::palette::css;
     use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
     let (w, h) = page.render_dimensions();
-    let (width, height) = ((w * scale) as u16, (h * scale) as u16);
+    let [x, y, width, height] = region.unwrap_or([0., 0., w * scale, h * scale]);
+    let (width, height) = (width as u16, height as u16);
     let mut ctx = RenderContext::new(width, height);
-    let transform =
-        hayro::kurbo::Affine::scale(f64::from(scale)) * page.initial_transform(true).to_kurbo();
+    let transform = hayro::kurbo::Affine::translate((-f64::from(x), -f64::from(y)))
+        * hayro::kurbo::Affine::scale(f64::from(scale))
+        * page.initial_transform(true).to_kurbo();
     hayro::render_into(
         page,
         cache,
@@ -1214,7 +1227,11 @@ fn render_display_page<'a>(
         target,
         &mut Resources::default(),
         RasterizerSettings {
-            target_init: TargetInit::Clear(hayro::vello_cpu::color::palette::css::WHITE),
+            target_init: TargetInit::Clear(if transparent {
+                css::TRANSPARENT
+            } else {
+                css::WHITE
+            }),
             ..Default::default()
         },
     );

@@ -2638,6 +2638,8 @@ impl Viewer {
                                 theme::muted(),
                             );
                         }
+                        let image_layer = (self.editor.mode == editing::Mode::Edit)
+                            .then(|| content::ImageLayer::reserve(ui, page_rect, scale));
                         if self.search && !tab.query.is_empty() {
                             for (index, hit) in
                                 tab.hits.iter().enumerate().filter(|(_, h)| h.page == page)
@@ -2699,6 +2701,9 @@ impl Viewer {
                             form_tools::overlay(&mut self.forms, self.content.inspection.as_ref(), tab, editable, ui, page, page_rect, scale);
                         } else {
                             content::overlay(&mut self.content,self.editor.mode,tab,ui,page,page_rect,scale);
+                            if let Some(layer) = image_layer && !self.content.paused {
+                                layer.paint(&mut self.content, tab, page);
+                            }
                             text_paint.hide_original(ui, self.content.active_text_layer(tab, page));
                         }
                         if !placing && (!self.content.paused || artwork_owns) && !self.organizer.busy {
@@ -2915,6 +2920,8 @@ impl eframe::App for Viewer {
         self.table_tick(ctx);
         self.page_events(ctx);
         self.events(ctx);
+        self.content
+            .check_image_drag(self.tabs.get(self.active), self.editor.mode);
         self.translation_tick(ctx);
         self.editor_events();
         self.digital_events(ctx);
