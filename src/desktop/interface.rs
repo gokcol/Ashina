@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(app.status.as_ref().unwrap().0, "Saved signed copy");
     }
     #[test]
-    fn tab_chooser_and_open_remain_visible_with_long_names_at_narrow_width() {
+    fn tab_chooser_and_home_remain_visible_with_long_names_at_narrow_width() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
@@ -196,7 +196,11 @@ mod tests {
                     },
                 );
                 let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-                for label in ["Open documents (8)", "Open PDF"] {
+                for label in ["Open PDF", "Settings", "Appearance"] {
+                    assert!(!nodes.iter().any(|(_, node)| node.label() == Some(label)
+                        && node.bounds().is_some_and(|r| r.y0 < 55.)));
+                }
+                for label in ["Open documents (8)", "Home"] {
                     let node = nodes
                         .iter()
                         .find(|(_, n)| {

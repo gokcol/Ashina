@@ -3177,15 +3177,22 @@ fn apply_style(ctx: &egui::Context) {
     }
     ctx.request_repaint();
 }
-/// The tab-strip appearance button: Match System, Light or Dark.
-pub(super) fn theme_menu(ui: &mut egui::Ui) -> Option<&'static str> {
+/// Home appearance menu with a compact button for narrow windows.
+pub(super) fn theme_menu(ui: &mut egui::Ui, compact: bool) -> Option<&'static str> {
     let current = ui.ctx().options(|o| o.theme_preference);
     let label = match current {
         egui::ThemePreference::System => "Appearance: Match System",
         egui::ThemePreference::Light => "Appearance: Light",
         egui::ThemePreference::Dark => "Appearance: Dark",
     };
-    let response = ui.add(ActionButton::new(Icon::Theme, label).compact());
+    let button = ActionButton::new(Icon::Theme, "Appearance");
+    let response = ui
+        .add(if compact {
+            button.compact()
+        } else {
+            button.dropdown()
+        })
+        .on_hover_text(label);
     let mut choice = None;
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(170.);

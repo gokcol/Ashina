@@ -286,9 +286,8 @@ fn thumbnail(path: &Path) -> anyhow::Result<egui::ColorImage> {
 
 #[derive(Clone)]
 enum HomeAction {
-    Open,
+    Command(&'static str),
     Blank,
-    Scripts,
     Mode(editing::Mode),
     Import,
     Recent(PathBuf),
@@ -311,22 +310,7 @@ impl Viewer {
             egui::ScrollArea::vertical().id_salt("home_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 let margin = ((ui.available_width() - 1140.) / 2.).clamp(24., 120.);
                 egui::Frame::new().inner_margin(egui::Margin { left: margin as i8, right: margin as i8, top: 26, bottom: 32 }).show(ui, |ui| {
-                    if ui.available_width() >= 800. {
-                        ui.horizontal(|ui| {
-                            home_heading(ui);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                home_customize(ui, &mut self.home); self.performance_button(ui);
-                                home_search(ui, &mut self.home, 210.);
-                            });
-                        });
-                    } else {
-                        ui.horizontal(|ui| {
-                            home_heading(ui);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { home_customize(ui, &mut self.home); self.performance_button(ui); });
-                        });
-                        ui.add_space(10.);
-                        home_search(ui, &mut self.home, ui.available_width());
-                    }
+                    action = self.home_header(ui);
                     if self.content.busy {
                         ui.horizontal(|ui| { ui.spinner(); ui.label("Creating your PDF…"); });
                     }
@@ -334,7 +318,7 @@ impl Viewer {
                     for section in self.home.layout.sections.clone() {
                         match section {
                             Section::Drop => {
-                                if open_banner(ui).clicked() { action = Some(HomeAction::Open); }
+                                if open_banner(ui).clicked() { action = Some(HomeAction::Command("open")); }
                                 ui.add_space(28.);
                                 continue;
                             }
@@ -399,11 +383,63 @@ impl Viewer {
         }
         self.home_import_window(ctx);
     }
+    fn home_header(&mut self, ui: &mut egui::Ui) -> Option<HomeAction> {
+        let mut action = None;
+        let width = ui.available_width();
+        let inline_search = width >= 880.;
+        let compact = width < 620.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ui::control_gap(6.);
+            let open = ActionButton::new(Icon::Open, "Open PDF");
+            let settings = ActionButton::new(Icon::Settings, "Settings");
+            if ui
+                .add(if compact { open.compact() } else { open })
+                .on_hover_text(if cfg!(target_os = "macos") {
+                    "Open PDF · ⌘O"
+                } else {
+                    "Open PDF · Ctrl+O"
+                })
+                .clicked()
+            {
+                action = Some(HomeAction::Command("open"));
+            }
+            if ui
+                .add(if compact {
+                    settings.compact()
+                } else {
+                    settings
+                })
+                .on_hover_text(if cfg!(target_os = "macos") {
+                    "Settings · ⌘,"
+                } else {
+                    "Settings · Ctrl+,"
+                })
+                .clicked()
+            {
+                action = Some(HomeAction::Command("settings"));
+            }
+            if let Some(choice) = ui::theme_menu(ui, compact) {
+                action = Some(HomeAction::Command(choice));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                home_customize(ui, &mut self.home);
+                self.performance_button(ui);
+                if inline_search {
+                    home_search(ui, &mut self.home, 210.);
+                }
+            });
+        });
+        if !inline_search {
+            ui.add_space(10.);
+            home_search(ui, &mut self.home, width);
+        }
+        action
+    }
+
     fn home_action(&mut self, action: HomeAction, ctx: &egui::Context) {
         match action {
-            HomeAction::Open => self.open_dialog(ctx),
+            HomeAction::Command(id) => self.action(id, ctx),
             HomeAction::Blank => self.new_blank(ctx),
-            HomeAction::Scripts => self.action("scripts", ctx),
             HomeAction::Recent(path) => {
                 if path.is_file() {
                     self.open(path, ctx);
@@ -654,21 +690,6 @@ fn home_customize(ui: &mut egui::Ui, home: &mut Home) {
             .map(|e| format!("Could not save Home layout: {e}"));
     }
 }
-fn home_heading(ui: &mut egui::Ui) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.;
-        ui.label(
-            RichText::new("Home")
-                .font(home_font(ui, 32., true))
-                .color(theme::ink()),
-        );
-        ui.label(
-            RichText::new("Read, edit, annotate and sign. Everything stays on your device.")
-                .size(13.)
-                .color(theme::muted()),
-        );
-    });
-}
 fn home_search(ui: &mut egui::Ui, home: &mut Home, width: f32) {
     let response = ui.add(
         egui::TextEdit::singleline(&mut home.query)
@@ -893,7 +914,7 @@ fn quick_tools(ui: &mut egui::Ui) -> Option<HomeAction> {
                 .on_hover_text("Choose a script and process one or more PDFs")
                 .clicked()
             {
-                action = Some(HomeAction::Scripts);
+                action = Some(HomeAction::Command("scripts"));
             }
         });
     });
@@ -1331,6 +1352,20 @@ mod tests {
         }
     }
     #[test]
+    fn home_header_routes_appearance_and_settings_without_opening_a_document() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        home_click(&mut app, &ctx, "Appearance");
+        home_click(&mut app, &ctx, "Dark");
+        assert_eq!(
+            ctx.options(|o| o.theme_preference),
+            egui::ThemePreference::Dark
+        );
+        home_click(&mut app, &ctx, "Settings");
+        assert!(app.digital.open && app.home.visible && app.tabs.is_empty());
+    }
+    #[test]
     fn home_performance_does_not_wake_or_edit_open_pdfs() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -1627,6 +1662,27 @@ mod tests {
                         usize::from(portable_menu),
                         "The application menu must be distinct from the Home tool: {case}"
                     );
+                    let mut right = 0.;
+                    let mut center = None::<f64>;
+                    for label in [
+                        "Open PDF",
+                        "Settings",
+                        "Appearance",
+                        "Performance",
+                        "Customize",
+                    ] {
+                        let r = bounds(label, Role::Button);
+                        let mid = (r.y0 + r.y1) / 2.;
+                        assert!(
+                            r.x0 >= right && r.x1 <= width as f64,
+                            "Header {label} overlaps or clips: {case} {r:?}"
+                        );
+                        assert!(
+                            (mid - *center.get_or_insert(mid)).abs() <= 1.,
+                            "Header {label} is off the row: {case} {r:?}"
+                        );
+                        right = r.x1;
+                    }
                     let search = bounds("Search recents and favorites", Role::TextInput);
                     let banner = bounds("Open Files", Role::Button);
                     let recent = bounds(&format!("Open {name}"), Role::Button);
