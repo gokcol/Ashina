@@ -7,6 +7,78 @@ fn fixture() -> &'static Vec<u8> {
 }
 
 #[test]
+fn edit_text_with_shared_page_tree_fonts() {
+    // dompdf can place one inline Resources dictionary on Pages, not on each Page.
+    for indirect in [false, true] {
+        let mut doc = Document::load_mem(fixture()).unwrap();
+        let pages = doc.get_pages();
+        let resources = content::resources(&doc, pages[&1]).unwrap();
+        let parent = doc
+            .catalog()
+            .unwrap()
+            .get(b"Pages")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        for id in pages.values() {
+            doc.get_dictionary_mut(*id).unwrap().remove(b"Resources");
+        }
+        let shared = if indirect {
+            Object::Reference(doc.add_object(resources))
+        } else {
+            Object::Dictionary(resources)
+        };
+        doc.get_dictionary_mut(parent)
+            .unwrap()
+            .set("Resources", shared);
+        let source = content::serialize(&mut doc).unwrap();
+        let runs = mypdf_milestone0::text_geometry::runs(&source, 2).unwrap();
+        let run = runs
+            .iter()
+            .find(|r| r.text == document::TURKISH_ORIGINAL)
+            .unwrap();
+        assert!(run.layout.is_some());
+        let edited = document::replace_text_object(
+            &source,
+            2,
+            run.operator_index,
+            &run.text,
+            document::TURKISH_REPLACEMENT,
+        )
+        .unwrap();
+        for (page, expected) in [
+            (1, document::TURKISH_ORIGINAL),
+            (2, document::TURKISH_REPLACEMENT),
+        ] {
+            let runs = mypdf_milestone0::text_geometry::runs(&edited, page).unwrap();
+            assert!(
+                runs.iter()
+                    .any(|r| r.text == expected && r.layout.is_some())
+            );
+        }
+    }
+}
+
+#[test]
+fn nearest_resources_win_and_missing_fonts_cannot_loop() {
+    let mut doc = Document::with_version("1.7");
+    let ancestor = doc.add_object(dictionary! { "Resources" => dictionary! {
+        "Font" => dictionary! { "F1" => dictionary! { "BaseFont" => "Courier" } }
+    }});
+    let parent = doc.add_object(dictionary! { "Parent" => ancestor });
+    let page = doc.add_object(dictionary! { "Parent" => parent });
+    assert_eq!(doc.get_page_fonts(page).unwrap().len(), 1);
+    let empty = doc.add_object(dictionary! {});
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Resources", empty);
+    assert!(doc.get_page_fonts(page).unwrap().is_empty());
+    doc.get_dictionary_mut(page).unwrap().remove(b"Resources");
+    doc.get_dictionary_mut(parent).unwrap().set("Parent", page);
+    assert!(doc.get_page_fonts(page).is_err());
+}
+
+#[test]
 fn add_selectable_text_to_blank_existing_and_rotated_pages() {
     let blank = convert::blank(595., 842.).unwrap();
     let added = content::add_text(

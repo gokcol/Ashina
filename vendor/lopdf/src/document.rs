@@ -662,36 +662,30 @@ impl Document {
         Ok(content)
     }
 
-    /// Get resources used by a page.
+    /// Resolve the nearest Resources dictionary, inline or indirect, up the page tree.
+    /// Resources is inherited as a whole. A nearer dictionary shadows all ancestors.
     pub fn get_page_resources(&self, page_id: ObjectId) -> Result<(Option<&Dictionary>, Vec<ObjectId>)> {
-        fn collect_resources(
-            page_node: &Dictionary, resource_ids: &mut Vec<ObjectId>, doc: &Document,
-            already_seen: &mut HashSet<ObjectId>,
-        ) -> Result<()> {
-            if let Ok(resource_id) = page_node.get(b"Resources").and_then(Object::as_reference) {
-                resource_ids.push(resource_id);
+        let Ok(mut node) = self.get_dictionary(page_id) else {
+            return Ok((None, Vec::new()));
+        };
+        let mut seen = HashSet::new();
+        loop {
+            match node.get(b"Resources") {
+                Ok(Object::Dictionary(resources)) => return Ok((Some(resources), Vec::new())),
+                Ok(Object::Reference(id)) => return Ok((None, vec![*id])),
+                _ => {}
             }
-            if let Ok(parent_id) = page_node.get(b"Parent").and_then(Object::as_reference) {
-                if already_seen.contains(&parent_id) {
-                    return Err(Error::ReferenceCycle(parent_id));
-                }
-                if already_seen.len() >= crate::reader::MAX_NESTING_DEPTH {
-                    return Err(Error::RecursionLimit);
-                }
-                already_seen.insert(parent_id);
-                let parent_dict = doc.get_dictionary(parent_id)?;
-                collect_resources(parent_dict, resource_ids, doc, already_seen)?;
+            let Ok(parent) = node.get(b"Parent").and_then(Object::as_reference) else {
+                return Ok((None, Vec::new()));
+            };
+            if !seen.insert(parent) {
+                return Err(Error::ReferenceCycle(parent));
             }
-            Ok(())
+            if seen.len() > crate::reader::MAX_NESTING_DEPTH {
+                return Err(Error::RecursionLimit);
+            }
+            node = self.get_dictionary(parent)?;
         }
-
-        let mut resource_dict = None;
-        let mut resource_ids = Vec::new();
-        if let Ok(page) = self.get_dictionary(page_id) {
-            resource_dict = page.get(b"Resources").and_then(Object::as_dict).ok();
-            collect_resources(page, &mut resource_ids, self, &mut HashSet::new())?;
-        }
-        Ok((resource_dict, resource_ids))
     }
 
     /// Get fonts used by a page.
