@@ -125,8 +125,8 @@ impl Tab {
         Some((room / width).clamp(0.1, 6.))
     }
 
-    /// Editing controls can open a panel or add a toolbar row. Hold the scale
-    /// through those changes, and report any vertical shift within the same mode.
+    /// Hold the view while interacting with a tool. Switching modes can
+    /// change the available width even when the inspector toggle stays on.
     pub(super) fn keep_workspace_view(
         &mut self,
         editor: &editing::EditorState,
@@ -154,7 +154,14 @@ impl Tab {
                     && (old.tool != editor.tool
                         || old.text_editing != text_editing
                         || old.library_open != editor.library_open);
-                if tool_changed || (!same_mode && shares_view(old.mode) && shares_view(mode)) {
+                let switch = !same_mode && shares_view(old.mode) && shares_view(mode);
+                // Don't freeze an active width fit as a numeric zoom. When
+                // entering or leaving Edit, also fit a different-sized sheet
+                // reached by scrolling with the previous sheet's scale.
+                let refit = switch
+                    && self.zoom == Zoom::Width
+                    && (mode == Mode::Edit || old.mode == Mode::Edit || self.fitting_width());
+                if tool_changed || (switch && !refit) {
                     self.document_view.map(|(view, offset, _)| {
                         if tool_changed && self.jump.is_none() {
                             vertical_shift = viewport.top() - view.top();
@@ -172,10 +179,7 @@ impl Tab {
                 } else {
                     // A panel can change width or disappear without changing
                     // the toggle, e.g. when closing the translation inspector.
-                    if same_mode
-                        && self.zoom == Zoom::Width
-                        && old.viewport_width != viewport.width()
-                    {
+                    if self.zoom == Zoom::Width && old.viewport_width != viewport.width() {
                         self.width_reference = Some(self.page);
                     }
                     None
@@ -1100,9 +1104,99 @@ mod tests {
         assert!((layout.rects[1].width() / tab.pages[1].width - tab.scale).abs() < 0.001);
     }
 
+    fn click_toolbar(app: &mut Viewer, ctx: &egui::Context, size: egui::Vec2, label: &str) {
+        use crate::desktop::tests::{click_event, test_button_center};
+        let at = test_button_center(&frame(app, ctx, size, vec![]), label);
+        for pressed in [true, false] {
+            frame(app, ctx, size, click_event(at, pressed));
+        }
+        for _ in 0..4 {
+            frame(app, ctx, size, vec![]);
+        }
+    }
+
+    fn fitted_scale(tab: &Tab, anchor: (usize, egui::Vec2)) -> f32 {
+        tab.assert_canvas_anchor(anchor);
+        let (view, offset, _) = tab.document_view.unwrap();
+        let page = tab.document_layout.as_ref().unwrap().rects[anchor.0];
+        assert!(
+            (page.left() - offset.x - GUTTER).abs() < 1.
+                && (page.right() - offset.x + GUTTER - view.width()).abs() < 1.,
+            "page width {}, available {}",
+            page.width(),
+            view.width() - 2. * GUTTER
+        );
+        assert!(tab.fitting_width());
+        tab.scale
+    }
+
+    #[test]
+    fn edit_refits_a_wider_sheet_after_scrolling_but_respects_manual_zoom() {
+        let (_dir, mut app, ctx) = loaded();
+        ctx.enable_accesskit();
+        let size = vec2(1200., 820.);
+        let click = |app: &mut Viewer, label| click_toolbar(app, &ctx, size, label);
+        app.sidebar = false;
+        let initial = app.tabs[0].scale;
+        app.tabs[0].jump = Some((1, Some(150.)));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, vec![]);
+        }
+        assert_eq!(app.tabs[0].scale, initial);
+        let anchor = app.tabs[0].canvas_anchor();
+        assert_eq!(anchor.0, 1);
+        click(&mut app, "Edit");
+        let edit = fitted_scale(&app.tabs[0], anchor);
+        click(&mut app, "Read");
+        assert!(fitted_scale(&app.tabs[0], anchor) > edit);
+        app.action("actual", &ctx);
+        click(&mut app, "Edit");
+        assert_eq!(app.tabs[0].scale, 1.);
+        assert!(!app.tabs[0].fitting_width());
+    }
+
+    #[test]
+    fn fit_width_follows_the_inspector_when_switching_into_and_out_of_edit() {
+        use editing::Mode;
+        let (_dir, mut app, ctx) = loaded();
+        ctx.enable_accesskit();
+        let size = vec2(1420., 760.);
+        let click = |app: &mut Viewer, label| click_toolbar(app, &ctx, size, label);
+        app.sidebar = true;
+        app.inspector = false;
+        app.tabs[0].jump = Some((1, Some(138.)));
+        click(&mut app, "Fit to Width");
+        let anchor = app.tabs[0].canvas_anchor();
+        assert_eq!(anchor.0, 1);
+        let check = |app: &Viewer, mode| {
+            assert_eq!(app.editor.mode, mode);
+            fitted_scale(&app.tabs[0], anchor)
+        };
+        let read = check(&app, Mode::Read);
+        click(&mut app, "Edit");
+        assert!(app.inspector);
+        let edit = check(&app, Mode::Edit);
+        assert!(edit < read);
+        click(&mut app, "Read");
+        assert_eq!(check(&app, Mode::Read), read);
+        // The inspector toggle stays on, even when Read has no inspector.
+        assert!(app.inspector);
+        click(&mut app, "Edit");
+        assert_eq!(check(&app, Mode::Edit), edit);
+        click(&mut app, "Annotate");
+        check(&app, Mode::Annotate);
+        click(&mut app, "Edit");
+        assert_eq!(check(&app, Mode::Edit), edit);
+        click(&mut app, "Float right panel");
+        assert_eq!(check(&app, Mode::Edit), read);
+        click(&mut app, "Read");
+        click(&mut app, "Edit");
+        assert_eq!(check(&app, Mode::Edit), read);
+    }
+
     #[test]
     fn toolbar_fits_the_current_sheet_between_fixed_panels_and_preserves_the_reading_line() {
-        use crate::desktop::tests::{click_event, test_button_center};
+        use crate::desktop::tests::click_event;
         let (_dir, mut app, ctx) = loaded();
         ctx.enable_accesskit();
         let size = vec2(1420., 760.);
@@ -1111,13 +1205,7 @@ mod tests {
                 frame(app, &ctx, size, vec![]);
             }
         };
-        let click = |app: &mut Viewer, label| {
-            let at = test_button_center(&frame(app, &ctx, size, vec![]), label);
-            for pressed in [true, false] {
-                frame(app, &ctx, size, click_event(at, pressed));
-            }
-            settle(app);
-        };
+        let click = |app: &mut Viewer, label| click_toolbar(app, &ctx, size, label);
         app.editor.mode = editing::Mode::Edit;
         app.sidebar = false;
         app.inspector = false;
@@ -1126,16 +1214,7 @@ mod tests {
         settle(&mut app);
         let anchor = app.tabs[0].canvas_anchor();
         assert_eq!(anchor.0, 1);
-        let fitted = |app: &Viewer| {
-            let tab = &app.tabs[0];
-            assert!(tab.fitting_width());
-            tab.assert_canvas_anchor(anchor);
-            let (view, offset, _) = tab.document_view.unwrap();
-            let page = tab.document_layout.as_ref().unwrap().rects[1];
-            assert!((page.left() - offset.x - GUTTER).abs() < 1.);
-            assert!((page.right() - offset.x + GUTTER - view.width()).abs() < 1.);
-            tab.scale
-        };
+        let fitted = |app: &Viewer| fitted_scale(&app.tabs[0], anchor);
         click(&mut app, "Fit to Width");
         let full = fitted(&app);
         click(&mut app, "Toggle left panel");
