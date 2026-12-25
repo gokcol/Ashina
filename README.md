@@ -428,7 +428,7 @@ Recovery lives under `~/Library/Application Support/MyPDF/recovery` (or `MYPDF_D
 
 ## Page layouts and reading positions
 
-New PDFs open in **Continuous** view at **Fit width**, using the first page as a reference. Scrolling between paper sizes keeps the zoom steady. Click **Fit to Width** (the double arrow left of Open) to fit the current page or spread while keeping your reading position. Opening, closing or resizing a fixed panel adjusts the fit. Floating panels leave it unchanged. Choose the **Page layout** icon beside the zoom controls in the bottom bar to switch views.
+New PDFs open in **Continuous** view at **Fit width**, using the first page as a reference. Scrolling between paper sizes keeps the zoom steady. Choose **Fit width** from the zoom menu in the bottom bar to fit the current page or spread while keeping your reading position. Opening, closing or resizing a fixed panel adjusts the fit. Floating panels leave it unchanged. Choose the **Page layout** icon beside the zoom controls to switch views.
 
 - **Continuous**, **Single page** and **Facing pages** remain available. **Horizontal** places pages in a strip from left to right. Swipe sideways or use the arrow keys. A vertical mouse wheel moves through the strip when the page fits vertically.
 - **Book** shows two pages with a shaded binding. Choose left-to-right or right-to-left reading and a separate cover. At Fit page, swipe, drag from an outer edge or use the arrow keys. Choose **Read in full screen** for Zen mode.

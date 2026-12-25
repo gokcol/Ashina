@@ -1877,8 +1877,8 @@ impl Viewer {
                         + 6.
                 };
                 let full = ui.available_width();
-                // Measure both groups at the selected density. Comfortable
-                // mode keeps readable mode labels on a separate row when needed.
+                // Reserve the wider right group's space on both sides so
+                // the mode controls stay centered.
                 let control = ui::target_size(32.);
                 let gap = ui::control_gap(4.);
                 let side_width = 4. * control + 3. * gap;
@@ -1933,20 +1933,6 @@ impl Viewer {
                     });
                 };
                 ui.horizontal(|ui| {
-                    let can_fit = self.active_document_ready()
-                        && self.editor.mode != editing::Mode::Pages
-                        && self.xfa_text_view().is_none();
-                    if ui
-                        .add_enabled(
-                            can_fit,
-                            ActionButton::new(Icon::FitWidth, "Fit to Width")
-                                .compact()
-                                .selected(can_fit && self.tabs[self.active].fitting_width()),
-                        )
-                        .clicked()
-                    {
-                        action = Some("fit_width");
-                    }
                     let can_save = self.can_save_document();
                     if let Some(choice) = toolbar_file_button(ui, can_save, &recent) {
                         file_action = Some(choice);
@@ -2067,8 +2053,13 @@ impl Viewer {
                         {
                             action = Some("zoom_out");
                         }
+                        // Show the full list when it fits above the footer. A short,
+                        // scrolled popup can otherwise reopen with Fit width hidden.
+                        let menu_margin = egui::Frame::menu(ui.style()).total_margin().sum().y;
+                        let room_above = ui.cursor().top() - ctx.content_rect().top() - menu_margin;
                         egui::ComboBox::from_id_salt("zoom")
                             .width(82.0)
+                            .height(room_above.max(ui.spacing().interact_size.y))
                             .selected_text(match tab.zoom {
                                 Zoom::Width => "Fit width".into(),
                                 Zoom::Page => "Fit page".into(),
@@ -5115,7 +5106,6 @@ mod tests {
                     ))
                 );
                 for label in [
-                    "Fit to Width",
                     "Open…",
                     &find_label,
                     "Toggle left panel",
@@ -5134,13 +5124,17 @@ mod tests {
                     })
                     .expect("Zen remains available");
                 actions.push(("Zen", zen.1.bounds().unwrap()));
-                assert_eq!(actions.len(), 16);
-                assert!(bounds("Fit to Width").x1 <= bounds("Open…").x0);
-                assert!(!nodes.iter().any(|(_, n)| {
-                    n.label()
-                        .is_some_and(|label| label.eq_ignore_ascii_case("New blank PDF"))
-                        && in_toolbar(n)
-                }));
+                assert_eq!(actions.len(), 15);
+                for removed in ["New Blank PDF", "Fit to Width"] {
+                    assert!(
+                        !nodes.iter().any(|(_, n)| {
+                            n.label()
+                                .is_some_and(|label| label.eq_ignore_ascii_case(removed))
+                                && in_toolbar(n)
+                        }),
+                        "{removed} should not be in the main toolbar"
+                    );
+                }
                 assert!(bounds("Open…").x1 <= bounds(&find_label).x0);
                 assert!(bounds(&find_label).x1 <= bounds("Toggle left panel").x0);
                 assert!(bounds("Share").x1 <= bounds("Translate").x0);
