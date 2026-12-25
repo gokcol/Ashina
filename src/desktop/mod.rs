@@ -1798,17 +1798,16 @@ impl Viewer {
                             .mode_tab(false)
                             .compact()
                             .selected(self.home.visible);
-                        if ui
-                            .add(home)
-                            .on_hover_text(format!(
-                                "Home · {}",
-                                ui::shortcut_label(egui::KeyboardShortcut::new(
-                                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                                    egui::Key::H
-                                ))
+                        let home = ui.add(home).on_hover_text(format!(
+                            "Home · {}",
+                            ui::shortcut_label(egui::KeyboardShortcut::new(
+                                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                egui::Key::H
                             ))
-                            .clicked()
-                        {
+                        ));
+                        if window_drag::from_button(&home) {
+                            self.tab_controls.request_window_drag();
+                        } else if home.clicked() {
                             action = Some("home");
                         }
                         // Leave a drag target even when documents fill the tab strip.
