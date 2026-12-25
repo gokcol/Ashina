@@ -2,6 +2,15 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.8.5",
+      "changes": [
+        "Choose Fit width in the bottom zoom menu to keep the current page in view when you switch to Edit or open, close or resize a docked panel. Manual zoom stays at your chosen level.",
+        "The zoom menu uses the space above the bottom bar to show all eight options when they fit. The duplicate Fit to Width button is gone from the top toolbar.",
+        "Start a document from Open → New Blank PDF or use Ctrl+N on Windows and ⌘N on Mac.",
+        "Drag the Home icon to move the window outside full screen. Click or tap it to open Home. Drag a document tab to reorder it."
+      ]
+    },
+    {
       "version": "3.8.4",
       "changes": [
         "Edit mode warns when text runs past the page edge or may overlap nearby text, images, fields or table borders.",
