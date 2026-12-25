@@ -87,7 +87,7 @@ impl Tab {
         self.workspace_view = None;
     }
 
-    /// Toolbar, View menu and zoom picker all reapply a fit, even if a tool
+    /// The View menu and zoom picker reapply a fit, even if a tool
     /// temporarily held the previous magnification while opening its panel.
     pub(super) fn choose_zoom(&mut self, zoom: Zoom) {
         self.set_zoom(zoom);
@@ -100,7 +100,7 @@ impl Tab {
         }
     }
 
-    pub(super) fn fitting_width(&self) -> bool {
+    fn fitting_width(&self) -> bool {
         self.zoom == Zoom::Width
             && self.document_layout_key.is_some_and(|key| {
                 self.width_scale(self.page, key.viewport.x)
@@ -1115,6 +1115,19 @@ mod tests {
         }
     }
 
+    fn pick_fit_width(app: &mut Viewer, ctx: &egui::Context, size: egui::Vec2) {
+        use crate::desktop::tests::{click_event, test_button_center};
+        let output = frame(app, ctx, size, vec![]);
+        let minus = test_button_center(&output, "Zoom out");
+        let plus = test_button_center(&output, "Zoom in");
+        let picker = minus.lerp(plus, 0.5);
+        for pressed in [true, false] {
+            frame(app, ctx, size, click_event(picker, pressed));
+        }
+        click_toolbar(app, ctx, size, "Fit width");
+        assert!(app.tabs[0].zoom == Zoom::Width);
+    }
+
     fn fitted_scale(tab: &Tab, anchor: (usize, egui::Vec2)) -> f32 {
         tab.assert_canvas_anchor(anchor);
         let (view, offset, _) = tab.document_view.unwrap();
@@ -1165,7 +1178,7 @@ mod tests {
         app.sidebar = true;
         app.inspector = false;
         app.tabs[0].jump = Some((1, Some(138.)));
-        click(&mut app, "Fit to Width");
+        pick_fit_width(&mut app, &ctx, size);
         let anchor = app.tabs[0].canvas_anchor();
         assert_eq!(anchor.0, 1);
         let check = |app: &Viewer, mode| {
@@ -1195,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_fits_the_current_sheet_between_fixed_panels_and_preserves_the_reading_line() {
+    fn zoom_picker_fits_the_current_sheet_between_fixed_panels_and_preserves_the_reading_line() {
         use crate::desktop::tests::click_event;
         let (_dir, mut app, ctx) = loaded();
         ctx.enable_accesskit();
@@ -1215,7 +1228,7 @@ mod tests {
         let anchor = app.tabs[0].canvas_anchor();
         assert_eq!(anchor.0, 1);
         let fitted = |app: &Viewer| fitted_scale(&app.tabs[0], anchor);
-        click(&mut app, "Fit to Width");
+        pick_fit_width(&mut app, &ctx, size);
         let full = fitted(&app);
         click(&mut app, "Toggle left panel");
         let left = fitted(&app);
@@ -1234,7 +1247,7 @@ mod tests {
         click(&mut app, "Toggle left panel");
         assert_eq!(app.tabs[0].scale, 1.);
         assert!(!app.tabs[0].fitting_width());
-        click(&mut app, "Fit to Width");
+        pick_fit_width(&mut app, &ctx, size);
         assert_eq!(app.tabs[0].scale, both);
         // Widen the docked Navigation panel without changing either toggle.
         let edge = app.tabs[0].document_view.unwrap().0.left_center() - vec2(8., 0.);
