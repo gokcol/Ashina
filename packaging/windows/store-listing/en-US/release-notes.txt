@@ -1,7 +1,6 @@
-Ashina 3.8.4
+Ashina 3.8.5
 
-• Edit mode warns when text runs past the page edge or may overlap nearby text, images, fields or table borders.
-• Choose Fit font to shrink the current block, then review it before clicking Done. Resizing a box keeps its font sizes and wraps the text within the new width.
-• Other objects and page breaks stay in place. Text never flows automatically onto another page.
-• If text cannot fit, your draft stays open for correction. The font size slider stays in place as you adjust the selection.
-• Moving text keeps it visible where you dropped it while the page updates. Quick drags keep the editor active, and opening a text block no longer briefly shows the words twice.
+• Choose Fit width in the bottom zoom menu to keep the current page in view when you switch to Edit or open, close or resize a docked panel. Manual zoom stays at your chosen level.
+• The zoom menu uses the space above the bottom bar to show all eight options when they fit. The duplicate Fit to Width button is gone from the top toolbar.
+• Start a document from Open → New Blank PDF or use Ctrl+N on Windows and ⌘N on Mac.
+• Drag the Home icon to move the window outside full screen. Click or tap it to open Home. Drag a document tab to reorder it.
