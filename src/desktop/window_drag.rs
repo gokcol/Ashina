@@ -20,6 +20,22 @@ pub(super) fn margins(ui: &eframe::egui::Ui, row: eframe::egui::Rect) -> bool {
     requested
 }
 
+fn can_move(response: &eframe::egui::Response) -> bool {
+    response.enabled()
+        && !eframe::egui::Popup::is_any_open(&response.ctx)
+        && !response
+            .ctx
+            .input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
+/// A button still needs its release for clicks, taps and keyboard activation.
+/// Wait for a drag even on macOS, where native movement consumes the release.
+pub(super) fn from_button(response: &eframe::egui::Response) -> bool {
+    use eframe::egui::{PointerButton, Sense};
+    let handle = response.interact(Sense::drag());
+    handle.drag_started_by(PointerButton::Primary) && can_move(&handle)
+}
+
 /// Shared pointer feedback and ownership for the divider and empty chrome.
 /// Child controls retain their gestures; entering chrome during another drag
 /// cannot turn that gesture into a window move.
@@ -27,12 +43,9 @@ pub(super) fn handle(
     response: &eframe::egui::Response,
     eligible: impl Fn(eframe::egui::Pos2) -> bool,
 ) -> bool {
-    use eframe::egui::{CursorIcon, PointerButton, Popup};
+    use eframe::egui::{CursorIcon, PointerButton};
     let ctx = &response.ctx;
-    if !response.enabled()
-        || Popup::is_any_open(ctx)
-        || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
-    {
+    if !can_move(response) {
         return false;
     }
     let pressed_here = ctx
@@ -233,14 +246,60 @@ mod tests {
     }
 
     #[test]
+    fn home_drag_moves_the_window_once_without_opening_home() {
+        use crate::desktop::tests::click_event;
+        for on_home in [false, true] {
+            let (mut app, ctx, divider, home) = fixture();
+            app.new_blank(&ctx);
+            app.home.visible = on_home;
+            toolbar_frame(&mut app, &ctx, vec![]);
+            let at = home.center();
+            let mut gesture = |events| {
+                let (_, requested) = toolbar_frame(&mut app, &ctx, events);
+                assert_eq!(app.home.visible, on_home);
+                assert_eq!(app.tabs.len(), 1);
+                requested
+            };
+            assert!(!gesture(click_event(at, true)));
+            assert!(!gesture(vec![egui::Event::PointerMoved(at + vec2(1., 0.))]));
+            assert!(gesture(vec![egui::Event::PointerMoved(divider.center())]));
+            // The window can follow the pointer back under the original press.
+            assert!(!gesture(vec![egui::Event::PointerMoved(at)]));
+            assert!(!gesture(click_event(at, false)));
+        }
+    }
+
+    #[test]
+    fn home_click_and_tap_still_navigate_without_moving_the_window() {
+        use crate::desktop::tests::{click_event, tap};
+        for touch in [false, true] {
+            let (mut app, ctx, _, home) = fixture();
+            app.new_blank(&ctx);
+            assert!(!app.home.visible);
+            let at = home.center();
+            let mut send = |events| assert!(!toolbar_frame(&mut app, &ctx, events).1);
+            if touch {
+                tap(at, send);
+            } else {
+                send(click_event(at, true));
+                send(click_event(at + vec2(1., 0.), false));
+            }
+            assert!(app.home.visible);
+            assert_eq!(app.tabs.len(), 1);
+        }
+    }
+
+    #[test]
     fn window_drag_does_not_capture_buttons_clicks_or_secondary_gestures() {
-        let (mut app, ctx, title, home) = fixture();
+        let (mut app, ctx, title, _) = fixture();
+        let (output, _) = toolbar_frame(&mut app, &ctx, vec![]);
+        let chooser = crate::desktop::tests::test_button_center(&output, "Open documents (0)");
         let (_, requested) = toolbar_frame(
             &mut app,
             &ctx,
             vec![
-                egui::Event::PointerMoved(home.center()),
-                button(home.center(), egui::PointerButton::Primary, true),
+                egui::Event::PointerMoved(chooser),
+                button(chooser, egui::PointerButton::Primary, true),
             ],
         );
         assert!(!requested);
@@ -326,6 +385,7 @@ mod tests {
                             egui::Sense::click_and_drag(),
                         );
                         assert!(!handle(&response, |_| true));
+                        assert!(!from_button(&response));
                     });
                 });
                 assert!(!matches!(
