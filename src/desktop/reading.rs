@@ -70,6 +70,7 @@ pub(super) struct WorkspaceView {
     library_open: bool,
     window: egui::Vec2,
     panels: (bool, bool),
+    viewport_width: f32,
     kept: Option<KeptView>,
 }
 
@@ -82,7 +83,46 @@ pub(super) struct KeptView {
 impl Tab {
     pub(super) fn set_zoom(&mut self, zoom: Zoom) {
         self.zoom = zoom;
+        self.width_reference = None;
         self.workspace_view = None;
+    }
+
+    /// Toolbar, View menu and zoom picker all reapply a fit, even if a tool
+    /// temporarily held the previous magnification while opening its panel.
+    pub(super) fn choose_zoom(&mut self, zoom: Zoom) {
+        self.set_zoom(zoom);
+        self.jump_left = None;
+        if zoom == Zoom::Width {
+            self.width_reference = Some(self.page);
+            self.restore_scroll = true;
+        } else {
+            self.jump = Some((self.page, None));
+        }
+    }
+
+    pub(super) fn fitting_width(&self) -> bool {
+        self.zoom == Zoom::Width
+            && self.document_layout_key.is_some_and(|key| {
+                self.width_scale(self.page, key.viewport.x)
+                    .map_or(key.zoom == Zoom::Width, |scale| scale == self.scale)
+            })
+    }
+
+    /// Fit the chosen sheet or spread. Book and Grid already calculate a
+    /// shared scale for their whole group when arranging the pages.
+    fn width_scale(&self, page: usize, viewport_width: f32) -> Option<f32> {
+        if matches!(self.page_layout, PageLayout::Book | PageLayout::Grid) {
+            return None;
+        }
+        let facing = self.page_layout == PageLayout::Facing;
+        let first = if facing { page / 2 * 2 } else { page };
+        let mut width = self.pages.get(first)?.width;
+        let mut room = viewport_width - 2. * GUTTER;
+        if facing && let Some(second) = self.pages.get(first + 1) {
+            width += second.width;
+            room -= GAP;
+        }
+        Some((room / width).clamp(0.1, 6.))
     }
 
     /// Editing controls can open a panel or add a toolbar row. Hold the scale
@@ -93,7 +133,7 @@ impl Tab {
         text_editing: bool,
         window: egui::Vec2,
         panels: (bool, bool),
-        viewport_top: f32,
+        viewport: Rect,
     ) -> (Option<KeptView>, f32) {
         use editing::Mode;
         let mode = editor.mode;
@@ -117,17 +157,27 @@ impl Tab {
                 if tool_changed || (!same_mode && shares_view(old.mode) && shares_view(mode)) {
                     self.document_view.map(|(view, offset, _)| {
                         if tool_changed && self.jump.is_none() {
-                            vertical_shift = viewport_top - view.top();
+                            vertical_shift = viewport.top() - view.top();
                         }
                         KeptView {
                             scale: self.scale,
                             top: (offset.y + vertical_shift).max(0.),
                         }
                     })
-                } else if same_mode && old.panels == panels {
+                } else if same_mode
+                    && old.panels == panels
+                    && old.viewport_width == viewport.width()
+                {
                     old.kept
                 } else {
-                    // An explicit panel toggle or window resize can refit.
+                    // A panel can change width or disappear without changing
+                    // the toggle, e.g. when closing the translation inspector.
+                    if same_mode
+                        && self.zoom == Zoom::Width
+                        && old.viewport_width != viewport.width()
+                    {
+                        self.width_reference = Some(self.page);
+                    }
                     None
                 }
             })
@@ -144,12 +194,21 @@ impl Tab {
             library_open: editor.library_open,
             window,
             panels,
+            viewport_width: viewport.width(),
             kept,
         });
         (kept, vertical_shift)
     }
 
     pub(super) fn layout_for(&self, viewport: egui::Vec2, zoom: Zoom) -> (LayoutKey, Arc<Layout>) {
+        let zoom = if zoom == Zoom::Width
+            && let Some(page) = self.width_reference
+            && let Some(scale) = self.width_scale(page, viewport.x)
+        {
+            Zoom::Scale(scale)
+        } else {
+            zoom
+        };
         let key = LayoutKey {
             viewport,
             zoom,
@@ -180,6 +239,15 @@ impl Tab {
 }
 
 impl Layout {
+    pub(super) fn centered_scroll_x(&self, page: usize, width: f32) -> f32 {
+        let center = if self.mode == PageLayout::Horizontal {
+            self.rects.get(page).map_or(0., |rect| rect.center().x)
+        } else {
+            self.size.x * 0.5
+        };
+        (center - width * 0.5).max(0.)
+    }
+
     #[cfg(test)]
     pub fn new(pages: &[PageSize], zoom: Zoom, viewport: egui::Vec2) -> Self {
         Self::arrange(pages, zoom, viewport, PageLayout::Continuous, 0)
@@ -223,8 +291,8 @@ impl Layout {
                 options,
             );
         }
-        // The first page is the reference for both fit modes. Keep one
-        // scale throughout a mixed-size document; later pages never zoom it.
+        // New documents default to the first sheet. An explicit width fit
+        // has already been resolved to a uniform scale for the chosen sheet.
         let scale = pages.first().map_or(1., |page| {
             let reference_width = page.width * if mode == PageLayout::Facing { 2. } else { 1. };
             let gap = if mode == PageLayout::Facing { GAP } else { 0. };
@@ -626,7 +694,12 @@ mod tests {
         pdf.save_to(&mut bytes).unwrap();
         bytes
     }
-    fn frame(app: &mut Viewer, ctx: &egui::Context, size: egui::Vec2, events: Vec<egui::Event>) {
+    fn frame(
+        app: &mut Viewer,
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let modifiers = events
             .iter()
             .find_map(|e| match e {
@@ -634,7 +707,7 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_default();
-        let _ = ctx.run(
+        ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
                 max_texture_side: Some(8192),
@@ -643,7 +716,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
-        );
+        )
     }
     fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         [true, false]
@@ -1025,6 +1098,81 @@ mod tests {
         let (view, _, _) = tab.document_view.unwrap();
         assert!(layout.rects[0].height() <= view.height() - 2. * GAP + 1.);
         assert!((layout.rects[1].width() / tab.pages[1].width - tab.scale).abs() < 0.001);
+    }
+
+    #[test]
+    fn toolbar_fits_the_current_sheet_between_fixed_panels_and_preserves_the_reading_line() {
+        use crate::desktop::tests::{click_event, test_button_center};
+        let (_dir, mut app, ctx) = loaded();
+        ctx.enable_accesskit();
+        let size = vec2(1420., 760.);
+        let settle = |app: &mut Viewer| {
+            for _ in 0..4 {
+                frame(app, &ctx, size, vec![]);
+            }
+        };
+        let click = |app: &mut Viewer, label| {
+            let at = test_button_center(&frame(app, &ctx, size, vec![]), label);
+            for pressed in [true, false] {
+                frame(app, &ctx, size, click_event(at, pressed));
+            }
+            settle(app);
+        };
+        app.editor.mode = editing::Mode::Edit;
+        app.sidebar = false;
+        app.inspector = false;
+        app.action("zoom_in", &ctx);
+        app.tabs[0].jump = Some((1, Some(138.)));
+        settle(&mut app);
+        let anchor = app.tabs[0].canvas_anchor();
+        assert_eq!(anchor.0, 1);
+        let fitted = |app: &Viewer| {
+            let tab = &app.tabs[0];
+            assert!(tab.fitting_width());
+            tab.assert_canvas_anchor(anchor);
+            let (view, offset, _) = tab.document_view.unwrap();
+            let page = tab.document_layout.as_ref().unwrap().rects[1];
+            assert!((page.left() - offset.x - GUTTER).abs() < 1.);
+            assert!((page.right() - offset.x + GUTTER - view.width()).abs() < 1.);
+            tab.scale
+        };
+        click(&mut app, "Fit to Width");
+        let full = fitted(&app);
+        click(&mut app, "Toggle left panel");
+        let left = fitted(&app);
+        assert!(left < full);
+        click(&mut app, "Toggle right panel");
+        let both = fitted(&app);
+        assert!(both < left);
+        click(&mut app, "Toggle left panel");
+        let right = fitted(&app);
+        assert!(right > both && right < full);
+        click(&mut app, "Toggle right panel");
+        assert_eq!(fitted(&app), full);
+
+        app.action("actual", &ctx);
+        click(&mut app, "Toggle right panel");
+        click(&mut app, "Toggle left panel");
+        assert_eq!(app.tabs[0].scale, 1.);
+        assert!(!app.tabs[0].fitting_width());
+        click(&mut app, "Fit to Width");
+        assert_eq!(app.tabs[0].scale, both);
+        // Widen the docked Navigation panel without changing either toggle.
+        let edge = app.tabs[0].document_view.unwrap().0.left_center() - vec2(8., 0.);
+        let wider = edge + vec2(48., 0.);
+        frame(&mut app, &ctx, size, click_event(edge, true));
+        frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(wider)]);
+        frame(&mut app, &ctx, size, click_event(wider, false));
+        settle(&mut app);
+        assert!(app.tabs[0].scale < both);
+        assert!(app.tabs[0].fitting_width());
+        click(&mut app, "Float left panel");
+        assert_eq!(app.tabs[0].scale, right);
+        click(&mut app, "Float right panel");
+        assert_eq!(app.tabs[0].scale, full);
+        click(&mut app, "Minimize Navigation to toolbar");
+        click(&mut app, "Minimize Inspector to toolbar");
+        assert_eq!(app.tabs[0].scale, full);
     }
 
     #[test]

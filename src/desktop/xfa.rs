@@ -102,21 +102,23 @@ impl Viewer {
         true
     }
 
-    pub(super) fn show_xfa(&self, ctx: &egui::Context) -> bool {
+    pub(super) fn xfa_text_view(&self) -> Option<(u64, &View)> {
         if !matches!(self.editor.mode, editing::Mode::Read | editing::Mode::Forms) {
-            return false;
+            return None;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
-            return false;
-        };
-        let Some(view) = tab.xfa.as_ref().filter(|v| v.reflow) else {
+        let tab = self.tabs.get(self.active)?;
+        Some((tab.id, tab.xfa.as_ref().filter(|v| v.reflow)?))
+    }
+
+    pub(super) fn show_xfa(&self, ctx: &egui::Context) -> bool {
+        let Some((id, view)) = self.xfa_text_view() else {
             return false;
         };
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::canvas()).inner_margin(12.))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt(("xfa_preview", tab.id))
+                    .id_salt(("xfa_preview", id))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.vertical_centered(|ui| {

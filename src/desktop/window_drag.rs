@@ -1,7 +1,26 @@
 //! The compact tab strip occupies the transparent macOS title bar.
 //! AppKit must not turn a document-tab gesture into a native window drag.
 
-/// Shared pointer feedback and ownership for the logo, title and empty chrome.
+/// The padding above and below the controls is still part of the title bar.
+pub(super) fn margins(ui: &eframe::egui::Ui, row: eframe::egui::Rect) -> bool {
+    use eframe::egui::{Rect, Sense, pos2};
+    let bar = ui.clip_rect();
+    let mut requested = false;
+    for (id, top, bottom) in [
+        ("above_tabs", bar.top(), row.top()),
+        ("below_tabs", row.bottom(), bar.bottom()),
+    ] {
+        let strip = Rect::from_min_max(
+            pos2(ui.next_widget_position().x, top),
+            pos2(bar.right(), bottom),
+        );
+        let response = ui.interact(strip, ui.id().with(id), Sense::click_and_drag());
+        requested |= handle(&response, |p| strip.contains(p));
+    }
+    requested
+}
+
+/// Shared pointer feedback and ownership for the divider and empty chrome.
 /// Child controls retain their gestures; entering chrome during another drag
 /// cannot turn that gesture into a window move.
 pub(super) fn handle(
@@ -20,7 +39,7 @@ pub(super) fn handle(
         .input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(&eligible))
         && (response.is_pointer_button_down_on() || response.dragged_by(PointerButton::Primary));
     if pressed_here || response.hovered() && response.hover_pos().is_some_and(&eligible) {
-        // Window movement keeps the normal arrow, including over branding text.
+        // Window movement keeps the normal arrow.
         ctx.set_cursor_icon(CursorIcon::Default);
     }
     // On macOS, arm window movement at mouse-down so AppKit sees the press
@@ -126,17 +145,25 @@ mod tests {
                 pos2(rect.x1 as f32, rect.y1 as f32),
             )
         };
-        (app, ctx, bounds("Ashina"), bounds("Home"))
+        assert!(
+            !nodes
+                .iter()
+                .any(|(_, n)| n.label().or_else(|| n.value()) == Some("Ashina"))
+        );
+        let home = bounds("Home");
+        let divider = Rect::from_center_size(home.right_center() + vec2(14., 0.), vec2(20., 32.));
+        (app, ctx, divider, home)
     }
 
     #[test]
-    fn window_drag_logo_title_and_empty_strip_use_the_same_platform_gesture() {
-        for region in ["logo", "title", "empty strip"] {
-            let (mut app, ctx, title, _) = fixture();
+    fn window_drag_divider_margins_and_empty_strip_use_the_same_platform_gesture() {
+        for region in ["divider", "above", "below", "empty strip"] {
+            let (mut app, ctx, divider, _) = fixture();
             let at = match region {
-                "logo" => pos2(title.left() - 15., title.center().y),
-                "title" => title.center(),
-                _ => pos2(700., title.center().y),
+                "divider" => divider.center(),
+                "above" => pos2(700., divider.top() - 3.),
+                "below" => pos2(700., divider.bottom() + 3.),
+                _ => pos2(700., divider.center().y),
             };
             let (hover, requested) =
                 toolbar_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
@@ -312,7 +339,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn title_bar_reclaims_window_button_space_in_fullscreen() {
-        let (mut app, ctx, windowed_title, _) = fixture();
+        let (mut app, ctx, _, windowed_home) = fixture();
         for fullscreen in [true, false] {
             let mut input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1400., 800.))),
@@ -326,20 +353,20 @@ mod tests {
             let output = ctx.run(input, |ctx| {
                 let _ = app.toolbar(ctx);
             });
-            let title_left = output
+            let home_left = output
                 .platform_output
                 .accesskit_update
                 .unwrap()
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label().or_else(|| node.value()) == Some("Ashina"))
+                .find(|(_, node)| node.label() == Some("Home"))
                 .and_then(|(_, node)| node.bounds())
                 .unwrap()
                 .x0 as f32;
             if fullscreen {
-                assert!(windowed_title.left() - title_left >= 70.);
+                assert!(windowed_home.left() - home_left >= 70.);
             } else {
-                assert_eq!(title_left, windowed_title.left());
+                assert_eq!(home_left, windowed_home.left());
             }
         }
     }

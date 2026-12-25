@@ -155,6 +155,8 @@ struct Tab {
     /// Last page and scroll area that revealed it. Docking changes the area.
     thumbnail_page: Option<(usize, egui::Id)>,
     zoom: Zoom,
+    /// Page chosen for an explicit width fit. Scrolling alone never changes scale.
+    width_reference: Option<usize>,
     scale: f32,
     jump: Option<(usize, Option<f32>)>,
     document_view: Option<(Rect, egui::Vec2, f32)>,
@@ -165,7 +167,7 @@ struct Tab {
     page_layout: reading::PageLayout,
     view_preferences: mypdf_milestone0::home::ReadingState,
     restore_view: bool,
-    /// A related PDF copy starts with the source tab’s canvas offset.
+    /// Reapply the previous canvas anchor even if the layout is unchanged.
     restore_scroll: bool,
     reading_options: reading::ReadingOptions,
     grid_return: Option<Zoom>,
@@ -640,6 +642,7 @@ impl Viewer {
             back: vec![],
             forward: vec![],
             zoom: Zoom::Width,
+            width_reference: None,
             scale: 1.0,
             jump: Some((0, None)),
             text: vec![],
@@ -1231,8 +1234,7 @@ impl Viewer {
                         "zoom_in" => Zoom::Scale((tab.scale * 1.2).min(6.0)),
                         _ => Zoom::Scale((tab.scale / 1.2).max(0.1)),
                     };
-                    tab.set_zoom(zoom);
-                    tab.jump = Some((tab.page, None));
+                    tab.choose_zoom(zoom);
                 }
             }
             _ => {}
@@ -1769,6 +1771,7 @@ impl Viewer {
                     .inner_margin(egui::Margin::symmetric(12, 6)),
             )
             .show(ctx, |ui| {
+                let row = ui.max_rect();
                 ui::chrome_scope(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
@@ -1776,25 +1779,8 @@ impl Viewer {
                         if !ctx.input(|input| input.viewport().fullscreen.unwrap_or(false)) {
                             ui.add_space(70.);
                         }
-                        let (mark, move_handle) =
-                            ui.allocate_exact_size(vec2(22., 22.), egui::Sense::click_and_drag());
-                        ui::logo(ui.painter(), mark);
-                        if window_drag::handle(&move_handle, |_| true) {
+                        if window_drag::margins(ui, row) {
                             self.tab_controls.request_window_drag();
-                        }
-                        if ui.available_width() > 960. {
-                            let move_handle = ui.add(
-                                egui::Label::new(
-                                    RichText::new("Ashina")
-                                        .font(ui::bold(ui, 14.))
-                                        .color(theme::ink()),
-                                )
-                                .selectable(false)
-                                .sense(egui::Sense::click_and_drag()),
-                            );
-                            if window_drag::handle(&move_handle, |_| true) {
-                                self.tab_controls.request_window_drag();
-                            }
                         }
                         #[cfg(any(not(target_os = "macos"), test))]
                         if windows_menu
@@ -1809,7 +1795,7 @@ impl Viewer {
                             file_action = Some(choice);
                         }
                         let home = ActionButton::new(Icon::Home, "Home")
-                            .tab()
+                            .mode_tab(false)
                             .compact()
                             .selected(self.home.visible);
                         if ui
@@ -1824,6 +1810,19 @@ impl Viewer {
                             .clicked()
                         {
                             action = Some("home");
+                        }
+                        // Leave a drag target even when documents fill the tab strip.
+                        let (divider, handle) = ui.allocate_exact_size(
+                            vec2(20., ui::target_size(32.)),
+                            egui::Sense::click_and_drag(),
+                        );
+                        ui.painter().vline(
+                            divider.center().x,
+                            divider.center().y - 9.0..=divider.center().y + 9.0,
+                            egui::Stroke::new(1., theme::line()),
+                        );
+                        if window_drag::handle(&handle, |_| true) {
+                            self.tab_controls.request_window_drag();
                         }
                         self.document_tabs(ui, ctx);
                     });
@@ -1935,11 +1934,19 @@ impl Viewer {
                     });
                 };
                 ui.horizontal(|ui| {
+                    let can_fit = self.active_document_ready()
+                        && self.editor.mode != editing::Mode::Pages
+                        && self.xfa_text_view().is_none();
                     if ui
-                        .add(ActionButton::new(Icon::Blank, "New blank PDF").compact())
+                        .add_enabled(
+                            can_fit,
+                            ActionButton::new(Icon::FitWidth, "Fit to Width")
+                                .compact()
+                                .selected(can_fit && self.tabs[self.active].fitting_width()),
+                        )
                         .clicked()
                     {
-                        action = Some("new");
+                        action = Some("fit_width");
                     }
                     let can_save = self.can_save_document();
                     if let Some(choice) = toolbar_file_button(ui, can_save, &recent) {
@@ -2080,8 +2087,7 @@ impl Viewer {
                                     ("400%", Zoom::Scale(4.0)),
                                 ] {
                                     if ui.selectable_label(tab.zoom == mode, label).clicked() {
-                                        tab.set_zoom(mode);
-                                        tab.jump = Some((tab.page, None));
+                                        tab.choose_zoom(mode);
                                         ui.close();
                                     }
                                 }
@@ -2474,7 +2480,7 @@ impl Viewer {
                         || self.content.add_target.is_some_and(|target| target.0 == tab.id));
                 let (mut kept_view, vertical_shift) = tab.keep_workspace_view(
                     &self.editor, text_editing, ctx.content_rect().size(),
-                    panels::docked_visibility(ctx, self.sidebar, self.inspector), ui.available_rect_before_wrap().top(),
+                    panels::docked_visibility(ctx, self.sidebar, self.inspector), ui.available_rect_before_wrap(),
                 );
                 let zoom = kept_view.map_or(tab.zoom, |kept| Zoom::Scale(kept.scale));
                 let (mut layout_key, mut layout) = tab.layout_for(available, zoom);
@@ -2521,7 +2527,11 @@ impl Viewer {
                     && ((!Arc::ptr_eq(old, &layout) && *old != layout) || tab.restore_scroll)
                 {
                     let mut next = old.anchored_offset(&layout, offset, vec2(view.width() / 2., 0.));
-                    next.x = (next.x + (view.width() - available.x) / 2.).max(0.);
+                    next.x = if zoom == Zoom::Width {
+                        layout.centered_scroll_x(tab.page, available.x)
+                    } else {
+                        (next.x + (view.width() - available.x) / 2.).max(0.)
+                    };
                     anchor_offset = Some(next);
                 }
                 tab.restore_scroll = false;
@@ -3228,42 +3238,24 @@ fn toolbar_file_button(
         .gap(0.)
         .open_memory(open)
         .show(|ui| {
-            let shortcut = |modifiers, key| Some(egui::KeyboardShortcut::new(modifiers, key));
             let choices = [
-                (
-                    Icon::Open,
-                    "Open…",
-                    "open",
-                    shortcut(egui::Modifiers::COMMAND, egui::Key::O),
-                ),
-                (
-                    Icon::Save,
-                    "Save",
-                    "save",
-                    shortcut(egui::Modifiers::COMMAND, egui::Key::S),
-                ),
-                (
-                    Icon::SaveAs,
-                    "Save As…",
-                    "save_as",
-                    shortcut(
-                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                        egui::Key::S,
-                    ),
-                ),
+                ("open", "Open…", true),
+                ("new", "New Blank PDF", true),
+                ("save", "Save", can_save),
+                ("save_as", "Save As…", can_save),
             ];
             let width = ui::menu_width(
                 ui,
                 choices
                     .iter()
-                    .map(|(_, label, _, shortcut)| (*label, *shortcut)),
+                    .map(|&(id, label, _)| (label, command::shortcut(id))),
             );
-            for (icon, label, command, shortcut) in choices {
+            for (command, label, enabled) in choices {
                 if ui
                     .add_enabled(
-                        command == "open" || can_save,
-                        ui::MenuItem::new(icon, label)
-                            .shortcut(shortcut)
+                        enabled,
+                        ui::MenuItem::new(command::icon(command), label)
+                            .shortcut(command::shortcut(command))
                             .width(width),
                     )
                     .clicked()
@@ -3283,6 +3275,8 @@ fn toolbar_file_button(
                     if recent_choice.is_some() {
                         chosen = recent_choice;
                     }
+                }
+                if command == "new" {
                     ui.separator();
                 }
             }
@@ -4642,6 +4636,36 @@ mod tests {
         );
     }
     #[test]
+    fn new_blank_pdf_is_available_under_open_with_mouse_or_touch_even_when_save_is_disabled() {
+        for touch in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let (output, _) = file_menu_frame(&ctx, false, vec![]);
+            let open = test_button_center(&output, "Open…");
+            if touch {
+                tap(open, |events| {
+                    assert_eq!(file_menu_frame(&ctx, false, events).1, None);
+                });
+            } else {
+                file_menu_frame(&ctx, false, vec![egui::Event::PointerMoved(open)]);
+            }
+            let (menu, _) = file_menu_frame(&ctx, false, vec![]);
+            let new = test_button_center(&menu, "New Blank PDF");
+            let mut actions = Vec::new();
+            let mut dispatch = |events| {
+                actions.extend(file_menu_frame(&ctx, false, events).1);
+            };
+            if touch {
+                tap(new, dispatch);
+            } else {
+                dispatch(click_event(new, true));
+                dispatch(click_event(new, false));
+            }
+            assert_eq!(actions, ["new"]);
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
+    }
+    #[test]
     fn open_hover_disables_save_actions_without_a_ready_document() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -5092,7 +5116,7 @@ mod tests {
                     ))
                 );
                 for label in [
-                    "New blank PDF",
+                    "Fit to Width",
                     "Open…",
                     &find_label,
                     "Toggle left panel",
@@ -5112,6 +5136,12 @@ mod tests {
                     .expect("Zen remains available");
                 actions.push(("Zen", zen.1.bounds().unwrap()));
                 assert_eq!(actions.len(), 16);
+                assert!(bounds("Fit to Width").x1 <= bounds("Open…").x0);
+                assert!(!nodes.iter().any(|(_, n)| {
+                    n.label()
+                        .is_some_and(|label| label.eq_ignore_ascii_case("New blank PDF"))
+                        && in_toolbar(n)
+                }));
                 assert!(bounds("Open…").x1 <= bounds(&find_label).x0);
                 assert!(bounds(&find_label).x1 <= bounds("Toggle left panel").x0);
                 assert!(bounds("Share").x1 <= bounds("Translate").x0);
