@@ -340,6 +340,7 @@ pub(super) enum Icon {
     Redo,
     RotateLeft,
     RotateRight,
+    FitWidth,
     FlipHorizontal,
     FlipVertical,
     Reload,
@@ -848,9 +849,17 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[[0.3, 0.68], [0.56, 0.68]]);
         }
         Icon::Home => {
-            line(&[[0.08, 0.46], [0.5, 0.1], [0.92, 0.46]]);
-            line(&[[0.2, 0.36], [0.2, 0.88], [0.8, 0.88], [0.8, 0.36]]);
-            fill_box([0.41, 0.6], [0.59, 0.88], 0.04, color);
+            fill_box([0.72, 0.14], [0.84, 0.4], 0.03, color);
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(0.06, 0.47), p(0.5, 0.1), p(0.94, 0.47)],
+                color,
+                Stroke::NONE,
+            ));
+            line(&[[0.06, 0.47], [0.5, 0.1], [0.94, 0.47]]);
+            fill_box([0.15, 0.42], [0.85, 0.64], 0., color);
+            for x in [0.15, 0.61] {
+                fill_box([x, 0.54], [x + 0.24, 0.92], 0.055, color);
+            }
         }
         Icon::Blank => {
             page(false);
@@ -1204,6 +1213,14 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 [0.48, 0.85],
             ]);
             line(&[[0.77, 0.42], [0.91, 0.56]]);
+        }
+        Icon::FitWidth => {
+            for x in [0.06, 0.94] {
+                line(&[[x, 0.12], [x, 0.88]]);
+            }
+            line(&[[0.2, 0.5], [0.8, 0.5]]);
+            line(&[[0.36, 0.33], [0.2, 0.5], [0.36, 0.67]]);
+            line(&[[0.64, 0.33], [0.8, 0.5], [0.64, 0.67]]);
         }
         Icon::FlipHorizontal | Icon::FlipVertical => {
             let orient = |v: [f32; 2]| {
@@ -1914,10 +1931,9 @@ impl<'a> ActionButton<'a> {
     }
     /// Main workspace modes use a strong, persistent active state.
     pub fn mode_tab(mut self, tight: bool) -> Self {
-        self.tab = true;
         self.mode_tab = true;
         self.tight_mode = tight;
-        self
+        self.tab()
     }
     pub fn compact(mut self) -> Self {
         self.compact = true;
@@ -2060,7 +2076,7 @@ impl egui::Widget for ActionButton<'_> {
                 theme::muted().gamma_multiply(0.55)
             } else if filled {
                 theme::on_accent()
-            } else if self.selected {
+            } else if self.selected || matches!(self.icon, Icon::Home) {
                 theme::accent()
             } else {
                 base_color
@@ -2099,6 +2115,8 @@ impl egui::Widget for ActionButton<'_> {
                     Rect::from_center_size(rect.center() + vec2(sign * 9., 0.), vec2(2.5, 17.));
                 painter.rect_filled(rail, 1.25, fg);
                 Rect::from_center_size(rect.center() - vec2(sign * 3., 0.), vec2(16., 16.))
+            } else if matches!(self.icon, Icon::Home) {
+                Rect::from_center_size(rect.center() - vec2(0., 1.), vec2(21., 21.))
             } else {
                 Rect::from_center_size(pos2(icon_x, rect.center().y - lift), vec2(18., 18.))
             };

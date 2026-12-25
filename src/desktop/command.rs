@@ -72,7 +72,7 @@ pub(super) fn icon(id: &str) -> Icon {
         "zoom_in" => Icon::Plus,
         "zoom_out" | "window_minimize" => Icon::Minus,
         "actual" | "fit_page" | "window_maximize" => Icon::Rectangle,
-        "fit_width" => Icon::FlipHorizontal,
+        "fit_width" => Icon::FitWidth,
         "sidebar" => Icon::Sidebar,
         "inspector" => Icon::Inspector,
         "guides" => Icon::Guides,

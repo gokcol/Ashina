@@ -231,6 +231,7 @@ impl Tab {
         self.page = source.page;
         self.page_input = source.page_input.clone();
         self.zoom = source.zoom;
+        self.width_reference = source.width_reference;
         self.scale = source.scale;
         self.page_layout = source.page_layout;
         self.reading_options = source.reading_options;
