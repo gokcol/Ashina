@@ -5,6 +5,7 @@
       "version": "3.8.7",
       "changes": [
         "Draw short dashes, zigzags and cross ticks. Adjust spacing and amplitude, preview styles and reuse your recent choices.",
+        "Zigzag has sharper peaks and Wavy has broader curves. Existing drawings keep their appearance.",
         "Try hollow triangles, filled circles and two dimension arrow styles. Set each end’s size and color independently or swap the ends in one click.",
         "Round elbows, shape curves and S-curves, or add custom bends. Drag a diamond on the page to adjust the path.",
         "Choose Bézier under Path to shape lines and arrows. Add points, drag handles and reuse your curves from the library.",

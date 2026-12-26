@@ -1445,12 +1445,11 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             }
         }
         Icon::ZigzagLine => line(&[
-            [0.09, 0.75],
-            [0.19, 0.41],
-            [0.42, 0.62],
-            [0.55, 0.26],
-            [0.76, 0.45],
-            [0.9, 0.1],
+            [0.08, 0.53],
+            [0.22, 0.27],
+            [0.50, 0.73],
+            [0.78, 0.27],
+            [0.92, 0.53],
         ]),
         Icon::CrossTicksLine => {
             line(&[[0.1, 0.9], [0.9, 0.1]]);
@@ -1475,13 +1474,13 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[[0.66, 0.34], [0.86, 0.14]]);
         }
         Icon::WavyLine => {
-            let points: Vec<_> = (0..=28)
-                .map(|i| {
-                    let t = i as f32 / 28.;
-                    let wave = (t * 4. * std::f32::consts::PI).sin() * 0.07;
-                    [0.14 + 0.72 * t + wave, 0.86 - 0.72 * t + wave]
-                })
-                .collect();
+            let points: [_; 25] = std::array::from_fn(|i| {
+                let t = i as f32 / 24.;
+                [
+                    0.07 + 0.86 * t,
+                    0.5 - (t * std::f32::consts::TAU).sin() * 0.16,
+                ]
+            });
             line(&points);
         }
         Icon::DoubleLine => {

@@ -1,5 +1,7 @@
 use mypdf_milestone0::{
-    annotations::{self as ann, Annotation, Kind, Primitive, StrokeStyle, Style, Symbol},
+    annotations::{
+        self as ann, Annotation, Kind, LineOptions, Primitive, StrokeStyle, Style, Symbol,
+    },
     assets, convert, stroke,
 };
 
@@ -59,7 +61,92 @@ fn stroke_patterns_continue_across_corners_and_waves_close() {
 }
 
 #[test]
-fn short_dash_zigzag_and_cross_ticks_obey_custom_spacing() {
+fn zigzag_has_taller_and_more_frequent_peaks_than_wavy() {
+    for width in [0.5_f32, 1.5, 2., 5.] {
+        let unit = width.max(0.6);
+        let end = [112. * unit, 0.];
+        for (style, peaks, height) in [
+            (StrokeStyle::Zigzag, 14, 2. * unit),
+            (StrokeStyle::Wave, 8, 1.2 * unit),
+        ] {
+            let path = stroke::path(vec![[0., 0.], end], false, width, style);
+            let Primitive::Path { points, .. } = &path[0] else {
+                panic!()
+            };
+            let maxima: Vec<_> = points
+                .windows(3)
+                .filter(|p| p[1][1] > p[0][1] && p[1][1] > p[2][1])
+                .collect();
+            assert_eq!(maxima.len(), peaks);
+            assert!(maxima.iter().all(|p| (p[1][1] - height).abs() < 0.001));
+            assert_eq!(points.first(), Some(&[0., 0.]));
+            assert_eq!(points.last(), Some(&end));
+        }
+    }
+}
+
+#[test]
+fn older_pdfs_keep_original_wave_and_zigzag_geometry_through_edits() {
+    let source = convert::blank(320., 120.).unwrap();
+    for stroke in [StrokeStyle::Wave, StrokeStyle::Zigzag] {
+        let mut a = Annotation::new(
+            0,
+            [20., 30., 244., 50.],
+            Kind::Line {
+                start: [0., 0.5],
+                end: [1., 0.5],
+                arrow: false,
+            },
+            Style {
+                stroke,
+                width: 2.,
+                ..Default::default()
+            },
+        );
+        // Earlier files wrote these dimensions to the appearance but left them
+        // implicit in the editable metadata.
+        let data = serde_json::to_string(&a).unwrap();
+        a.style.set_line_options(LineOptions {
+            spacing: Some(16.),
+            amplitude: Some(2.4),
+            ..Default::default()
+        });
+        let bytes = ann::export(&source, std::slice::from_ref(&a)).unwrap();
+        let mut doc = lopdf::Document::load_mem(&bytes).unwrap();
+        let d = doc
+            .objects
+            .values_mut()
+            .filter_map(|v| v.as_dict_mut().ok())
+            .find(|d| d.has(b"MyPDFData"))
+            .unwrap();
+        d.set("MyPDFData", lopdf::Object::string_literal(data));
+        d.remove(b"MyPDFPatternVersion");
+        d.get_mut(b"MyPDFState")
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .remove(b"MyPDFPatternVersion");
+        let mut loaded = ann::load(&doc).pop().unwrap();
+        let line = |a: &Annotation| match ann::primitives(a).remove(0) {
+            Primitive::Path { points, .. } => points,
+            _ => panic!(),
+        };
+        assert_eq!(line(&loaded), line(&a));
+        loaded.style.width = 3.;
+        let updated = ann::export(&source, &[loaded]).unwrap();
+        let mut reopened = ann::load(&lopdf::Document::load_mem(&updated).unwrap())
+            .pop()
+            .unwrap();
+        assert_eq!(reopened.style.stroke_spacing(), 24.);
+        assert_eq!(reopened.style.stroke_amplitude(), 1.2 * 3.);
+        reopened.style.set_line_options(a.style.line_options());
+        assert_eq!(reopened.style.stroke_spacing(), 16.);
+        assert_eq!(reopened.style.stroke_amplitude(), 2.4);
+    }
+}
+
+#[test]
+fn dash_zigzag_wavy_and_cross_ticks_obey_custom_spacing() {
     let points = |p: &Primitive| match p {
         Primitive::Path { points, .. } => points.clone(),
         _ => panic!("Expected vector stroke"),
@@ -85,6 +172,9 @@ fn short_dash_zigzag_and_cross_ticks_obey_custom_spacing() {
         &[[0., 0.], [2., 3.], [4., 0.], [6., -3.], [8., 0.]]
     );
     assert_eq!(teeth.last(), Some(&[32., 0.]));
+    let wave = points(&path(StrokeStyle::Wave)[0]);
+    assert_eq!(wave[4], [2., 3.]);
+    assert_eq!(wave[20], [10., 3.]);
     let ticks = path(StrokeStyle::CrossTicks);
     assert_eq!(ticks.len(), 5);
     assert_eq!(points(&ticks[0]), [[0., 0.], [32., 0.]]);
