@@ -244,6 +244,60 @@ mod tests {
     }
 
     #[test]
+    fn curved_caption_keeps_every_letter_on_its_path_at_each_zoom() {
+        use mypdf_milestone0::annotations::{
+            self as ann, connector,
+            line_label::{self, LineLabel, Orientation, Position},
+        };
+        let ctx = egui::Context::default();
+        editing::install_annotation_font(&ctx);
+        let mut a = Annotation::new(
+            0,
+            [24., 180., 268., 182.],
+            Kind::DoubleArrow {
+                start: [0., 0.5],
+                end: [1., 0.5],
+            },
+            Style::default(),
+        );
+        connector::set_route(&mut a, connector::Routing::Curve);
+        a.flip_horizontal();
+        a.object.line_label = Some(Box::new(LineLabel {
+            orientation: Orientation::FollowLine,
+            position: Position::Above,
+            text: "Northbound".into(),
+            size: 18.,
+            ..Default::default()
+        }));
+        for scale in [0.5, 1., 2.] {
+            let page = Rect::from_min_size(pos2(20., 32.), vec2(595., 842.) * scale);
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                for mark in ann::primitives(&a) {
+                    paint_text(ctx, &painter, &a, page, scale, mark);
+                }
+            });
+            let letters: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(letters.len(), 10);
+            assert!(letters.first().unwrap().angle < -0.2);
+            assert!(letters.last().unwrap().angle > 0.2);
+            for letter in letters {
+                let center = letter.pos
+                    + egui::emath::Rot2::from_angle(letter.angle) * (letter.galley.size() * 0.5);
+                let p = (center - page.min) / scale;
+                assert!(line_label::placement_at(&a, [p.x, p.y]).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn reduced_text_keeps_wrapping_spacing_and_document_geometry() {
         for density in [1., 2.] {
             let ctx = egui::Context::default();
