@@ -2,43 +2,51 @@
 use super::*;
 use ann::connector::{self, Routing};
 
-const ROUTES: [(Routing, &str); 6] = [
+const ROUTES: [(Routing, &str); 7] = [
     (Routing::Straight, "Straight"),
     (Routing::Elbow, "Elbow"),
     (Routing::Stepped, "Stepped"),
     (Routing::Curve, "Curve"),
     (Routing::SCurve, "S-curve"),
     (Routing::Segments, "Custom bends"),
+    (Routing::Bezier, "Bézier"),
 ];
+
+const BEZIER_HANDLES: [[f32; 2]; 2] = [[4., 1.], [18., 1.]];
 
 // Use the same paths as the PDF renderer. A fixed set of tiny swatches is
 // enough for every inspector frame, regardless of document size.
-static SWATCHES: std::sync::LazyLock<[Vec<[f32; 2]>; 6]> = std::sync::LazyLock::new(|| {
-    ROUTES.map(|(mode, _)| {
-        let (start, end) = if matches!(mode, Routing::Curve | Routing::SCurve) {
-            ([0., 0.60], [1., 0.60])
-        } else {
-            ([0., 1.], [1., 0.])
-        };
-        let mut a = Annotation::new(
-            0,
-            [0., 0., 24., 14.],
-            Kind::Line {
-                start,
-                end,
-                arrow: false,
-            },
-            Style::default(),
-        );
-        connector::set_route(&mut a, mode);
-        if mode == Routing::Segments {
-            connector::move_control(&mut a, 0, [9., 1.]);
-            connector::edit_bends(&mut a, None);
-            connector::move_control(&mut a, 1, [17., 12.]);
-        }
-        ann::line_paths(&a).unwrap().remove(0)
-    })
-});
+static SWATCHES: std::sync::LazyLock<[Vec<[f32; 2]>; ROUTES.len()]> =
+    std::sync::LazyLock::new(|| {
+        ROUTES.map(|(mode, _)| {
+            let (start, end) = match mode {
+                Routing::Curve | Routing::SCurve => ([0., 0.60], [1., 0.60]),
+                Routing::Bezier => ([0., 1.], [1., 0.75]),
+                _ => ([0., 1.], [1., 0.]),
+            };
+            let mut a = Annotation::new(
+                0,
+                [0., 0., 24., 14.],
+                Kind::Line {
+                    start,
+                    end,
+                    arrow: false,
+                },
+                Style::default(),
+            );
+            connector::set_route(&mut a, mode);
+            if mode == Routing::Segments {
+                connector::move_control(&mut a, 0, [9., 1.]);
+                connector::edit_bends(&mut a, None);
+                connector::move_control(&mut a, 1, [17., 12.]);
+            } else if mode == Routing::Bezier {
+                for (index, handle) in BEZIER_HANDLES.into_iter().enumerate() {
+                    connector::move_control(&mut a, index, handle);
+                }
+            }
+            ann::line_paths(&a).unwrap().remove(0)
+        })
+    });
 
 fn route_picker(ui: &mut egui::Ui, route: Routing) -> Option<Routing> {
     let mut picked = None;
@@ -46,13 +54,14 @@ fn route_picker(ui: &mut egui::Ui, route: Routing) -> Option<Routing> {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(3., 3.);
         let heading = ui.horizontal(|ui| ui::caption(ui, "Path")).response.rect;
-        let columns = if ui.available_width() >= 6. * ui::target_size(28.) + 15. {
-            6
+        let single_row_width = ROUTES.len() as f32 * (ui::target_size(25.) + 3.) - 3.;
+        let columns = if ui.available_width() >= single_row_width {
+            ROUTES.len()
         } else {
-            3
+            ROUTES.len().div_ceil(2)
         };
-        let width = ((ui.available_width() + 3.) / columns as f32 - 3.).floor();
         for (row, items) in ROUTES.chunks(columns).enumerate() {
+            let width = ((ui.available_width() + 3.) / items.len() as f32 - 3.).floor();
             ui.horizontal(|ui| {
                 for (col, &(mode, label)) in items.iter().enumerate() {
                     let selected = mode == route;
@@ -78,13 +87,27 @@ fn route_picker(ui: &mut egui::Ui, route: Routing) -> Option<Routing> {
                     } else {
                         ui.visuals().text_color()
                     };
-                    let points = SWATCHES[row * columns + col]
-                        .iter()
-                        .map(|p| rect.min + vec2(p[0] * rect.width() / 24., p[1]))
-                        .collect();
+                    let pos = |p: &[f32; 2]| rect.min + vec2(p[0] * rect.width() / 24., p[1]);
+                    let path = &SWATCHES[row * columns + col];
+                    if mode == Routing::Bezier {
+                        let ends = [&path[0], path.last().unwrap()];
+                        for (handle, endpoint) in BEZIER_HANDLES.iter().zip(ends) {
+                            ui.painter().line_segment(
+                                [pos(endpoint), pos(handle)],
+                                Stroke::new(1., color.gamma_multiply(0.55)),
+                            );
+                            ui.painter().circle_filled(pos(handle), 1.8, color);
+                        }
+                    }
+                    let points = path.iter().map(pos).collect();
                     ui.painter()
                         .add(egui::Shape::line(points, Stroke::new(1.7, color)));
-                    if r.on_hover_text(label).clicked() && !selected {
+                    let hint = if mode == Routing::Bezier {
+                        "Bézier · Drag handles to shape the line. Hold Alt or Option to adjust one side."
+                    } else {
+                        label
+                    };
+                    if r.on_hover_text(hint).clicked() && !selected {
                         picked = Some(mode);
                     }
                 }
@@ -125,7 +148,7 @@ pub(super) fn new_path(ui: &mut egui::Ui, editor: &mut EditorState) {
                 | Tool::DoubleSteppedArrow
         );
         let tools = match mode {
-            Routing::Straight => [Tool::Line, Tool::Arrow, Tool::DoubleArrow],
+            Routing::Straight | Routing::Bezier => [Tool::Line, Tool::Arrow, Tool::DoubleArrow],
             Routing::Elbow => [Tool::ElbowLine, Tool::ElbowArrow, Tool::DoubleElbowArrow],
             Routing::Stepped | Routing::Segments => [
                 Tool::SteppedLine,
@@ -200,6 +223,25 @@ pub(super) fn controls(ui: &mut egui::Ui, a: &mut Annotation) -> Option<egui::Id
                 }
             });
             ui.weak("Drag a diamond to bend. Double-click it to remove.");
+        } else if mode == Routing::Bezier {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(connector::can_add_point(a), egui::Button::new("+ Point"))
+                    .on_hover_text("Split the longest curve without changing its shape")
+                    .clicked()
+                {
+                    connector::add_point(a);
+                }
+                let count = connector::controls(a).len();
+                if ui
+                    .add_enabled(count > 2, egui::Button::new("− Point"))
+                    .on_hover_text("Remove the last interior point")
+                    .clicked()
+                {
+                    connector::remove_point(a, count - 3);
+                }
+            });
+            ui.weak("Drag handles to shape the curve. Double-click a diamond to remove it.");
         }
     }
     if a.object.connector.as_deref().is_some_and(|c| c.linked())
@@ -217,13 +259,39 @@ pub(super) fn paint(painter: &egui::Painter, rect: Rect, scale: f32, a: &Annotat
     let pos = |p: [f32; 2]| rect.min + vec2(p[0], p[1]) * scale;
     let stroke = Stroke::new(1.5, theme::accent());
     let radius = theme::handle_radius(5.);
-    for (index, p) in connector::controls(a).into_iter().enumerate() {
+    let mode = connector::routing(a);
+    let controls = connector::controls(a);
+    let guide = Stroke::new(1., theme::accent().gamma_multiply(0.55));
+    if mode == Routing::Bezier {
+        // Cubics store two tangent handles per segment, with one shared
+        // diamond anchor between adjacent segments. Paint guides underneath.
+        for (index, pair) in controls.chunks(3).enumerate() {
+            let start = if index == 0 {
+                ends[0]
+            } else {
+                controls[index * 3 - 1]
+            };
+            for (&handle, anchor) in pair
+                .iter()
+                .zip([start, pair.get(2).copied().unwrap_or(ends[1])])
+            {
+                painter.line_segment([pos(anchor), pos(handle)], guide);
+            }
+        }
+    }
+    for (index, p) in controls.into_iter().enumerate() {
         let center = pos(p);
-        if matches!(connector::routing(a), Routing::Curve | Routing::SCurve) && index < 2 {
-            painter.line_segment(
-                [pos(ends[index]), center],
-                Stroke::new(1., theme::accent().gamma_multiply(0.55)),
+        if mode == Routing::Bezier && !connector::is_anchor(index) {
+            painter.circle(
+                center,
+                radius * 0.8,
+                theme::accent(),
+                Stroke::new(1., Color32::WHITE),
             );
+            continue;
+        }
+        if matches!(mode, Routing::Curve | Routing::SCurve) && index < 2 {
+            painter.line_segment([pos(ends[index]), center], guide);
         }
         let points = [
             vec2(0., -radius),
@@ -286,25 +354,20 @@ mod tests {
                 )
             };
             frame(&mut a, vec![]);
-            for (mode, label) in ROUTES.into_iter().cycle().skip(1).take(ROUTES.len()) {
-                let output = frame(&mut a, vec![]);
+            let click = |a: &mut Annotation, caption: &str| {
+                let output = frame(a, vec![]);
                 let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-                let caption = format!("{label} connector");
                 let rect = nodes
                     .iter()
-                    .find_map(|(_, n)| {
-                        (n.label() == Some(caption.as_str()))
-                            .then(|| n.bounds())
-                            .flatten()
-                    })
-                    .unwrap();
+                    .find_map(|(_, n)| (n.label() == Some(caption)).then(|| n.bounds()).flatten())
+                    .unwrap_or_else(|| panic!("Missing {caption}"));
                 let pos = pos2(
                     ((rect.x0 + rect.x1) / 2.) as f32,
                     ((rect.y0 + rect.y1) / 2.) as f32,
                 );
                 for pressed in [true, false] {
                     frame(
-                        &mut a,
+                        a,
                         vec![
                             egui::Event::PointerMoved(pos),
                             egui::Event::PointerButton {
@@ -316,7 +379,17 @@ mod tests {
                         ],
                     );
                 }
+            };
+            for (mode, label) in ROUTES.into_iter().cycle().skip(1).take(ROUTES.len()) {
+                click(&mut a, &format!("{label} connector"));
                 assert_eq!(connector::routing(&a), mode);
+                if mode == Routing::Bezier {
+                    let initial = connector::controls(&a).len();
+                    click(&mut a, "+ Point");
+                    assert_eq!(connector::controls(&a).len(), initial + 3);
+                    click(&mut a, "− Point");
+                    assert_eq!(connector::controls(&a).len(), initial);
+                }
                 let ends = a.line_endings().unwrap();
                 assert!(
                     ends.start == ann::LineEnd::OpenArrow && ends.end == ann::LineEnd::OpenArrow

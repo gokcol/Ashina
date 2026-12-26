@@ -111,18 +111,27 @@ pub(super) fn endpoints(a: &Annotation) -> Option<[[f32; 2]; 2]> {
     }
 }
 pub(super) fn endpoint_at(a: &Annotation, p: [f32; 2], scale: f32) -> Option<usize> {
-    let near =
-        |e: &[f32; 2]| (e[0] - p[0]).hypot(e[1] - p[1]) * scale < theme::handle_hit_radius(10.);
+    // Small or zoomed-out curves have overlapping hit targets. Pick the
+    // closest, preferring visible anchors to their handles on an exact tie.
+    let radius = theme::handle_hit_radius(10.);
+    let bezier = connector::routing(a) == connector::Routing::Bezier;
     endpoints(a)?
-        .iter()
-        .position(near)
-        .or_else(|| connector::controls(a).iter().position(near).map(|i| i + 2))
+        .into_iter()
+        .chain(connector::controls(a))
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let d = (e[0] - p[0]).hypot(e[1] - p[1]) * scale;
+            let tangent = bezier && i >= 2 && !connector::is_anchor(i - 2);
+            (d < radius).then_some((d, tangent, i))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))
+        .map(|(_, _, i)| i)
 }
 pub(super) fn move_endpoint(
     a: &Annotation,
     end: usize,
     mut p: [f32; 2],
-    constrain: bool,
+    modifiers: egui::Modifiers,
 ) -> Annotation {
     if let Kind::Callout { .. } = &a.kind {
         let mut out = a.clone();
@@ -148,13 +157,13 @@ pub(super) fn move_endpoint(
     }
     let mut out = a.clone();
     if end >= 2 {
-        connector::move_control(&mut out, end - 2, p);
+        connector::drag_control(&mut out, end - 2, p, modifiers.alt);
         return out;
     }
     let Some(points) = endpoints(a) else {
         return a.clone();
     };
-    if constrain {
+    if modifiers.shift {
         let anchor = points[1 - end];
         let dx = p[0] - anchor[0];
         let dy = p[1] - anchor[1];
@@ -175,6 +184,34 @@ mod tests {
     use super::*;
     use mypdf_milestone0::annotations::Style;
     #[test]
+    fn bezier_handle_hits_use_the_nearest_point_even_on_short_lines() {
+        let mut a = Annotation::new(
+            0,
+            [10., 10., 40., 11.],
+            Kind::Line {
+                start: [0., 0.],
+                end: [1., 0.],
+                arrow: false,
+            },
+            Style::default(),
+        );
+        connector::set_route(&mut a, connector::Routing::Bezier);
+        connector::add_point(&mut a);
+        for (i, p) in connector::controls(&a).into_iter().enumerate() {
+            assert_eq!(endpoint_at(&a, p, 0.5), Some(i + 2));
+        }
+        let adjusted = move_endpoint(&a, 3, [21., 25.], egui::Modifiers::ALT);
+        assert_eq!(
+            connector::controls(&adjusted)[3],
+            connector::controls(&a)[3]
+        );
+        assert_ne!(
+            connector::controls(&adjusted)[1],
+            connector::controls(&a)[1]
+        );
+    }
+
+    #[test]
     fn callout_leader_handles_preserve_the_text_box_and_transforms() {
         let mut a = Annotation::new(
             0,
@@ -185,7 +222,7 @@ mod tests {
         a.rotation = 25.;
         a.flip_x = true;
         let target = a.rotated(a.local([0.15, 0.8]));
-        let out = move_endpoint(&a, 0, target, false);
+        let out = move_endpoint(&a, 0, target, egui::Modifiers::NONE);
         let Kind::Callout {
             box_rect: before_box,
             knee: before_knee,
@@ -229,7 +266,7 @@ mod tests {
             );
             a.rotation = 30.;
             let first = endpoints(&a).unwrap()[0];
-            let out = move_endpoint(&a, 1, [250., 180.], false);
+            let out = move_endpoint(&a, 1, [250., 180.], egui::Modifiers::NONE);
             assert_eq!(endpoints(&out).unwrap(), [first, [250., 180.]]);
             assert!(matches!(out.kind, Kind::RoutedArrow { route: actual, .. } if actual == route));
             out.validate().unwrap();
@@ -252,7 +289,7 @@ mod tests {
             a.rotation = 30.;
             a.flip_horizontal();
             let first = endpoints(&a).unwrap()[0];
-            let out = move_endpoint(&a, 1, [250., 180.], false);
+            let out = move_endpoint(&a, 1, [250., 180.], egui::Modifiers::NONE);
             assert_eq!(endpoints(&out).unwrap(), [first, [250., 180.]]);
             assert!(matches!(out.kind,Kind::RoutedDoubleArrow {route:actual,..} if actual==route));
             assert_eq!(mypdf_milestone0::annotations::primitives(&out).len(), 3);
@@ -274,10 +311,15 @@ mod tests {
         a.rotation = 30.;
         a.flip_horizontal();
         let before = endpoints(&a).unwrap();
-        let b = move_endpoint(&a, 1, [300., 320.], false);
+        let b = move_endpoint(&a, 1, [300., 320.], egui::Modifiers::NONE);
         assert_eq!(endpoints(&b).unwrap(), [before[0], [300., 320.]]);
         b.validate().unwrap();
-        let c = move_endpoint(&b, 1, [before[0][0] + 100., before[0][1] + 6.], true);
+        let c = move_endpoint(
+            &b,
+            1,
+            [before[0][0] + 100., before[0][1] + 6.],
+            egui::Modifiers::SHIFT,
+        );
         assert!(
             (endpoints(&c).unwrap()[1][1] - before[0][1]).abs() < 0.01,
             "Shift constrains to 45° increments"
@@ -306,7 +348,7 @@ mod tests {
             a.rotation = 30.;
             a.flip_horizontal();
             let first = endpoints(&a).unwrap()[0];
-            let out = move_endpoint(&a, 1, [250., 180.], false);
+            let out = move_endpoint(&a, 1, [250., 180.], egui::Modifiers::NONE);
             assert_eq!(endpoints(&out).unwrap(), [first, [250., 180.]]);
             match (&kind, &out.kind) {
                 (Kind::DoubleLine { .. }, Kind::DoubleLine { .. }) => {}
@@ -316,7 +358,12 @@ mod tests {
                 _ => panic!("Moving a line endpoint must not change its kind"),
             }
             out.validate().unwrap();
-            let shifted = move_endpoint(&out, 1, [first[0] + 100., first[1] + 6.], true);
+            let shifted = move_endpoint(
+                &out,
+                1,
+                [first[0] + 100., first[1] + 6.],
+                egui::Modifiers::SHIFT,
+            );
             assert!((endpoints(&shifted).unwrap()[1][1] - first[1]).abs() < 0.01);
             shifted.validate().unwrap();
         }
@@ -362,7 +409,7 @@ mod tests {
             );
             a.rotate_by(25.);
             a.flip_horizontal();
-            let out = move_endpoint(&a, 1, [240., 180.], false);
+            let out = move_endpoint(&a, 1, [240., 180.], egui::Modifiers::NONE);
             assert_eq!(out.style.line_endings, Some(endings));
             assert_eq!(out.line_endings(), Some(endings));
             let handle = rotation_handle(&out, 1.).unwrap();
