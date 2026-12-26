@@ -7,5 +7,5 @@ Ashina 3.8.7
 • Round elbows, shape curves and S-curves, or add custom bends. Drag a diamond on the page to adjust the path.
 • Choose Bézier under Path to shape lines and arrows. Add points, drag handles and reuse your curves from the library.
 • With snapping on, attach a line or arrow to the edge of a shape. The connector follows when you move or resize the shape.
-• Double-click a line or arrow to label it. Drag the label along the path, follow the line, keep text horizontal or choose an angle.
+• Double-click a line or arrow to label it. Follow path bends the letters along curves as you drag the label. You can also keep text horizontal or choose an angle.
 • Show length or angle and calibrate distances using a known length. Each measurement keeps its scale when you save.

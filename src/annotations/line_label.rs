@@ -5,6 +5,21 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+mod curved;
+
+/// Only the underlying route bends a caption. A wavy or dashed stroke on a
+/// straight line still has a straight baseline.
+pub fn is_curved(a: &Annotation) -> bool {
+    use super::connector::{Routing, routing};
+    match routing(a) {
+        Routing::Curve | Routing::SCurve | Routing::Bezier => true,
+        Routing::Elbow | Routing::Stepped | Routing::Segments => {
+            a.object.connector.as_ref().is_some_and(|c| c.radius > 0.)
+        }
+        Routing::Straight => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Position {
     Above,
@@ -195,7 +210,7 @@ pub(super) fn caption(a: &Annotation) -> Option<String> {
 
 // Resolve the same face as the plain annotation appearance, once. In
 // particular, narrow digits and wide captions should leave different gaps.
-fn label_width(text: &str, size: f32) -> f32 {
+fn advance(text: &str, size: f32) -> f32 {
     static FONT: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
     let font = FONT.get_or_init(|| {
         static BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
@@ -212,18 +227,32 @@ fn label_width(text: &str, size: f32) -> f32 {
                 .unwrap_or(1.)
         })
         .sum();
-    ems * size * 1.05 + 8.
+    ems * size
 }
 
 /// Nearest centerline point, measured along the full path. Keep marker
 /// trimming, dash breaks and label gaps out of the drag calculation.
 pub fn project_fraction(a: &Annotation, point: Point2) -> Option<f32> {
+    projection(a, point, false)
+}
+
+/// Let a drag that starts on overhanging text follow the endpoint tangent.
+/// Only the closest segment can extend, so a distant bend cannot steal a hit.
+pub fn project_drag_fraction(a: &Annotation, point: Point2) -> Option<f32> {
+    projection(a, point, true)
+}
+
+fn projection(a: &Annotation, point: Point2, extend: bool) -> Option<f32> {
     let path = line_center_path(a)?;
-    let point = a.untransformed(point);
+    let (nearest, length) = nearest_along(&path, a.untransformed(point), extend)?;
+    Some((nearest / length) as f32)
+}
+
+fn nearest_along(path: &[Point2], point: Point2, extend: bool) -> Option<(f64, f64)> {
     let mut traversed = 0.;
     let mut nearest = 0.;
     let mut best = f64::INFINITY;
-    for segment in path.windows(2) {
+    for (i, segment) in path.windows(2).enumerate() {
         let (p, q) = (segment[0], segment[1]);
         let len = distance(p, q);
         if len <= 1e-6 {
@@ -231,15 +260,18 @@ pub fn project_fraction(a: &Annotation, point: Point2) -> Option<f32> {
         }
         let dot = f64::from(point[0] - p[0]) * f64::from(q[0] - p[0])
             + f64::from(point[1] - p[1]) * f64::from(q[1] - p[1]);
-        let t = (dot / (len * len)).clamp(0., 1.);
-        let d = distance(point, lerp(p, q, t as f32));
+        let t = dot / (len * len);
+        let clipped = t.clamp(0., 1.);
+        let d = distance(point, lerp(p, q, clipped as f32));
         if d < best {
             best = d;
-            nearest = traversed + t * len;
+            let beyond = extend && ((traversed == 0. && t < 0.) || (i + 2 == path.len() && t > 1.));
+            let fraction = if beyond { t } else { clipped };
+            nearest = traversed + fraction * len;
         }
         traversed += len;
     }
-    best.is_finite().then(|| (nearest / traversed) as f32)
+    best.is_finite().then_some((nearest, traversed))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -263,14 +295,32 @@ pub fn placement(a: &Annotation) -> Option<Placement> {
     Some(layout(a)?.placement)
 }
 
+/// Grab anywhere along a curved caption, including the spaces between words.
+/// The effective anchor stays at the middle of the complete label.
+pub fn placement_at(a: &Annotation, point: Point2) -> Option<Placement> {
+    let layout = layout(a)?;
+    let p = layout.placement;
+    let inside = match &layout.curve {
+        Some(parts) => parts
+            .iter()
+            .any(|part| hit(part.rect, part.rotation, point, 0.)),
+        None => hit(p.rect, p.rotation, point, 0.),
+    };
+    inside.then_some(p)
+}
+
 struct Layout {
     placement: Placement,
     text: String,
     size: f32,
     inline_gap: Option<f32>,
+    curve: Option<Vec<curved::Part>>,
 }
 
 struct Frame {
+    segment: usize,
+    fraction: f32,
+    reversed: bool,
     anchor: Point2,
     /// Unit vector pointing right (or up for vertical lines) in page space.
     tangent: Point2,
@@ -322,6 +372,7 @@ fn frame(a: &Annotation, label: &LineLabel, path: &[Point2], mut at: f64) -> Opt
         let (sin, cos) = a.rotation.to_radians().sin_cos();
         let (dx, dy) = (x * cos - y * sin, x * sin + y * cos);
         // Both directions of a vertical line read bottom to top.
+        let reversed = if dx.abs() < 1e-5 { dy > 0. } else { dx < 0. };
         let [dx, dy] = if dx.abs() < 1e-5 {
             [0., -1.]
         } else if dx < 0. {
@@ -336,6 +387,9 @@ fn frame(a: &Annotation, label: &LineLabel, path: &[Point2], mut at: f64) -> Opt
         };
         let (sin, cos) = rotation.to_radians().sin_cos();
         return Some(Frame {
+            segment: i,
+            fraction: t,
+            reversed,
             anchor,
             tangent: [dx, dy],
             rotation,
@@ -350,7 +404,8 @@ fn layout(a: &Annotation) -> Option<Layout> {
     let path = line_center_path(a)?;
     let metrics = Metrics::along(a, &path)?;
     let text = label.format(metrics);
-    let w = label_width(&text, label.size) * 0.5;
+    let width = advance(&text, label.size);
+    let w = width * 1.05 * 0.5 + 4.;
     let h = (1.35 * label.size + 2.) * 0.5;
     let at = metrics.points * f64::from(label.along);
     let mut location = frame(a, label, &path, at)?;
@@ -372,6 +427,15 @@ fn layout(a: &Annotation) -> Option<Layout> {
     };
     let start = radius(ends.start, opts.start_size);
     let end = radius(ends.end, opts.end_size);
+    let follow = label.orientation == Orientation::FollowLine && is_curved(a);
+    let arrange = |location: &Frame, offset| {
+        if follow {
+            curved::arrange(a, &path, location, offset, &text, label.size, width)
+        } else {
+            None
+        }
+    };
+    let mut curve = None;
     let mut inline = false;
     if label.position == Position::Inline {
         // Clamp to usable shaft length before moving off the line. A routed
@@ -385,9 +449,16 @@ fn layout(a: &Annotation) -> Option<Layout> {
             if adjusted != at {
                 location = frame(a, label, &path, adjusted)?;
             }
-            let (sin, cos) = location.rotation.to_radians().sin_cos();
+            curve = arrange(&location, 0.);
             let clear = |tip: Point2, size: f32| {
-                let [x, y] = a.rotated(tip);
+                let tip = a.rotated(tip);
+                if let Some(parts) = &curve {
+                    // On a returning bend the far end of the word can touch
+                    // a marker even though its midpoint is well clear.
+                    return parts.iter().all(|p| p.clears(tip, size + gap));
+                }
+                let (sin, cos) = location.rotation.to_radians().sin_cos();
+                let [x, y] = tip;
                 let (x, y) = (x - location.anchor[0], y - location.anchor[1]);
                 let du = ((x * cos + y * sin).abs() - w - gap).max(0.);
                 let dv = ((y * cos - x * sin).abs() - h - gap).max(0.);
@@ -414,6 +485,7 @@ fn layout(a: &Annotation) -> Option<Layout> {
             offset = -offset;
         }
         center = [center[0] + dy * offset, center[1] - dx * offset];
+        curve = arrange(&location, offset);
     }
     Some(Layout {
         placement: Placement {
@@ -424,6 +496,7 @@ fn layout(a: &Annotation) -> Option<Layout> {
         text,
         size: label.size,
         inline_gap: inline.then_some(gap),
+        curve,
     })
 }
 
@@ -439,20 +512,39 @@ pub(super) fn decorate(a: &Annotation, primitives: &mut Vec<Primitive>) {
                     closed: false,
                     fill: false,
                 } => {
-                    cut_gap(a, &points, clear, rotation, primitives);
+                    if layout.curve.is_some() {
+                        curved::cut_gap(
+                            a,
+                            &points,
+                            layout.placement.anchor,
+                            (rect[2] - rect[0]) * 0.5 + gap,
+                            primitives,
+                        );
+                    } else {
+                        cut_gap(a, &points, clear, rotation, primitives);
+                    }
                 }
                 other => primitives.push(other),
             }
         }
     }
-    primitives.push(Primitive::Text {
-        text: layout.text,
-        rect,
-        size: layout.size,
-        centered: true,
-        color: None,
-        page_rotation: Some(rotation),
-    });
+    let mut paint = |text, rect, rotation| {
+        primitives.push(Primitive::Text {
+            text,
+            rect,
+            size: layout.size,
+            centered: true,
+            color: None,
+            page_rotation: Some(rotation),
+        })
+    };
+    if let Some(parts) = layout.curve {
+        for part in parts {
+            paint(layout.text[part.range].to_owned(), part.rect, part.rotation);
+        }
+    } else {
+        paint(layout.text, rect, rotation);
+    }
 }
 
 fn lerp(a: Point2, b: Point2, t: f32) -> Point2 {

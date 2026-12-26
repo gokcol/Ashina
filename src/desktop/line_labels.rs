@@ -83,13 +83,14 @@ pub(super) fn controls(ui: &mut egui::Ui, tab_id: u64, a: &mut Annotation) -> Op
                     focus = length_controls(ui, tab_id, &mut label, metrics).or(focus);
                 }
                 if label.visible() {
-                    focus = placement_controls(ui, &mut label).or(focus);
+                    let curved = line_label::is_curved(a);
+                    focus = placement_controls(ui, &mut label, curved).or(focus);
                     let positions = [Position::Above, Position::Inline, Position::Below];
                     let index = positions.iter().position(|p| *p == label.position).unwrap();
                     if let Some(i) = ui::segmented(ui, &["Above", "Inline", "Below"], index) {
                         label.position = positions[i];
                     }
-                    along_line(ui, &mut label);
+                    along_line(ui, &mut label, curved);
                     focus = editing::property_slider(
                         ui,
                         "Label size",
@@ -111,16 +112,17 @@ pub(super) fn controls(ui: &mut egui::Ui, tab_id: u64, a: &mut Annotation) -> Op
     focus
 }
 
-fn placement_controls(ui: &mut egui::Ui, label: &mut LineLabel) -> Option<egui::Id> {
+fn placement_controls(ui: &mut egui::Ui, label: &mut LineLabel, curved: bool) -> Option<egui::Id> {
     use Orientation::{Custom, FollowLine, Horizontal};
     let name = |orientation| match orientation {
+        FollowLine if curved => "Follow path",
         FollowLine => "Follow line",
         Horizontal => "Horizontal",
         Custom => "Custom",
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new("Orientation").size(12.).color(theme::muted()));
-        egui::ComboBox::from_id_salt("label_orientation")
+        let choice = egui::ComboBox::from_id_salt("label_orientation")
             .selected_text(name(label.orientation))
             .width(ui.available_width())
             .show_ui(ui, |ui| {
@@ -128,6 +130,11 @@ fn placement_controls(ui: &mut egui::Ui, label: &mut LineLabel) -> Option<egui::
                     ui.selectable_value(&mut label.orientation, value, name(value));
                 }
             });
+        if curved {
+            choice
+                .response
+                .on_hover_text("Follow path bends the text along the curve.");
+        }
     });
     if label.orientation != Custom {
         return None;
@@ -139,9 +146,10 @@ fn placement_controls(ui: &mut egui::Ui, label: &mut LineLabel) -> Option<egui::
     focus
 }
 
-fn along_line(ui: &mut egui::Ui, label: &mut LineLabel) {
+fn along_line(ui: &mut egui::Ui, label: &mut LineLabel, curved: bool) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Along line").size(12.).color(theme::muted()));
+        let name = if curved { "Along path" } else { "Along line" };
+        ui.label(RichText::new(name).size(12.).color(theme::muted()));
         ui.spacing_mut().slider_width = ui.available_width();
         let mut position = label.along;
         let r = ui::numeric_slider(
@@ -151,7 +159,7 @@ fn along_line(ui: &mut egui::Ui, label: &mut LineLabel) {
                 .smart_aim(false),
         );
         r.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), "Along line")
+            egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), name)
         });
         if r.double_clicked() {
             label.along = 0.5;
@@ -168,32 +176,49 @@ fn along_line(ui: &mut egui::Ui, label: &mut LineLabel) {
     });
 }
 
-/// Capture the on-path anchor at press time. Moving from anywhere in the
-/// text then preserves both the grab offset and the chosen side of the line.
+/// A letter's offset from the label center turns with the curve. Keep its
+/// distance along the path instead of a fixed offset in screen coordinates.
 #[derive(Clone, Copy)]
 pub(super) struct LabelDrag {
     anchor: [f32; 2],
     length: f32,
+    curve_offset: Option<f32>,
 }
 
 impl LabelDrag {
     pub(super) fn begin(a: &Annotation, p: [f32; 2]) -> Option<Self> {
-        let placement = line_label::placement(a)?;
-        if !line_label::hit(placement.rect, placement.rotation, p, 0.) {
-            return None;
-        }
+        let anchor = line_label::placement_at(a, p)?.anchor;
+        let length = Metrics::of(a)?.points as f32;
+        let curve_offset = if a.object.line_label.as_ref()?.orientation == Orientation::FollowLine
+            && line_label::is_curved(a)
+        {
+            let offset =
+                line_label::project_fraction(a, anchor)? - line_label::project_drag_fraction(a, p)?;
+            // At a crossing the nearest point can be on a distant branch.
+            // Fall back to translating the anchor for an implausibly long grab.
+            let distance = (p[0] - anchor[0]).hypot(p[1] - anchor[1]);
+            (offset.abs() * length <= 2. * distance + 1.).then_some(offset)
+        } else {
+            None
+        };
         Some(Self {
-            anchor: placement.anchor,
-            length: Metrics::of(a)?.points as f32,
+            anchor,
+            length,
+            curve_offset,
         })
     }
 
     pub(super) fn update(self, a: &mut Annotation, start: [f32; 2], p: [f32; 2], scale: f32) {
-        let target = [
-            self.anchor[0] + (p[0] - start[0]),
-            self.anchor[1] + (p[1] - start[1]),
-        ];
-        if let Some(along) = line_label::project_fraction(a, target)
+        let along = if let Some(offset) = self.curve_offset {
+            line_label::project_drag_fraction(a, p).map(|t| (t + offset).clamp(0., 1.))
+        } else {
+            let target = [
+                self.anchor[0] + (p[0] - start[0]),
+                self.anchor[1] + (p[1] - start[1]),
+            ];
+            line_label::project_fraction(a, target)
+        };
+        if let Some(along) = along
             && let Some(label) = &mut a.object.line_label
         {
             let snap = (6. / (self.length * scale)).min(0.08);
@@ -298,7 +323,7 @@ fn length_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mypdf_milestone0::annotations::{Kind, Style};
+    use mypdf_milestone0::annotations::{Kind, Primitive, Style, connector, primitives};
 
     fn line() -> Annotation {
         Annotation::new(
@@ -328,6 +353,57 @@ mod tests {
         label.scale = 1.;
         remember(&ctx, 4, &label);
         assert_eq!(calibration(&ctx, 4), (1., Unit::Ft));
+    }
+
+    #[test]
+    fn dragging_a_curved_caption_preserves_the_grabbed_letter_and_side() {
+        fn letters(a: &Annotation) -> Vec<[f32; 2]> {
+            primitives(a)
+                .into_iter()
+                .filter_map(|part| match part {
+                    Primitive::Text { rect, .. } => {
+                        Some([(rect[0] + rect[2]) / 2., (rect[1] + rect[3]) / 2.])
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mut a = line();
+        a.rect = [80., 220., 440., 222.];
+        connector::set_route(&mut a, connector::Routing::Curve);
+        a.rotate_by(12.);
+        a.flip_horizontal();
+        for position in [Position::Above, Position::Inline, Position::Below] {
+            a.object.line_label = Some(Box::new(LineLabel {
+                text: "Overhead link".into(),
+                size: 15.,
+                orientation: Orientation::FollowLine,
+                position,
+                along: 0.3,
+                ..Default::default()
+            }));
+            let letters_at_start = letters(&a);
+            assert!(letters_at_start.len() >= 3);
+            let mut moved = a.clone();
+            moved.object.line_label.as_mut().unwrap().along = 0.7;
+            let letters_at_end = letters(&moved);
+            let n = letters_at_start.len();
+            for i in [0, n / 2, n - 1] {
+                let press = letters_at_start[i];
+                let drag = LabelDrag::begin(&a, press).unwrap();
+                drag.update(&mut moved, press, press, 1.);
+                assert!((moved.object.line_label.as_ref().unwrap().along - 0.3).abs() < 0.001);
+                drag.update(&mut moved, press, letters_at_end[i], 1.);
+                let label = moved.object.line_label.as_ref().unwrap();
+                assert!(
+                    (label.along - 0.7).abs() < 0.015,
+                    "{position:?} {i}: {label:?}"
+                );
+                assert_eq!(label.position, position);
+                assert_eq!(moved.object.connector, a.object.connector);
+            }
+        }
     }
 
     #[test]
@@ -362,6 +438,10 @@ mod tests {
         assert!(frame(&mut a, vec![egui::Event::Text("Height".into())]).is_some());
         let label = a.object.line_label.as_mut().unwrap();
         assert_eq!(label.text, "Height");
+        assert_eq!(label.orientation, Orientation::FollowLine);
+        connector::set_route(&mut a, connector::Routing::SCurve);
+        frame(&mut a, vec![]);
+        let label = a.object.line_label.as_mut().unwrap();
         assert_eq!(label.orientation, Orientation::FollowLine);
         label.orientation = Orientation::Custom;
         label.rotation = -32.;
