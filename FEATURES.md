@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.5** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.8.6** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -12,6 +12,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Choose **Fit width** in the bottom zoom menu to fit the current page or spread. The view adjusts when you switch to Edit or resize a docked panel. Manual zoom stays at your chosen level.
 - On Windows, use the menu button beside Home or press F10. Choose **Show menu bar** to restore the full row. Ashina remembers the setting. Alt shortcuts such as Alt+F still open individual menus.
 - Reorder tabs, use named groups and restore a workspace. Ashina suggests grouping once when you reach ten tabs.
+- With several PDFs open, choose **Current document**, **Current tab group** or **All open documents** in Search. Click a result to jump to it, or use Enter and Shift+Enter to move between matches. Search uses indexed text. Locked or restricted documents may be unavailable. Scanned pages need OCR first. Ashina indicates when it reaches a search limit of 1,000 results per page or 10,000 per document.
 - In **Settings → Appearance → Document tabs**, use − and + or type a limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
 - In Read mode, right-click or long-press a word or passage. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.
 - Home with file opening and drag-and-drop, tool shortcuts, recent documents, favorites and page previews.
@@ -26,6 +27,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Book offers a separate cover and reading in either direction. Grid fits 1, 2, 4, 6, 8, 12 or 16 pages, or chooses automatically.
 - Optional page curls in Book, Single page and Horizontal are off by default. Enable **Settings → Appearance → Reading → Animate page turns**.
 - Per-file reading positions and layout preferences survive clearing Recents.
+- **Home → Performance → Shared & other** counts interface updates over 100 ms since launch and identifies the slowest part of the longest update. Time spent waiting inside a system dialog counts toward this measure. Background tasks and display time are excluded.
 - Follow internal links and approved web or email links. JavaScript in links and document-open actions stays disabled.
 - Select and copy text, including supported formatting; copy images and page regions.
 - Inspect document properties, page dimensions, protection and signatures.
@@ -134,6 +136,9 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 ## Sign and protect
 
+- Before signing or sharing, open **Sign → Document Health** or choose **Document health** in Export. Review missing required fields, unresolved comments, possible text overflow, font substitution risks, attachments, hidden information and signature warnings. Select a page-specific finding to inspect it. The check leaves the document unchanged.
+- Health checks can flag content near page edges or fonts that might look different elsewhere. A clean report cannot guarantee that every viewer will render a PDF identically or that all private information is gone. The report indicates incomplete checks, including the 2,000-page and 5,000-finding limits.
+
 - **Manage signatures** separates ink and digital signatures, with their own defaults and placement options.
 - Draw, type, generate handwriting from your name or import an image. Reuse saved signatures from **Sign in ink**.
 - Certificate-based digital signing, signature inspection and verification reporting.
@@ -182,6 +187,11 @@ Visible sensitive information must be redacted first. Full cleanup removes searc
 Open **Tools → Automations** and choose a script by name to preview a copy of your PDF. Star your favorites in **Script Library** to put them first. **Quick Batch** handles up to 50 PDFs. **Record Workflow** turns supported edits into a reusable script. In **Script Editor**, combine visual steps with Rhai, ask for values at run time and test with breakpoints. See the [workflow guide](docs/automations.md) and [function reference](docs/script-functions.md).
 
 ## Appearance, productivity and file safety
+
+- **File → Save All** saves changed documents in sequence. When closing several edited tabs, leave checked the files whose changes you want to save. Unchecked changes are discarded only when closing succeeds. Cancelling during a save leaves tabs open and allows the current file to finish. Files already saved stay saved.
+- **Tools → Compare with Last Saved** compares the current document with its saved version. This requires a saved PDF without password protection. If another app changed the file, Ashina stops the comparison.
+- Choose **View → Document Recovery → Preview** to inspect a recovery copy before restoring it. Restoring opens a separate document. Save it to a new name to keep the original.
+- Resizable windows including Review comments and Document history remember their placement and adjust to smaller displays.
 
 - Five visual styles: Studio (default), Sage, Graphite, Glacier and Calico.
 - Light, dark or system appearance; compact visual previews and icon-color choices.

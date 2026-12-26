@@ -218,6 +218,7 @@ impl Viewer {
         ctx: &egui::Context,
         device: Option<&wgpu::Device>,
     ) {
+        let delays = self.memory.delays;
         let Some(panel) = &mut self.memory.performance else {
             return;
         };
@@ -273,7 +274,15 @@ impl Viewer {
                 ui.set_min_height(body);
                 if panel.shared {
                     ui::dialog_body(ui, "performance_shared", body, |ui| {
-                        shared_details(ui, snapshot)
+                        shared_details(ui, snapshot);
+                        ui.separator();
+                        ui.strong("Interface responsiveness");
+                        ui.label(format!("Updates over 100 ms this session: {}", delays.count));
+                        if delays.count > 0 {
+                            ui.label(format!("Longest update: {} ms · {} took {} ms",
+                                delays.worst.as_millis(), delays.stage, delays.portion.as_millis()));
+                        }
+                        ui.small("Includes time spent waiting inside system dialogs. Excludes background tasks and display time.");
                     });
                     return;
                 }

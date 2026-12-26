@@ -102,7 +102,8 @@ impl Viewer {
             return;
         }
         ctx.request_repaint_after(Duration::from_secs(60));
-        if self.close_intent.is_some()
+        if self.save_batch.is_some()
+            || self.close_intent.is_some()
             || self.close_after_save.is_some()
             || self.saving_tab.is_some()
             || self.organizer.busy

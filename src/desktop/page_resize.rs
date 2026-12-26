@@ -58,8 +58,9 @@ impl Viewer {
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
-        egui::Window::new("Page size").open(&mut open).collapsible(false)
+        ui::window(ctx, "Page size").open(&mut open).collapsible(false)
             .resizable(false).default_width(330.).show(ctx, |ui| {
+                ui::window_escape(ui);
                 let target = if draft.pages.len() == 1 {
                     format!("Page {}", draft.pages[0] + 1)
                 } else { format!("{} selected pages", draft.pages.len()) };

@@ -2,7 +2,7 @@
 //! with annotations and form values.
 use super::*;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod preview;
 #[cfg(target_os = "windows")]
 mod windows;

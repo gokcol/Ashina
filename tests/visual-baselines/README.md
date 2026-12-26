@@ -1,5 +1,18 @@
 # Reviewed desktop baselines
 
+## Desktop dialogs
+
+The 3.8.6 dialog references in `dialogs/` cover the details editor and Save Changes in Studio light and dark. They use bundled fonts so the same references can run on macOS and Windows. These are test images of synthetic documents. The tests do not capture the user's screen.
+
+```sh
+cargo test --locked --bin ashina dialogs_fit_all_themes_and_desktop_scales
+ASHINA_UI_CAPTURES="$PWD/artifacts/dialogs" cargo test --locked --bin ashina reviewed_dialog_screenshots -- --ignored --nocapture
+```
+
+The layout test checks button bounds and overlap in Settings, details and Save Changes at 720 × 480 logical points. It uses platform fonts, five styles, both appearances and 100%, 125%, 150% and 200% display scaling. The separate image test compares four rendered views with the reviewed references. The desktop checks workflow uploads captures on failure. Review changes visually before replacing a reference.
+
+## Drawing menu
+
 These drawing context-menu captures were reviewed on Apple Silicon macOS with MyPDF 1.11.2 (build 121). They cover the compact menu, icon/shortcut columns and page/inspector arrangement in light and dark appearance. They are synthetic documents, not user files.
 
 The harness waits for document/inspector work, explicitly returns the context scene to the top of page 1, and advances virtual time past popup and scrollbar animations before capturing. This prevents variable loading-frame counts from changing the reading anchor or recording a partially transparent menu. The captures use the real UI and its normal animations, with no production styling overrides.

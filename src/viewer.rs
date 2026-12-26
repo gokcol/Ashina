@@ -102,12 +102,30 @@ pub struct SearchOptions {
     pub whole_word: bool,
 }
 
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || ('\u{300}'..='\u{36f}').contains(&c)
+}
+
 impl PageText {
     /// Map Unicode lowercase expansions back to original UTF-8 character spans.
     pub fn find(&self, query: &str, page: usize) -> Vec<SearchHit> {
         self.find_with(query, page, SearchOptions::default())
     }
     pub fn find_with(&self, query: &str, page: usize, options: SearchOptions) -> Vec<SearchHit> {
+        self.find_ranges(query, options)
+            .into_iter()
+            .map(|range| SearchHit {
+                page,
+                rects: self.match_rects(&range).collect(),
+                snippet: self.match_snippet(&range, options),
+                range,
+            })
+            .collect()
+    }
+
+    /// Cross-document search keeps just these byte ranges. Resolve the snippets
+    /// and glyph rectangles from the same immutable page only when displayed.
+    pub fn find_ranges(&self, query: &str, options: SearchOptions) -> Vec<Range<usize>> {
         if query.trim().is_empty() {
             return vec![];
         }
@@ -127,21 +145,18 @@ impl PageText {
                 }
                 continue;
             }
-            let chars = if options.case_sensitive {
-                c.to_string()
-            } else {
-                c.to_lowercase().collect()
-            };
-            for lower in chars.chars() {
+            let mut push = |lower: char| {
                 for _ in 0..lower.len_utf8() {
                     mapping.push(start..start + c.len_utf8());
                 }
                 folded.push(lower);
+            };
+            if options.case_sensitive {
+                push(c);
+            } else {
+                c.to_lowercase().for_each(push);
             }
         }
-        let chars: Vec<_> = self.text.char_indices().collect();
-        let word =
-            |c: char| c.is_alphanumeric() || c == '_' || ('\u{300}'..='\u{36f}').contains(&c);
         folded
             .match_indices(&needle)
             .filter(|(start, matched)| {
@@ -150,49 +165,54 @@ impl PageText {
                 }
                 let a = mapping[*start].start;
                 let b = mapping[*start + matched.len() - 1].end;
-                !self.text[..a].chars().next_back().is_some_and(word)
-                    && !self.text[b..].chars().next().is_some_and(word)
+                !self.text[..a].chars().next_back().is_some_and(word_char)
+                    && !self.text[b..].chars().next().is_some_and(word_char)
             })
-            .take(1000)
-            .map(|(start, matched)| {
-                let range = mapping[start].start..mapping[start + matched.len() - 1].end;
-                let first_glyph = self.glyphs.partition_point(|g| g.range.end <= range.start);
-                let rects = self.glyphs[first_glyph..]
-                    .iter()
-                    .take_while(|g| g.range.start < range.end)
-                    .map(|g| g.rect)
-                    .collect();
-                let match_start = chars.partition_point(|(i, _)| *i < range.start);
-                let match_end = chars.partition_point(|(i, _)| *i < range.end);
-                let mut first = match_start.saturating_sub(24);
-                let mut end = (match_end + 50).min(chars.len());
-                if options.whole_word {
-                    // Truncated context must not create false whole-word matches
-                    // when the UI highlights the snippet. Keep the same adjacent-
-                    // character rule as search, including punctuation query edges,
-                    // and never trim any part of the genuine match.
-                    while first < match_start && first > 0 && word(chars[first - 1].1) {
-                        first += 1;
-                    }
-                    while end > match_end && end < chars.len() && word(chars[end].1) {
-                        end -= 1;
-                    }
-                }
-                let snippet: String = chars[first..end]
-                    .iter()
-                    .map(|(_, c)| *c)
-                    .collect::<String>()
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                SearchHit {
-                    page,
-                    range,
-                    rects,
-                    snippet,
-                }
-            })
+            .take(MAX_PAGE_SEARCH_HITS)
+            .map(|(start, matched)| mapping[start].start..mapping[start + matched.len() - 1].end)
             .collect()
+    }
+
+    pub fn match_rects(&self, range: &Range<usize>) -> impl Iterator<Item = [f32; 4]> + '_ {
+        let first = self.glyphs.partition_point(|g| g.range.end <= range.start);
+        let end = range.end;
+        self.glyphs[first..]
+            .iter()
+            .take_while(move |g| g.range.start < end)
+            .map(|g| g.rect)
+    }
+
+    /// Walk only the nearby characters rather than indexing the entire page
+    /// again for each visible result.
+    pub fn match_snippet(&self, range: &Range<usize>, options: SearchOptions) -> String {
+        if self.text.get(range.clone()).is_none() {
+            return String::new();
+        }
+        let before = &self.text[..range.start];
+        let after = &self.text[range.end..];
+        let mut first = before.char_indices().rev().nth(23).map_or(0, |(i, _)| i);
+        let mut end = after
+            .char_indices()
+            .nth(50)
+            .map_or(self.text.len(), |(i, _)| range.end + i);
+        if options.whole_word {
+            // A cut word at the context edge must not create a new match.
+            while first < range.start
+                && self.text[..first]
+                    .chars()
+                    .next_back()
+                    .is_some_and(word_char)
+            {
+                first += self.text[first..].chars().next().unwrap().len_utf8();
+            }
+            while end > range.end && self.text[end..].chars().next().is_some_and(word_char) {
+                end -= self.text[..end].chars().next_back().unwrap().len_utf8();
+            }
+        }
+        self.text[first..end]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -202,20 +222,30 @@ struct SearchRequest {
     query: String,
     options: SearchOptions,
 }
-/// One bounded, cancellable search queue per tab. No PDF or platform objects cross threads.
-pub struct SearchWorker {
-    pub results: mpsc::Receiver<(u64, Vec<SearchHit>)>,
+pub const MAX_PAGE_SEARCH_HITS: usize = 1_000;
+pub const MAX_SEARCH_HITS: usize = 10_000;
+/// A bounded, cancellable search queue. No PDF or platform objects cross threads.
+pub struct SearchWorker<T = SearchHit> {
+    pub results: mpsc::Receiver<(u64, Vec<T>)>,
     requests: mpsc::SyncSender<SearchRequest>,
     generation: Arc<AtomicU64>,
     alive: Arc<AtomicBool>,
 }
-impl Drop for SearchWorker {
+impl<T> Drop for SearchWorker<T> {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Relaxed);
     }
 }
 impl SearchWorker {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        Self::with_finder(wake, PageText::find_with)
+    }
+}
+impl<T: Send + 'static> SearchWorker<T> {
+    pub fn with_finder(
+        wake: impl Fn() + Send + 'static,
+        find: fn(&PageText, &str, usize, SearchOptions) -> Vec<T>,
+    ) -> Self {
         let (requests, rx) = mpsc::sync_channel::<SearchRequest>(1);
         let (tx, results) = mpsc::sync_channel(1);
         let generation = Arc::new(AtomicU64::new(0));
@@ -235,10 +265,10 @@ impl SearchWorker {
                         break;
                     }
                     if let Some(text) = text {
-                        hits.extend(text.find_with(&request.query, page, request.options));
+                        hits.extend(find(text, &request.query, page, request.options));
                     }
-                    if hits.len() >= 10_000 {
-                        hits.truncate(10_000);
+                    if hits.len() >= MAX_SEARCH_HITS {
+                        hits.truncate(MAX_SEARCH_HITS);
                         break;
                     }
                 }

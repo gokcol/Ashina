@@ -1,7 +1,9 @@
 //! In-app Windows preview. Opening or configuring this view never starts a job.
 use super::*;
 
+#[cfg(target_os = "windows")]
 type Raster = Result<([usize; 2], Vec<u8>), String>;
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action {
     None,
     Settings,
@@ -9,6 +11,7 @@ pub(super) enum Action {
     Print,
 }
 
+#[cfg(target_os = "windows")]
 pub(super) struct Preview {
     pub bytes: Arc<[u8]>,
     pub pages: Vec<viewer::PageSize>,
@@ -22,6 +25,7 @@ pub(super) struct Preview {
     error: Option<String>,
 }
 
+#[cfg(target_os = "windows")]
 impl Preview {
     pub fn new(
         bytes: Vec<u8>,
@@ -141,132 +145,101 @@ impl Preview {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Action {
         self.poll(ctx);
-        let mut action = Action::None;
         let before = self.page;
-        let modal = egui::Modal::new(egui::Id::new("windows_print_preview"))
-            .backdrop_color(Color32::from_black_alpha(64))
-            .frame(ui::modal_frame())
-            .show(ctx, |ui| {
-                ui.set_width(ui::dialog_width(ctx, 780.));
-                ui.heading("Print preview");
-                ui.add(egui::Label::new(&self.name).truncate());
-                ui::dialog_body(ui, "print_preview_body", 760., |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("Printer: {}", self.printer));
-                        if ui.button("Printer and page settings…").clicked() {
-                            action = Action::Settings;
-                        }
-                    });
-                    let points = self.paper.points();
-                    let range = self.job.pages();
-                    ui.label(format!(
-                        "Paper: {:.0} × {:.0} mm · Pages {}–{} · Shrink to fit",
-                        points[0] * 25.4 / 72.,
-                        points[1] * 25.4 / 72.,
-                        range.start + 1,
-                        range.end
-                    ));
-                    ui.weak(
-                        "Settings return here for review. Only Print below sends the document.",
-                    );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                self.page > range.start,
-                                egui::Button::new("Previous page"),
-                            )
-                            .clicked()
-                        {
-                            self.page -= 1;
-                        }
-                        ui.label(format!("Page {} of {}", self.page + 1, self.pages.len()));
-                        if ui
-                            .add_enabled(self.page + 1 < range.end, egui::Button::new("Next page"))
-                            .clicked()
-                        {
-                            self.page += 1;
-                        }
-                    });
-                    if before != self.page {
-                        self.texture = None;
-                        self.error = None;
-                    }
-                    let height = (ctx.content_rect().height() - 380.).clamp(100., 580.);
-                    let paper_size = vec2(points[0], points[1]);
-                    let scale = ((ui.available_width() - 24.).max(40.) / paper_size.x)
-                        .min(height / paper_size.y);
-                    egui::Frame::new()
-                        .fill(theme::canvas())
-                        .corner_radius(8)
-                        .inner_margin(12.)
-                        .show(ui, |ui| {
-                            ui.set_width((ui.available_width()).max(paper_size.x * scale));
-                            ui.vertical_centered(|ui| {
-                                let (rect, _) = ui
-                                    .allocate_exact_size(paper_size * scale, egui::Sense::hover());
-                                ui.painter().rect_filled(rect, 0., Color32::WHITE);
-                                if let Some(texture) = &self.texture {
-                                    if let Ok([x, y, w, h]) =
-                                        self.paper.page_rect(self.pages[self.page])
-                                    {
-                                        let page = egui::Rect::from_min_size(
-                                            rect.min + vec2(x * rect.width(), y * rect.height()),
-                                            vec2(w * rect.width(), h * rect.height()),
-                                        );
-                                        ui.painter()
-                                            .with_clip_rect(rect.intersect(ui.clip_rect()))
-                                            .image(
-                                                texture.id(),
-                                                page,
-                                                egui::Rect::from_min_max(
-                                                    egui::Pos2::ZERO,
-                                                    egui::pos2(1., 1.),
-                                                ),
-                                                Color32::WHITE,
-                                            );
-                                    }
-                                } else {
-                                    ui.painter().text(
-                                        rect.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "Preparing preview…",
-                                        FontId::proportional(14.),
-                                        Color32::DARK_GRAY,
-                                    );
-                                }
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    0.,
-                                    Stroke::new(1_f32, theme::line()),
-                                    egui::StrokeKind::Outside,
-                                );
-                            });
-                        });
-                    if let Some(error) = &self.error {
-                        ui.colored_label(theme::danger(), error);
-                        if ui.button("Retry preview").clicked() {
-                            self.error = None;
-                        }
-                    }
-                });
-                ui::dialog_footer(ui, |ui| {
-                    if ui
-                        .add_enabled(
-                            self.texture.is_some() && self.error.is_none(),
-                            ActionButton::new(Icon::Print, "Print").primary(),
-                        )
-                        .clicked()
-                    {
-                        action = Action::Print;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        action = Action::Cancel;
-                    }
-                });
+        let action = dialog(ctx, &self.name, |ui| {
+            let mut settings = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Printer: {}", self.printer));
+                if ui.button("Printer and page settings…").clicked() {
+                    settings = true;
+                }
             });
-        if modal.should_close() {
-            action = Action::Cancel;
-        }
+            let points = self.paper.points();
+            let range = self.job.pages();
+            ui.label(format!(
+                "Paper: {:.0} × {:.0} mm · Pages {}–{} · Shrink to fit",
+                points[0] * 25.4 / 72.,
+                points[1] * 25.4 / 72.,
+                range.start + 1,
+                range.end
+            ));
+            ui.weak("Settings return here for review. Only Print below sends the document.");
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.page > range.start, egui::Button::new("Previous page"))
+                    .clicked()
+                {
+                    self.page -= 1;
+                }
+                ui.label(format!("Page {} of {}", self.page + 1, self.pages.len()));
+                if ui
+                    .add_enabled(self.page + 1 < range.end, egui::Button::new("Next page"))
+                    .clicked()
+                {
+                    self.page += 1;
+                }
+            });
+            if before != self.page {
+                self.texture = None;
+                self.error = None;
+            }
+            let height = (ctx.content_rect().height() - 380.).clamp(100., 580.);
+            let paper_size = vec2(points[0], points[1]);
+            let scale =
+                ((ui.available_width() - 24.).max(40.) / paper_size.x).min(height / paper_size.y);
+            egui::Frame::new()
+                .fill(theme::canvas())
+                .corner_radius(8)
+                .inner_margin(12.)
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width()).max(paper_size.x * scale));
+                    ui.vertical_centered(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(paper_size * scale, egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 0., Color32::WHITE);
+                        if let Some(texture) = &self.texture {
+                            if let Ok([x, y, w, h]) = self.paper.page_rect(self.pages[self.page]) {
+                                let page = egui::Rect::from_min_size(
+                                    rect.min + vec2(x * rect.width(), y * rect.height()),
+                                    vec2(w * rect.width(), h * rect.height()),
+                                );
+                                ui.painter()
+                                    .with_clip_rect(rect.intersect(ui.clip_rect()))
+                                    .image(
+                                        texture.id(),
+                                        page,
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::pos2(1., 1.),
+                                        ),
+                                        Color32::WHITE,
+                                    );
+                            }
+                        } else {
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Preparing preview…",
+                                FontId::proportional(14.),
+                                Color32::DARK_GRAY,
+                            );
+                        }
+                        ui.painter().rect_stroke(
+                            rect,
+                            0.,
+                            Stroke::new(1_f32, theme::line()),
+                            egui::StrokeKind::Outside,
+                        );
+                    });
+                });
+            if let Some(error) = &self.error {
+                ui.colored_label(theme::danger(), error);
+                if ui.button("Retry preview").clicked() {
+                    self.error = None;
+                }
+            }
+            (settings, self.texture.is_some() && self.error.is_none())
+        });
         if matches!(action, Action::None) {
             self.render(ctx);
         }
@@ -274,5 +247,88 @@ impl Preview {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         action
+    }
+}
+
+// The dialog owns the decision. The Windows backend handles printer selection
+// and spooling only after the user requests them.
+fn dialog(
+    ctx: &egui::Context,
+    name: &str,
+    content: impl FnOnce(&mut egui::Ui) -> (bool, bool),
+) -> Action {
+    let mut action = Action::None;
+    let modal = egui::Modal::new(egui::Id::new("windows_print_preview"))
+        .backdrop_color(Color32::from_black_alpha(64))
+        .frame(ui::modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(ui::dialog_width(ctx, 780.));
+            ui::modal_close(ui, true);
+            ui.heading("Print preview");
+            ui.add(egui::Label::new(name).truncate());
+            let (settings, ready) = ui::dialog_body(ui, "print_preview_body", 760., content);
+            if settings {
+                action = Action::Settings;
+            }
+
+            ui::dialog_footer(ui, |ui| {
+                if ui
+                    .add_enabled(ready, ActionButton::new(Icon::Print, "Print").primary())
+                    .clicked()
+                {
+                    action = Action::Print;
+                }
+                if ui.button("Cancel").clicked() {
+                    action = Action::Cancel;
+                }
+            });
+        });
+    if modal.should_close() {
+        action = Action::Cancel;
+    }
+    action
+}
+
+#[cfg(test)]
+#[test]
+fn print_preview_requires_an_explicit_print_click() {
+    use crate::desktop::tests::{click_event, test_button_center};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    editing::install_annotation_font(&ctx);
+    ui::install_theme(&ctx);
+    let frame = |events, ready| {
+        let mut result = Action::None;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(720., 480.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                result = dialog(ctx, "Test.pdf", |ui| {
+                    ui.allocate_space(vec2(180., 900.));
+                    (false, ready)
+                });
+            },
+        );
+        (output, result)
+    };
+    for (label, ready, expected) in [
+        ("Close dialog", true, Action::Cancel),
+        ("Cancel", true, Action::Cancel),
+        ("Print", false, Action::None),
+        ("Print", true, Action::Print),
+    ] {
+        for _ in 0..4 {
+            frame(vec![], ready);
+        }
+        let pos = test_button_center(&frame(vec![], ready).0, label);
+        assert!(matches!(
+            frame(click_event(pos, true), ready).1,
+            Action::None
+        ));
+        let result = frame(click_event(pos, false), ready).1;
+        assert_eq!(result, expected, "{label}");
     }
 }

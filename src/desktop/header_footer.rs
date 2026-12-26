@@ -345,6 +345,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(620.);
+                ui::modal_close(ui, true);
                 ui.spacing_mut().item_spacing = vec2(8., 10.);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(40., 40.), egui::Sense::hover());
@@ -366,158 +367,167 @@ impl Viewer {
                         );
                     });
                 });
-                ui::section(ui, "Pages range", |ui| {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut dialog.all_pages, true, "All pages");
-                        ui.add_space(16.);
-                        ui.radio_value(&mut dialog.all_pages, false, "Pages from:");
-                        ui.add_enabled_ui(!dialog.all_pages, |ui| {
-                            ui.add(egui::DragValue::new(&mut dialog.from).range(1..=count));
-                            ui.label("to:");
-                            ui.add(egui::DragValue::new(&mut dialog.to).range(1..=count));
+                ui::dialog_scroll(ui, "header_footer_options", 760., 205., |ui| {
+                    ui::section(ui, "Pages range", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut dialog.all_pages, true, "All pages");
+                            ui.add_space(16.);
+                            ui.radio_value(&mut dialog.all_pages, false, "Pages from:");
+                            ui.add_enabled_ui(!dialog.all_pages, |ui| {
+                                ui.add(egui::DragValue::new(&mut dialog.from).range(1..=count));
+                                ui.label("to:");
+                                ui.add(egui::DragValue::new(&mut dialog.to).range(1..=count));
+                            });
+                            dialog.to = dialog.to.max(dialog.from);
                         });
-                        dialog.to = dialog.to.max(dialog.from);
                     });
-                });
-                match dialog.stamp.kind {
-                    Kind::Text => ui::section(ui, "Text", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut dialog.stamp.template)
-                                    .id(egui::Id::new("header_footer_text"))
-                                    .hint_text("Enter text")
-                                    .char_limit(500)
-                                    .margin(ui::FIELD_MARGIN)
-                                    .desired_width(ui.available_width() - 175.),
-                            );
-                            let recent = ui
-                                .add(
-                                    ActionButton::new(Icon::History, "Recent text")
-                                        .compact()
-                                        .dropdown(),
-                                )
-                                .on_hover_text("Recently used text");
-                            egui::Popup::menu(&recent).show(|ui| {
-                                ui.set_min_width(260.);
-                                if history.is_empty() {
-                                    ui.label(
-                                        RichText::new("No recent text yet").color(theme::muted()),
-                                    );
-                                }
-                                for text in &history {
-                                    if ui.add(egui::Button::new(text).truncate()).clicked() {
-                                        dialog.stamp.template = text.clone();
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            let field = ui
-                                .add(ActionButton::new(Icon::Plus, "Field").dropdown())
-                                .on_hover_text(
-                                    "Insert a page number, page count, date or file name",
+                    match dialog.stamp.kind {
+                        Kind::Text => ui::section(ui, "Text", |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut dialog.stamp.template)
+                                        .id(egui::Id::new("header_footer_text"))
+                                        .hint_text("Enter text")
+                                        .char_limit(500)
+                                        .margin(ui::FIELD_MARGIN)
+                                        .desired_width(ui.available_width() - 175.),
                                 );
-                            egui::Popup::menu(&field).show(|ui| {
-                                for (label, token) in FIELDS {
-                                    if ui.button(label).clicked() {
-                                        dialog.stamp.template.push_str(token);
-                                        ui.close();
+                                let recent = ui
+                                    .add(
+                                        ActionButton::new(Icon::History, "Recent text")
+                                            .compact()
+                                            .dropdown(),
+                                    )
+                                    .on_hover_text("Recently used text");
+                                egui::Popup::menu(&recent).show(|ui| {
+                                    ui.set_min_width(260.);
+                                    if history.is_empty() {
+                                        ui.label(
+                                            RichText::new("No recent text yet")
+                                                .color(theme::muted()),
+                                        );
                                     }
-                                }
-                            });
-                        });
-                    }),
-                    Kind::PageNumber => ui::section(ui, "Format", |ui| {
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt("page_number_format")
-                                .width(200.)
-                                .selected_text(FORMATS[dialog.format].0)
-                                .show_ui(ui, |ui| {
-                                    for (i, (label, _)) in FORMATS.iter().enumerate() {
-                                        ui.selectable_value(&mut dialog.format, i, *label);
+                                    for text in &history {
+                                        if ui.add(egui::Button::new(text).truncate()).clicked() {
+                                            dialog.stamp.template = text.clone();
+                                            ui.close();
+                                        }
                                     }
                                 });
-                            ui.add_space(12.);
-                            ui.label("Start at");
-                            ui.add(
-                                egui::DragValue::new(&mut dialog.stamp.start).range(0..=999_999),
-                            );
-                        });
-                        dialog.stamp.template = FORMATS[dialog.format].1.into();
-                    }),
-                    Kind::Bates => ui::section(ui, "Bates number", |ui| {
-                        egui::Grid::new("bates_grid")
-                            .num_columns(4)
-                            .spacing(vec2(10., 8.))
-                            .show(ui, |ui| {
-                                ui.label("Prefix");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut dialog.prefix)
-                                        .char_limit(60)
-                                        .desired_width(150.),
-                                );
-                                ui.label("Suffix");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut dialog.suffix)
-                                        .char_limit(60)
-                                        .desired_width(150.),
-                                );
-                                ui.end_row();
+                                let field = ui
+                                    .add(ActionButton::new(Icon::Plus, "Field").dropdown())
+                                    .on_hover_text(
+                                        "Insert a page number, page count, date or file name",
+                                    );
+                                egui::Popup::menu(&field).show(|ui| {
+                                    for (label, token) in FIELDS {
+                                        if ui.button(label).clicked() {
+                                            dialog.stamp.template.push_str(token);
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                        }),
+                        Kind::PageNumber => ui::section(ui, "Format", |ui| {
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("page_number_format")
+                                    .width(200.)
+                                    .selected_text(FORMATS[dialog.format].0)
+                                    .show_ui(ui, |ui| {
+                                        for (i, (label, _)) in FORMATS.iter().enumerate() {
+                                            ui.selectable_value(&mut dialog.format, i, *label);
+                                        }
+                                    });
+                                ui.add_space(12.);
                                 ui.label("Start at");
                                 ui.add(
                                     egui::DragValue::new(&mut dialog.stamp.start)
-                                        .range(0..=999_999_999),
+                                        .range(0..=999_999),
                                 );
-                                ui.label("Digits");
-                                ui.add(
-                                    egui::DragValue::new(&mut dialog.stamp.digits).range(1..=12),
-                                );
-                                ui.end_row();
                             });
-                        dialog.stamp.template = format!(
-                            "{}{{bates}}{}",
-                            dialog.prefix.replace('{', "(").replace('}', ")"),
-                            dialog.suffix.replace('{', "(").replace('}', ")")
-                        );
-                    }),
-                }
-                dialog.stamp.pages =
-                    (!dialog.all_pages).then_some((dialog.from - 1, dialog.to - 1));
-                ui::section(ui, "Layout and font options", |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(250.);
-                            preview(ui, tab, dialog);
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        dialog.preview > 0,
-                                        ActionButton::new(Icon::Left, "Previous page").compact(),
-                                    )
-                                    .clicked()
-                                {
-                                    dialog.preview -= 1;
-                                }
-                                ui.add_sized(
-                                    vec2(160., 28.),
-                                    egui::Label::new(
-                                        RichText::new(format!("{} of {count}", dialog.preview + 1))
+                            dialog.stamp.template = FORMATS[dialog.format].1.into();
+                        }),
+                        Kind::Bates => ui::section(ui, "Bates number", |ui| {
+                            egui::Grid::new("bates_grid")
+                                .num_columns(4)
+                                .spacing(vec2(10., 8.))
+                                .show(ui, |ui| {
+                                    ui.label("Prefix");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut dialog.prefix)
+                                            .char_limit(60)
+                                            .desired_width(150.),
+                                    );
+                                    ui.label("Suffix");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut dialog.suffix)
+                                            .char_limit(60)
+                                            .desired_width(150.),
+                                    );
+                                    ui.end_row();
+                                    ui.label("Start at");
+                                    ui.add(
+                                        egui::DragValue::new(&mut dialog.stamp.start)
+                                            .range(0..=999_999_999),
+                                    );
+                                    ui.label("Digits");
+                                    ui.add(
+                                        egui::DragValue::new(&mut dialog.stamp.digits)
+                                            .range(1..=12),
+                                    );
+                                    ui.end_row();
+                                });
+                            dialog.stamp.template = format!(
+                                "{}{{bates}}{}",
+                                dialog.prefix.replace('{', "(").replace('}', ")"),
+                                dialog.suffix.replace('{', "(").replace('}', ")")
+                            );
+                        }),
+                    }
+                    dialog.stamp.pages =
+                        (!dialog.all_pages).then_some((dialog.from - 1, dialog.to - 1));
+                    ui::section(ui, "Layout and font options", |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(250.);
+                                preview(ui, tab, dialog);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            dialog.preview > 0,
+                                            ActionButton::new(Icon::Left, "Previous page")
+                                                .compact(),
+                                        )
+                                        .clicked()
+                                    {
+                                        dialog.preview -= 1;
+                                    }
+                                    ui.add_sized(
+                                        vec2(160., 28.),
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} of {count}",
+                                                dialog.preview + 1
+                                            ))
                                             .color(theme::ink()),
-                                    ),
-                                );
-                                if ui
-                                    .add_enabled(
-                                        dialog.preview + 1 < count,
-                                        ActionButton::new(Icon::Right, "Next page").compact(),
-                                    )
-                                    .clicked()
-                                {
-                                    dialog.preview += 1;
-                                }
+                                        ),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            dialog.preview + 1 < count,
+                                            ActionButton::new(Icon::Right, "Next page").compact(),
+                                        )
+                                        .clicked()
+                                    {
+                                        dialog.preview += 1;
+                                    }
+                                });
                             });
-                        });
-                        ui.add_space(12.);
-                        ui.vertical(|ui| {
-                            options(ui, &mut dialog.stamp);
+                            ui.add_space(12.);
+                            ui.vertical(|ui| {
+                                options(ui, &mut dialog.stamp);
+                            });
                         });
                     });
                 });
@@ -537,7 +547,7 @@ impl Viewer {
                     });
                 });
             });
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             close = true;
         }
         if apply {

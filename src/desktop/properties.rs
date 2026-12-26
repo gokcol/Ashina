@@ -77,8 +77,9 @@ impl Viewer {
         let modal = egui::Modal::new(egui::Id::new("document_properties"))
             .frame(ui::modal_frame()).show(ctx, |ui| {
                 ui.set_width(ui::dialog_width(ctx, 560.));
+                ui::modal_close(ui, true);
                 ui.heading("Document Properties");
-                ui.label(tab.name());
+                ui.add(egui::Label::new(tab.name()).truncate());
                 ui.separator();
                 egui::ScrollArea::vertical().max_height((ctx.content_rect().height()-220.).max(180.)).show(ui, |ui| {
                     if let Some(p) = &draft.properties {
@@ -137,7 +138,7 @@ impl Viewer {
                 return;
             }
         }
-        if !close && !modal.should_close() {
+        if !close && !ui::cancelled(&modal) {
             self.document_properties = Some(draft);
         }
     }

@@ -360,6 +360,7 @@ pub(super) enum Edit {
 }
 pub(super) enum AfterText {
     Save(u64, super::save::Intent),
+    SaveBatch(super::save::Purpose),
     Close(Option<u64>),
     Undo(u64, usize),
     PasteImage(u64, clipboard::Clip),
@@ -524,6 +525,16 @@ impl ContentState {
             .as_ref()
             .is_some_and(|target| target.source.0 == tab)
     }
+
+    /// A completed move may be waiting for a fresh selection without any
+    /// further changes. Only additional arrow presses need a save/close guard.
+    pub(super) fn queued_image_move(&self) -> Option<u64> {
+        self.image_reselect
+            .as_ref()
+            .filter(|_| self.image_nudge_delta != [0.; 2])
+            .map(|target| target.source.0)
+    }
+
     pub(super) fn queue_image_nudge(&mut self, tab: u64, delta: [f32; 2]) {
         if self.image_nudge_pending(tab) {
             self.image_nudge_delta[0] += delta[0];
@@ -1547,6 +1558,7 @@ impl Viewer {
                         self.save_dialog(ctx);
                     }
                 }
+                AfterText::SaveBatch(purpose) => self.begin_save_batch(purpose, ctx),
                 AfterText::Close(id) => self.request_close(id, ctx),
                 AfterText::Undo(id, page) => self.undo_finished_text(id, page, ctx),
                 AfterText::PasteImage(id, clip) => self.paste_after_text(ctx, id, clip),
@@ -2878,6 +2890,7 @@ impl Viewer {
                         ui.add_space(16.);
                         ui.separator();
                         ui.add_space(8.);
+                        if ui.add_enabled(ready, ActionButton::new(Icon::Check, "Document health…")).clicked() { action = "document_health"; }
                         if ui.add_enabled(ready, ActionButton::new(Icon::Shield, "Prepare for sharing…")).clicked() { action = "sharing"; }
                         ui.add_space(8.);
                         ui.collapsing("More PDF tools", |ui| {
@@ -2904,6 +2917,7 @@ impl Viewer {
                 });
             });
         match action {
+            "document_health" => self.open_health(ctx),
             "sharing" => self.request_sharing(),
             "shrink" => self.request_shrink(),
             "ocr" => self.request_ocr(),
@@ -3296,6 +3310,7 @@ impl Viewer {
                         self.save_dialog(ctx);
                     }
                 }
+                AfterText::SaveBatch(purpose) => self.begin_save_batch(purpose, ctx),
                 AfterText::Close(id) => self.request_close(id, ctx),
                 AfterText::Undo(id, page) => self.undo_finished_text(id, page, ctx),
                 AfterText::PasteImage(id, clip) => self.paste_after_text(ctx, id, clip),
@@ -10716,6 +10731,12 @@ mod tests {
         let (mut app, ctx, source) = keyboard_fixture();
         let png = clipboard::png(2, 2, &[20, 70, 200, 255].repeat(4)).unwrap();
         let source = content::add_image(&source, 1, [100., 200., 180., 250.], &png).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Arrows.pdf");
+        std::fs::write(&path, &source).unwrap();
+        app.tabs[0].path = path.clone();
+        app.tabs[0].has_destination = true;
+        app.tabs[0].disk_fingerprint = Some(mypdf_milestone0::file_save::fingerprint(&source));
         app.tabs[0].session = Some(mypdf_milestone0::annotations::Session::new(
             source.clone().into(),
             vec![],
@@ -10735,6 +10756,7 @@ mod tests {
         app.content.selected = Some(0);
         assert!(app.nudge_content_selection(&ctx, [1., 0.]));
         assert!(app.content.busy);
+        assert_eq!(app.content.queued_image_move(), None);
         let press = |key, modifiers| egui::Event::Key {
             key,
             physical_key: None,
@@ -10786,6 +10808,20 @@ mod tests {
         }
         assert!(!app.content.busy);
         assert_eq!(app.content.image_nudge_delta, [2., 10.]);
+        // Inspection finished, but the document is still reloading. Committing
+        // or closing now would silently lose all except the first key press.
+        assert_eq!(app.content.queued_image_move(), Some(key.0));
+        assert!(app.pending_document_edits(&app.tabs[0]));
+        assert!(!app.unfinished_edit(Some(key.0 + 1)));
+        app.begin_save_batch(save::Purpose::All, &ctx);
+        assert!(app.save_batch.is_none() && app.saving_tab.is_none());
+        app.request_close(Some(key.0), &ctx);
+        app.request_close(None, &ctx);
+        assert!(app.close_intent.is_none() && !app.exit_approved && app.tabs.len() == 1);
+        assert!(app.can_compare_saved());
+        app.compare_last_saved(&ctx);
+        assert!(app.comparison.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), source);
         let _ = ctx.run(
             egui::RawInput {
                 events: vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)],
@@ -10810,6 +10846,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(app.content.selected, Some(0));
+        assert_eq!(app.content.queued_image_move(), None);
+        assert!(!app.pending_document_edits(&app.tabs[0]));
         let session = app.tabs[0].session.as_mut().unwrap();
         let images = content::images(&session.source, 1).unwrap();
         assert!(

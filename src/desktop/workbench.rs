@@ -343,6 +343,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Reopen Closed Tab", "reopen_closed", "restore tab document"),
     ("Save", "save", "file document pdf"),
     ("Save As…", "save_as", "file document pdf copy rename"),
+    ("Save All", "save_all", "files documents tabs changes"),
     ("Print…", "print", "printer paper document pdf"),
     ("Find in PDF", "find", "search document text"),
     ("Quick Sign", "sign_quick", "default signature certificate"),
@@ -350,6 +351,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Manage signatures…",
         "sign_manage",
         "manage signs signatures ink handwritten digital ID certificate rename delete default",
+    ),
+    (
+        "Document health…",
+        "document_health",
+        "check preflight required fields hidden attachments fonts overflow before sharing or signing",
     ),
     (
         "Document Properties",
@@ -466,6 +472,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Pages per sheet", "nup", "thumbnail handout print"),
     ("Reduce file size", "shrink", "compress"),
     ("Compare documents", "compare", "difference versions"),
+    (
+        "Compare with Last Saved",
+        "compare_saved",
+        "changes difference previous version",
+    ),
     ("Document recovery", "recovery", "autosave backup"),
     ("Fit width", "fit_width", "zoom"),
     ("Zen mode", "zen", "fullscreen reading"),
@@ -566,6 +577,10 @@ impl Viewer {
         match action {
             "insert_files" => {
                 self.pick_insert_files(ctx, None, false);
+                return true;
+            }
+            "document_health" => {
+                self.open_health(ctx);
                 return true;
             }
             "document_properties" => {
@@ -755,6 +770,12 @@ impl Viewer {
         }
         true
     }
+    #[cfg(test)]
+    pub(super) fn preview_crop_dialog(&mut self, ctx: &egui::Context) {
+        self.start_crop(ctx);
+        self.workbench.crop.as_mut().unwrap().on_page = false;
+    }
+
     fn start_crop(&mut self, ctx: &egui::Context) {
         let t = &self.tabs[self.active];
         let s = t.session.as_ref().unwrap();
@@ -914,10 +935,19 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(550.);
+                ui::modal_close(ui, true);
                 ui.heading("Crop image");
                 ui.weak("Drag a corner to frame the image. Original pixels are kept.");
                 ui.add_space(12.);
-                let max = vec2(530., (ctx.content_rect().height() - 260.).clamp(160., 420.));
+                let reserve = if ui::control_height() > 32. {
+                    360.
+                } else {
+                    310.
+                };
+                let max = vec2(
+                    530.,
+                    (ctx.content_rect().height() - reserve).clamp(110., 420.),
+                );
                 let scale = (max.x / d.pixels[0]).min(max.y / d.pixels[1]);
                 let size = vec2(d.pixels[0], d.pixels[1]) * scale;
                 let (canvas, _) =
@@ -1036,7 +1066,8 @@ impl Viewer {
                     }
                 });
                 if let Some(e) = &d.error {
-                    ui.colored_label(theme::danger(), e);
+                    ui.add(egui::Label::new(RichText::new(e).color(theme::danger())).truncate())
+                        .on_hover_text(e);
                 }
                 if !valid {
                     ui.weak("The document changed. Cancel and open Crop again.");
@@ -1067,7 +1098,7 @@ impl Viewer {
                 }
                 Err(e) => self.status = Some((e.to_string(), true)),
             }
-        } else if cancel || modal.should_close() {
+        } else if cancel || ui::cancelled(&modal) {
             self.workbench.crop = None;
         }
     }
@@ -1092,6 +1123,7 @@ impl Viewer {
             .frame(ui::modal_frame().inner_margin(18))
             .show(ctx, |ui| {
                 ui.set_width(width);
+                ui::modal_close(ui, true);
                 let top = ui.cursor().top();
                 ui.heading("Repeat on pages");
                 ui.label("Select destination pages. The source page is skipped.");
@@ -1368,7 +1400,7 @@ impl Viewer {
                 Err(e) => self.status = Some((e.to_string(), true)),
             }
             self.workbench.repeat = None;
-        } else if cancel || modal.should_close() {
+        } else if cancel || ui::cancelled(&modal) {
             self.workbench.repeat = None;
         }
     }
@@ -1379,35 +1411,36 @@ impl Viewer {
         let mut open = true;
         let mut target = None;
         let text_open = self.content.pending_text().is_some();
-        egui::Window::new("Document history")
+        let window = ui::window(ctx, "Document history")
             .open(&mut open)
-            .default_width(300.)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                ui.weak("Choose a state to undo or redo. New edits replace later history.");
-                if text_open {
-                    ui.weak("Finish the on-page text edit before changing document history.");
-                }
-                if let Some(s) = self.tabs.get(self.active).and_then(|t| t.session.as_ref()) {
-                    let (cursor, labels) = s.history();
-                    egui::ScrollArea::vertical()
-                        .max_height(360.)
-                        .show(ui, |ui| {
-                            for (i, label) in labels.iter().enumerate() {
-                                if ui
-                                    .add_enabled(
-                                        !text_open,
-                                        egui::Button::new(format!("{i:02}  {label}"))
-                                            .selected(i == cursor),
-                                    )
-                                    .clicked()
-                                {
-                                    target = Some(i);
-                                }
+            .default_size(vec2(320., 340.))
+            .min_width(250.)
+            .collapsible(false);
+        panels::utility(ctx, "history", window, |ui| {
+            ui.weak("Choose a state to undo or redo. New edits replace later history.");
+            if text_open {
+                ui.weak("Finish the on-page text edit before changing document history.");
+            }
+            if let Some(s) = self.tabs.get(self.active).and_then(|t| t.session.as_ref()) {
+                let (cursor, labels) = s.history();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, label) in labels.iter().enumerate() {
+                            if ui
+                                .add_enabled(
+                                    !text_open,
+                                    egui::Button::new(format!("{i:02}  {label}"))
+                                        .selected(i == cursor),
+                                )
+                                .clicked()
+                            {
+                                target = Some(i);
                             }
-                        });
-                }
-            });
+                        }
+                    });
+            }
+        });
         self.workbench.history = open;
         if let Some(target) = target
             && let Some(t) = self.tabs.get_mut(self.active)
@@ -1427,8 +1460,12 @@ impl Viewer {
             | "automations" | "scripts" | "script_editor" => true,
             "record_workflow" if self.productivity.recording() => true,
             "sign_manage" => !self.digital.busy,
+            "save_all" => {
+                self.saving_tab.is_none() && self.tabs.iter().any(|t| self.document_needs_save(t))
+            }
             _ if self.home.visible || self.tabs.get(self.active).is_none() => false,
             "save" | "save_as" => self.can_save_document(),
+            "compare_saved" => self.can_compare_saved(),
             "sign_quick" => !self.digital.busy,
             _ => true,
         }
@@ -1917,6 +1954,35 @@ mod tests {
         }
     }
     #[test]
+    fn repeat_dialog_can_close_without_repeating_artwork() {
+        let (mut app, ctx) = repeat_fixture();
+        let size = vec2(720., 480.);
+        let revision = app.tabs[0].session.as_ref().unwrap().revision();
+        for label in ["Close dialog", "Cancel", "Escape"] {
+            if label == "Escape" {
+                repeat_frame(&mut app, &ctx, size, vec![]);
+                repeat_frame(&mut app, &ctx, size, vec![]);
+                repeat_frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            } else {
+                repeat_click(&mut app, &ctx, size, label);
+            }
+            assert!(app.workbench.repeat.is_none(), "{label}");
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+            app.workbench_action("repeat_objects", &ctx);
+        }
+    }
+    #[test]
     fn repeat_dialog_stays_inside_small_windows_and_loads_visible_full_pages() {
         let (mut app, ctx) = repeat_fixture();
         for size in [vec2(1200., 820.), vec2(800., 600.), vec2(480., 420.)] {
@@ -1925,6 +1991,7 @@ mod tests {
                 "Select all",
                 "Clear",
                 "Repeat on page 1",
+                "Close dialog",
                 "Cancel",
                 "Add 51 copies",
             ] {

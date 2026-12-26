@@ -191,7 +191,7 @@ impl Viewer {
         let mut close = false;
         let mut save = false;
         let width = (ctx.content_rect().width() - 72.).clamp(280., 560.);
-        let max_height = (ctx.content_rect().height() - 320.).clamp(80., 460.);
+
         let modal = egui::Modal::new(egui::Id::new("collection_manager"))
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
@@ -265,9 +265,12 @@ impl Viewer {
                 let reorder = draft.query.is_empty() && draft.filter == 0;
                 let query = draft.query.to_lowercase();
                 let mut movement = None;
+                let header = ui.cursor().top() - ui.min_rect().top();
+                let reserve = if reorder { 135. } else { 165. } + ui::control_height();
                 egui::ScrollArea::vertical()
                     .id_salt("collection_rows")
-                    .max_height(max_height)
+                    .max_height((ctx.content_rect().height() - header - reserve).clamp(52., 460.))
+                    .min_scrolled_height(48.)
                     .show(ui, |ui| {
                         let mut shown = 0;
                         for (index, item) in entries.iter().enumerate() {
@@ -425,7 +428,7 @@ impl Viewer {
                     });
                 });
             });
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             close = true;
         }
         if save {

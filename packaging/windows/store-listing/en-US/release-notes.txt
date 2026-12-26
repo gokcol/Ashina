@@ -1,6 +1,7 @@
-Ashina 3.8.5
+Ashina 3.8.6
 
-• Choose Fit width in the bottom zoom menu to keep the current page in view when you switch to Edit or open, close or resize a docked panel. Manual zoom stays at your chosen level.
-• The zoom menu uses the space above the bottom bar to show all eight options when they fit. The duplicate Fit to Width button is gone from the top toolbar.
-• Start a document from Open → New Blank PDF or use Ctrl+N on Windows and ⌘N on Mac.
-• Drag the Home icon to move the window outside full screen. Click or tap it to open Home. Drag a document tab to reorder it.
+• Save All updates edited PDFs. When closing several documents, choose which changes to save in one place.
+• Compare your current PDF with its last saved version and preview recovery copies before opening them.
+• Search the current document, the current tab group or all open PDFs from the same search panel.
+• Use Document health to review potential issues before signing or sharing. Jump to a flagged page to inspect it.
+• Dialog buttons stay within reach on smaller screens. Review comments, document history and text windows remember their placement.

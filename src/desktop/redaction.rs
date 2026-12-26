@@ -383,6 +383,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(400.);
+                ui::modal_close(ui, true);
                 ui.spacing_mut().item_spacing.y = 10.;
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(40., 40.), egui::Sense::hover());

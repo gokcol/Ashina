@@ -107,6 +107,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(620.);
+                ui::modal_close(ui, true);
                 // Slider tracks stand out from the dialog's own background.
                 ui.visuals_mut().widgets.inactive.bg_fill = theme::track();
                 ui::title(ui, "Watermark", 17.);
@@ -116,120 +117,122 @@ impl Viewer {
                         .color(theme::muted()),
                 );
                 ui.add_space(8.);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(250.);
-                        preview(ui, tab, draft);
-                        ui.horizontal(|ui| {
-                            if ui.add_enabled(draft.preview > 0, ActionButton::new(Icon::Left, "Previous page").compact()).clicked() {
-                                draft.preview -= 1;
-                            }
-                            ui.label(RichText::new(format!("Page {} of {count}", draft.preview + 1)).size(11.5).color(theme::muted()));
-                            if ui.add_enabled(draft.preview + 1 < count, ActionButton::new(Icon::Right, "Next page").compact()).clicked() {
-                                draft.preview += 1;
-                            }
+                ui::dialog_scroll(ui, "watermark_options", 630., 200., |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(250.);
+                            preview(ui, tab, draft);
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(draft.preview > 0, ActionButton::new(Icon::Left, "Previous page").compact()).clicked() {
+                                    draft.preview -= 1;
+                                }
+                                ui.label(RichText::new(format!("Page {} of {count}", draft.preview + 1)).size(11.5).color(theme::muted()));
+                                if ui.add_enabled(draft.preview + 1 < count, ActionButton::new(Icon::Right, "Next page").compact()).clicked() {
+                                    draft.preview += 1;
+                                }
+                            });
                         });
-                    });
-                    ui.add_space(12.);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 9.;
-                        let current = if draft.text_mode { 0 } else { 1 };
-                        if let Some(i) = ui::segmented(ui, &["Text", "Picture"], current) {
-                            draft.text_mode = i == 0;
-                        }
-                        if draft.text_mode {
-                            focus |= ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut draft.text)
-                                        .margin(ui::FIELD_MARGIN)
-                                        .desired_width(f32::INFINITY)
-                                        .char_limit(200),
-                                )
-                                .has_focus();
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(6., 6.);
-                                for preset in PRESETS {
-                                    if ui.selectable_label(draft.text == preset, preset).clicked() {
-                                        draft.text = preset.into();
+                        ui.add_space(12.);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 9.;
+                            let current = if draft.text_mode { 0 } else { 1 };
+                            if let Some(i) = ui::segmented(ui, &["Text", "Picture"], current) {
+                                draft.text_mode = i == 0;
+                            }
+                            if draft.text_mode {
+                                focus |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut draft.text)
+                                            .margin(ui::FIELD_MARGIN)
+                                            .desired_width(f32::INFINITY)
+                                            .char_limit(200),
+                                    )
+                                    .has_focus();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6., 6.);
+                                    for preset in PRESETS {
+                                        if ui.selectable_label(draft.text == preset, preset).clicked() {
+                                            draft.text = preset.into();
+                                        }
                                     }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Color").color(theme::muted()));
-                                for (color, name) in COLORS {
-                                    let (r, response) = ui.allocate_exact_size(vec2(22., 22.), egui::Sense::click());
-                                    let fill = Color32::from_rgb((color[0] * 255.) as u8, (color[1] * 255.) as u8, (color[2] * 255.) as u8);
-                                    ui.painter().circle_filled(r.center(), 9., fill);
-                                    if draft.color == color {
-                                        ui.painter().circle_stroke(r.center(), 11., Stroke::new(2., theme::accent()));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Color").color(theme::muted()));
+                                    for (color, name) in COLORS {
+                                        let (r, response) = ui.allocate_exact_size(vec2(22., 22.), egui::Sense::click());
+                                        let fill = Color32::from_rgb((color[0] * 255.) as u8, (color[1] * 255.) as u8, (color[2] * 255.) as u8);
+                                        ui.painter().circle_filled(r.center(), 9., fill);
+                                        if draft.color == color {
+                                            ui.painter().circle_stroke(r.center(), 11., Stroke::new(2., theme::accent()));
+                                        }
+                                        if response.on_hover_text(name).clicked() {
+                                            draft.color = color;
+                                        }
                                     }
-                                    if response.on_hover_text(name).clicked() {
-                                        draft.color = color;
+                                    ui::color_swatch_sized(ui, &mut draft.color, "Custom color", vec2(22., 22.));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut draft.fit, "Fit across the page");
+                                    if !draft.fit {
+                                        ui::numeric_value(ui, egui::DragValue::new(&mut draft.size).range(6.0..=300.0).suffix(" pt"));
                                     }
+                                });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    choose = ui.add(ActionButton::new(Icon::Import, "Choose picture…")).clicked();
+                                    if let Some((name, ..)) = &draft.picture {
+                                        ui.label(RichText::new(name).size(12.).color(theme::muted()));
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Width").color(theme::muted()));
+                                    let mut percent = draft.width * 100.;
+                                    if ui::numeric_slider(ui, egui::Slider::new(&mut percent, 10.0..=100.0).suffix(" % of the page")).changed() {
+                                        draft.width = percent / 100.;
+                                    }
+                                });
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Opacity").color(theme::muted()));
+                                let mut percent = draft.opacity * 100.;
+                                if ui::numeric_slider(ui, egui::Slider::new(&mut percent, 5.0..=100.0).suffix(" %")).changed() {
+                                    draft.opacity = percent / 100.;
                                 }
-                                ui::color_swatch_sized(ui, &mut draft.color, "Custom color", vec2(22., 22.));
                             });
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut draft.fit, "Fit across the page");
-                                if !draft.fit {
-                                    ui::numeric_value(ui, egui::DragValue::new(&mut draft.size).range(6.0..=300.0).suffix(" pt"));
+                                ui.label(RichText::new("Angle").color(theme::muted()));
+                                let angles = [45., 0., 90., -45.];
+                                let current = angles.iter().position(|a| *a == draft.angle).unwrap_or(usize::MAX);
+                                if let Some(i) = ui::segmented(ui, &["45°", "0°", "90°", "−45°"], current) {
+                                    draft.angle = angles[i];
                                 }
+                                ui::numeric_value(ui, egui::DragValue::new(&mut draft.angle).range(-180.0..=180.0).suffix("°"));
                             });
-                        } else {
+                            let current = if draft.behind { 1 } else { 0 };
+                            if let Some(i) = ui::segmented(ui, &["In front of the page", "Behind the page"], current) {
+                                draft.behind = i == 1;
+                            }
+                            if draft.behind {
+                                ui.label(
+                                    RichText::new("Behind keeps the page's text crisp, but scans and full-page pictures hide it.")
+                                        .size(11.5)
+                                        .color(theme::muted()),
+                                );
+                            }
                             ui.horizontal(|ui| {
-                                choose = ui.add(ActionButton::new(Icon::Import, "Choose picture…")).clicked();
-                                if let Some((name, ..)) = &draft.picture {
-                                    ui.label(RichText::new(name).size(12.).color(theme::muted()));
+                                ui.checkbox(&mut draft.all_pages, "All pages");
+                                if !draft.all_pages {
+                                    ui.label(RichText::new("Pages").color(theme::muted()));
+                                    ui::numeric_value(ui, egui::DragValue::new(&mut draft.from).range(1..=count));
+                                    ui.label("to");
+                                    ui::numeric_value(ui, egui::DragValue::new(&mut draft.to).range(1..=count));
+                                    draft.to = draft.to.max(draft.from);
                                 }
                             });
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Width").color(theme::muted()));
-                                let mut percent = draft.width * 100.;
-                                if ui::numeric_slider(ui, egui::Slider::new(&mut percent, 10.0..=100.0).suffix(" % of the page")).changed() {
-                                    draft.width = percent / 100.;
-                                }
-                            });
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Opacity").color(theme::muted()));
-                            let mut percent = draft.opacity * 100.;
-                            if ui::numeric_slider(ui, egui::Slider::new(&mut percent, 5.0..=100.0).suffix(" %")).changed() {
-                                draft.opacity = percent / 100.;
+                            if let Some(e) = &draft.error {
+                                ui::callout(ui, ui::Tone::Danger, e);
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Angle").color(theme::muted()));
-                            let angles = [45., 0., 90., -45.];
-                            let current = angles.iter().position(|a| *a == draft.angle).unwrap_or(usize::MAX);
-                            if let Some(i) = ui::segmented(ui, &["45°", "0°", "90°", "−45°"], current) {
-                                draft.angle = angles[i];
-                            }
-                            ui::numeric_value(ui, egui::DragValue::new(&mut draft.angle).range(-180.0..=180.0).suffix("°"));
-                        });
-                        let current = if draft.behind { 1 } else { 0 };
-                        if let Some(i) = ui::segmented(ui, &["In front of the page", "Behind the page"], current) {
-                            draft.behind = i == 1;
-                        }
-                        if draft.behind {
-                            ui.label(
-                                RichText::new("Behind keeps the page's text crisp, but scans and full-page pictures hide it.")
-                                    .size(11.5)
-                                    .color(theme::muted()),
-                            );
-                        }
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut draft.all_pages, "All pages");
-                            if !draft.all_pages {
-                                ui.label(RichText::new("Pages").color(theme::muted()));
-                                ui::numeric_value(ui, egui::DragValue::new(&mut draft.from).range(1..=count));
-                                ui.label("to");
-                                ui::numeric_value(ui, egui::DragValue::new(&mut draft.to).range(1..=count));
-                                draft.to = draft.to.max(draft.from);
-                            }
-                        });
-                        if let Some(e) = &draft.error {
-                            ui::callout(ui, ui::Tone::Danger, e);
-                        }
                     });
                 });
                 ui.add_space(12.);
@@ -255,7 +258,7 @@ impl Viewer {
                 });
             });
         self.editor.text_editing |= focus;
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             cancel = true;
         }
         if choose

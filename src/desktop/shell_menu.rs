@@ -178,7 +178,7 @@ impl Viewer {
         }
     }
 
-    fn activate_shell_tab(&mut self, index: usize) {
+    pub(super) fn activate_shell_tab(&mut self, index: usize) {
         self.switch_group(self.tabs[index].document_group);
         self.active = index;
         self.home.visible = false;

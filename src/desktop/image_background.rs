@@ -144,26 +144,29 @@ impl Viewer {
         let mut cancel = false;
         let modal=egui::Modal::new(egui::Id::new("remove_image_background")).frame(ui::modal_frame()).show(ctx,|ui| {
             ui.set_width(470.);
+            ui::modal_close(ui, true);
             ui.heading("Remove background");
-            ui.label("Make a paper or solid-color background transparent.");
-            ui.add_space(12.);
-            let (rect,_)=ui.allocate_exact_size(vec2(ui.available_width(),240.),egui::Sense::hover());
-            let painter=ui.painter().with_clip_rect(rect);
-            for y in 0..20 { for x in 0..40 {
-                let square=Rect::from_min_size(rect.min+vec2(x as f32*12.,y as f32*12.),vec2(12.,12.)).intersect(rect);
-                painter.rect_filled(square,0.,if (x+y)%2==0 {Color32::from_gray(230)} else {Color32::WHITE});
-            }}
-            if let Some((_,texture))=&draft.preview {
-                let scale=(rect.width()/texture.size_vec2().x).min(rect.height()/texture.size_vec2().y);
-                painter.image(texture.id(),Rect::from_center_size(rect.center(),texture.size_vec2()*scale),Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),Color32::WHITE);
-            }
-            ui.horizontal(|ui| { ui.label("Background color"); ui::color_swatch_srgb(ui, &mut draft.options.color, "Background color"); });
-            ui::numeric_slider(ui, egui::Slider::new(&mut draft.options.tolerance,0..=120).text("Tolerance"));
-            ui::numeric_slider(ui, egui::Slider::new(&mut draft.options.feather,0..=64).text("Soft edges"));
-            ui.checkbox(&mut draft.options.edges_only,"Only remove background connected to an edge").on_hover_text("Preserves matching areas enclosed inside the image. Turn off for paper inside loops in a signature.");
-            ui.weak("Best for scans, signatures, and images with a solid background.");
-            if draft.busy || draft.dirty { ui.horizontal(|ui| {ui.spinner(); ui.label("Updating preview…");}); }
-            if let Some(error)=&draft.error { ui.colored_label(theme::danger(),error); }
+            ui::dialog_scroll(ui, "background_options", 600., 185., |ui| {
+                ui.label("Make a paper or solid-color background transparent.");
+                ui.add_space(12.);
+                let (rect,_)=ui.allocate_exact_size(vec2(ui.available_width(),(ctx.content_rect().height()-460.).clamp(120.,240.)),egui::Sense::hover());
+                let painter=ui.painter().with_clip_rect(rect);
+                for y in 0..20 { for x in 0..40 {
+                    let square=Rect::from_min_size(rect.min+vec2(x as f32*12.,y as f32*12.),vec2(12.,12.)).intersect(rect);
+                    painter.rect_filled(square,0.,if (x+y)%2==0 {Color32::from_gray(230)} else {Color32::WHITE});
+                }}
+                if let Some((_,texture))=&draft.preview {
+                    let scale=(rect.width()/texture.size_vec2().x).min(rect.height()/texture.size_vec2().y);
+                    painter.image(texture.id(),Rect::from_center_size(rect.center(),texture.size_vec2()*scale),Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)),Color32::WHITE);
+                }
+                ui.horizontal(|ui| { ui.label("Background color"); ui::color_swatch_srgb(ui, &mut draft.options.color, "Background color"); });
+                ui::numeric_slider(ui, egui::Slider::new(&mut draft.options.tolerance,0..=120).text("Tolerance"));
+                ui::numeric_slider(ui, egui::Slider::new(&mut draft.options.feather,0..=64).text("Soft edges"));
+                ui.checkbox(&mut draft.options.edges_only,"Only remove background connected to an edge").on_hover_text("Preserves matching areas enclosed inside the image. Turn off for paper inside loops in a signature.");
+                ui.weak("Best for scans, signatures, and images with a solid background.");
+                if draft.busy || draft.dirty { ui.horizontal(|ui| {ui.spinner(); ui.label("Updating preview…");}); }
+                if let Some(error)=&draft.error { ui.colored_label(theme::danger(),error); }
+            });
             ui.add_space(12.);
             ui.horizontal(|ui| {
                 apply=ui.add_enabled(before==draft.options&&draft.preview.is_some()&&!draft.busy&&!draft.dirty&&draft.error.is_none(),ActionButton::new(Icon::Check,"Use transparent image").primary()).clicked();
@@ -272,7 +275,7 @@ impl Viewer {
                     }
                 }
             }
-        } else if cancel || modal.should_close() {
+        } else if cancel || ui::cancelled(&modal) {
             self.editor.background = None;
         }
     }

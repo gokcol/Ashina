@@ -77,7 +77,7 @@ pub(super) struct Home {
     all_recents: bool,
     all_favorites: bool,
     pub(super) focus_search: bool,
-    import_open: bool,
+    pub(super) import_open: bool,
     layout: HomeLayout,
     layout_error: Option<String>,
     previews: HashMap<PathBuf, Thumbnail>,
@@ -255,11 +255,21 @@ impl Home {
 }
 fn thumbnail(path: &Path) -> anyhow::Result<egui::ColorImage> {
     let bytes = mypdf_milestone0::convert::read_bounded(path, 64 * 1024 * 1024)?;
+    Ok(preview_page(bytes, 0)?.0)
+}
+
+/// One bounded thumbnail from verified bytes. Recovery can preview the page at
+/// the time of the snapshot even if the original has since been moved.
+pub(super) fn preview_page(
+    bytes: Vec<u8>,
+    index: usize,
+) -> anyhow::Result<(egui::ColorImage, usize)> {
     let pdf = hayro::hayro_syntax::Pdf::new(bytes)
         .map_err(|e| anyhow::anyhow!("Preview unavailable: {e:?}"))?;
+    let pages = pdf.pages().len();
     let page = pdf
         .pages()
-        .first()
+        .get(index.min(pages.saturating_sub(1)))
         .ok_or_else(|| anyhow::anyhow!("No pages"))?;
     let (w, h) = page.render_dimensions();
     anyhow::ensure!(
@@ -278,9 +288,12 @@ fn thumbnail(path: &Path) -> anyhow::Result<egui::ColorImage> {
             bg_color: hayro::vello_cpu::color::palette::css::WHITE,
         },
     );
-    Ok(egui::ColorImage::from_rgba_premultiplied(
-        [raster.width() as usize, raster.height() as usize],
-        raster.data_as_u8_slice(),
+    Ok((
+        egui::ColorImage::from_rgba_premultiplied(
+            [raster.width() as usize, raster.height() as usize],
+            raster.data_as_u8_slice(),
+        ),
+        pages,
     ))
 }
 
@@ -485,6 +498,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(380.);
+                ui::modal_close(ui, true);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(44., 44.), egui::Sense::hover());
                     ui.painter().rect_filled(r, 10, theme::accent_soft());

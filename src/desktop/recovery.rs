@@ -19,14 +19,64 @@ enum Command {
     },
     Clear(u64),
     Restore(Entry),
+    Preview(Entry),
     Remove(Entry),
 }
 enum Event {
     Scanned(Vec<Entry>, Vec<String>),
     Written(u64, u64, Result<(), String>),
     Restored(Entry, Result<RestoredPdf, String>),
+    Removed(PathBuf, Result<(), String>),
+    Previewed(PathBuf, Result<Preview<egui::ColorImage>, String>),
     Error(String),
 }
+fn snapshot_details(entry: &Entry) -> String {
+    let time = i64::try_from(entry.metadata.updated)
+        .ok()
+        .and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+        .map(|t| {
+            format!(
+                "{:04}-{:02}-{:02} · {:02}:{:02}:{:02} UTC",
+                t.year(),
+                t.month() as u8,
+                t.day(),
+                t.hour(),
+                t.minute(),
+                t.second()
+            )
+        })
+        .unwrap_or_else(|| "Time unavailable".into());
+    format!("{time}  ·  Page {}", entry.metadata.page.saturating_add(1))
+}
+
+fn discard_message(entry: &Entry) -> String {
+    format!(
+        "{}\n{}\n\nThis removes the unsaved changes in this copy. Your original PDF stays untouched.",
+        entry.metadata.original.display(),
+        snapshot_details(entry)
+    )
+}
+
+struct Preview<T> {
+    image: T,
+    page: usize,
+    pages: usize,
+    bytes: usize,
+}
+
+impl Preview<egui::ColorImage> {
+    fn render(bytes: Vec<u8>, page: usize) -> anyhow::Result<Self> {
+        let length = bytes.len();
+        let (image, pages) = home::preview_page(bytes, page)?;
+        Ok(Self {
+            image,
+            page: page.min(pages - 1),
+            pages,
+            bytes: length,
+        })
+    }
+}
+
 struct RestoredPdf {
     bytes: Vec<u8>,
     signed: bool,
@@ -93,6 +143,10 @@ pub(super) struct Recovery {
     pub open: bool,
     pub error: Option<String>,
     discard: Option<Entry>,
+    removing: Option<PathBuf>,
+    remove_error: Option<String>,
+    previewing: Option<PathBuf>,
+    preview: Option<(PathBuf, Result<Preview<egui::TextureHandle>, String>)>,
 }
 impl Recovery {
     pub fn new(ctx: &egui::Context) -> Self {
@@ -163,10 +217,28 @@ impl Recovery {
                         }
                     }
                     Command::Remove(e) => {
-                        if let Err(e) = store.remove(&e) {
-                            let _ = events
-                                .send(Event::Error(format!("Recovery cleanup failed: {e:#}")));
-                        }
+                        let result = store.remove(&e).map_err(|err| format!("{err:#}"));
+                        let _ = events.send(Event::Removed(e.file, result));
+                    }
+                    Command::Preview(e) => {
+                        // Check the snapshot on the serial worker. Keep rendering
+                        // off that worker so it cannot hold up autosaves.
+                        let bytes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            store.read(&e)
+                        }))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("Unable to read recovery copy")));
+                        let wake = wake.clone();
+                        let events = events.clone();
+                        std::thread::spawn(move || {
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    Preview::render(bytes?, e.metadata.page)
+                                }))
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("Preview unavailable")))
+                                .map_err(|error| format!("{error:#}"));
+                            let _ = events.send(Event::Previewed(e.file, result));
+                            wake.request_repaint();
+                        });
                     }
                     Command::Restore(e) => {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -194,6 +266,40 @@ impl Recovery {
             open: false,
             error: None,
             discard: None,
+            removing: None,
+            remove_error: None,
+            previewing: None,
+            preview: None,
+        }
+    }
+    fn discard_copy(&mut self, entry: Entry) {
+        let file = entry.file.clone();
+        self.remove_error = None;
+        if self.tx.send(Command::Remove(entry)).is_ok() {
+            self.removing = Some(file);
+        } else {
+            self.remove_error =
+                Some("Recovery unavailable. Your recovery copy is unchanged.".into());
+        }
+    }
+
+    fn removed(&mut self, file: PathBuf, result: Result<(), String>) {
+        // Restored tabs also issue Remove after a successful save/autosave.
+        // Their acknowledgements must not finish an unrelated manual discard.
+        if self.removing.as_ref() != Some(&file) {
+            if let Err(error) = result {
+                self.error = Some(format!("Recovery cleanup failed: {error}"));
+            }
+            return;
+        }
+        self.removing = None;
+        if let Err(error) = result {
+            self.remove_error = Some(format!("Could not discard this recovery copy: {error}"));
+            return;
+        }
+        self.entries.retain(|entry| entry.file != file);
+        if self.preview.as_ref().is_some_and(|(path, _)| *path == file) {
+            self.preview = None;
         }
     }
     pub fn clear(&mut self, id: u64) {
@@ -212,7 +318,9 @@ impl Recovery {
         };
         self.busy = false;
         self.error = None;
+        self.remove_error = None;
         self.entries.retain(|e| e.file != entry.file);
+        self.preview = None;
         self.origins.insert(id, entry);
         self.open = !self.entries.is_empty();
         true
@@ -229,6 +337,7 @@ impl Recovery {
     pub(super) fn issue(&self, active: Option<u64>) -> Option<&str> {
         active
             .and_then(|id| self.tracking.get(&id)?.error.as_deref())
+            .or(self.remove_error.as_deref())
             .or(self.error.as_deref())
             .or_else(|| {
                 self.tracking
@@ -264,6 +373,7 @@ impl Viewer {
                     }
                 }
                 Event::Error(e) => self.recovery.error = Some(e),
+                Event::Removed(file, result) => self.recovery.removed(file, result),
                 Event::Written(id, revision, result) => {
                     self.recovery.busy = false;
                     if let Some(t) = self.recovery.tracking.get_mut(&id) {
@@ -290,6 +400,24 @@ impl Viewer {
                                 ));
                             }
                         }
+                    }
+                }
+                Event::Previewed(path, result) => {
+                    self.recovery.previewing = None;
+                    if self.recovery.open && self.recovery.entries.iter().any(|e| e.file == path) {
+                        self.recovery.preview = Some((
+                            path,
+                            result.map(|preview| Preview {
+                                image: ctx.load_texture(
+                                    "recovery_preview",
+                                    preview.image,
+                                    egui::TextureOptions::LINEAR,
+                                ),
+                                page: preview.page,
+                                pages: preview.pages,
+                                bytes: preview.bytes,
+                            }),
+                        ));
                     }
                 }
                 Event::Restored(entry, result) => {
@@ -395,12 +523,14 @@ impl Viewer {
         }
         let mut open = true;
         let mut restore = None;
-        egui::Window::new("Document recovery")
+        let mut preview = None;
+        ui::window(ctx, "Document recovery")
             .open(&mut open)
             .default_width(460.)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                ui::window_escape(ui);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(44., 44.), egui::Sense::hover());
                     ui::badge(ui.painter(), r, Icon::Reload, ui::Fill::Brand, Color32::WHITE);
@@ -425,7 +555,7 @@ impl Viewer {
                     ui.label("No recovery copies are waiting.");
                 }
                 egui::ScrollArea::vertical()
-                    .max_height(330.)
+                    .max_height((ctx.content_rect().height() - 240.).clamp(100., 390.))
                     .show(ui, |ui| {
                         for entry in &self.recovery.entries {
                             ui.push_id(&entry.file, |ui| {
@@ -447,23 +577,34 @@ impl Viewer {
                                             )
                                             .family(ui::semibold()),
                                         );
-                                        let time = time::OffsetDateTime::from_unix_timestamp(
-                                            entry.metadata.updated as i64,
-                                        )
-                                        .map(|t| {
-                                            format!(
-                                                "{:04}-{:02}-{:02} · {:02}:{:02} UTC",
-                                                t.year(),
-                                                t.month() as u8,
-                                                t.day(),
-                                                t.hour(),
-                                                t.minute()
-                                            )
-                                        })
-                                        .unwrap_or_default();
-                                        ui.label(RichText::new(time).small().color(theme::muted()));
-                                        ui.add_enabled_ui(!self.recovery.busy, |ui| {
+                                        ui.label(RichText::new(snapshot_details(entry)).small().color(theme::muted()));
+                                        if let Some(folder) = entry.metadata.original.parent().filter(|p| !p.as_os_str().is_empty()) {
+                                            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small().color(theme::muted())).truncate())
+                                                .on_hover_text(folder.display().to_string());
+                                        }
+                                        let shown = self.recovery.preview.as_ref().filter(|(path, _)| path == &entry.file);
+                                        if let Some((_, result)) = shown {
+                                            match result {
+                                                Ok(p) => {
+                                                    ui.vertical_centered(|ui| {
+                                                        let size = p.image.size_vec2();
+                                                        let size = size * (196. / size.y).min(ui.available_width() / size.x).min(1.);
+                                                        ui.image((p.image.id(), size));
+                                                        ui.small(format!("Page {} of {}  ·  {}", p.page + 1, p.pages, shrink::size(p.bytes)));
+                                                    });
+                                                }
+                                                Err(error) => { ui.colored_label(theme::danger(), error); }
+                                            }
+                                        }
+                                        if self.recovery.removing.as_ref() == Some(&entry.file) {
                                             ui.horizontal(|ui| {
+                                                ui.spinner();
+                                                ui.label("Discarding copy…");
+                                            });
+                                            return;
+                                        }
+                                        ui.add_enabled_ui(!self.recovery.busy && self.recovery.removing.is_none(), |ui| {
+                                            ui.horizontal_wrapped(|ui| {
                                                 if ui
                                                     .add(
                                                         ActionButton::new(Icon::Undo, "Restore")
@@ -472,6 +613,14 @@ impl Viewer {
                                                     .clicked()
                                                 {
                                                     restore = Some(entry.clone());
+                                                }
+                                                if self.recovery.previewing.as_ref() == Some(&entry.file) {
+                                                    ui.spinner();
+                                                } else if ui.add_enabled(
+                                                    self.recovery.previewing.is_none(),
+                                                    ActionButton::new(Icon::Read, if shown.is_some() { "Hide" } else { "Preview" }),
+                                                ).clicked() {
+                                                    preview = Some(entry.clone());
                                                 }
                                                 if ui
                                                     .add(ActionButton::new(
@@ -498,6 +647,24 @@ impl Viewer {
                 );
             });
         self.recovery.open = open;
+        if !open {
+            self.recovery.preview = None;
+        } else if let Some(entry) = preview {
+            let shown = self
+                .recovery
+                .preview
+                .take()
+                .is_some_and(|(path, _)| path == entry.file);
+            if !shown {
+                let file = entry.file.clone();
+                if self.recovery.tx.send(Command::Preview(entry)).is_ok() {
+                    self.recovery.previewing = Some(file);
+                } else {
+                    self.recovery.error =
+                        Some("Preview unavailable. Your recovery copy is unchanged.".into());
+                }
+            }
+        }
         if let Some(e) = restore {
             self.recovery.error = None;
             self.recovery.busy = self.recovery.tx.send(Command::Restore(e)).is_ok();
@@ -507,7 +674,7 @@ impl Viewer {
                 ctx,
                 "discard_recovery",
                 "Discard this recovery copy?",
-                "Its unsaved changes will be removed. Your original PDF stays untouched.",
+                &discard_message(&entry),
                 &[
                     ("Keep Copy", ui::DialogTone::Primary),
                     ("Discard Copy", ui::DialogTone::Destructive),
@@ -516,9 +683,8 @@ impl Viewer {
             ) {
                 Some(0) => self.recovery.discard = None,
                 Some(1) => {
-                    let _ = self.recovery.tx.send(Command::Remove(entry.clone()));
-                    self.recovery.entries.retain(|e| e.file != entry.file);
                     self.recovery.discard = None;
+                    self.recovery.discard_copy(entry);
                 }
                 _ => {}
             }
@@ -560,6 +726,130 @@ mod tests {
         app.recovery.entries.push(entry.clone());
         app.recovery.open = true;
         (root, app, ctx, tx, entry)
+    }
+
+    #[test]
+    fn discard_identifies_the_snapshot_and_waits_for_the_right_acknowledgement() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (root, mut app, ctx, events, entry) = restore_fixture(&bytes);
+        let mut store = Store::new(root.path()).unwrap();
+        let source = store.scan().unwrap().0.remove(0);
+        let mut sample = entry.clone();
+        sample.metadata.updated = 3723;
+        sample.metadata.original = PathBuf::from("Folder").join("Original.pdf");
+        let message = discard_message(&sample);
+        assert!(message.contains(&sample.metadata.original.display().to_string()));
+        assert!(message.contains("1970-01-01 · 01:02:03 UTC"));
+        assert!(message.contains("Page 1"));
+
+        let (tx, commands) = mpsc::channel();
+        app.recovery.tx = tx;
+        app.recovery.discard_copy(entry.clone());
+        assert!(matches!(commands.try_recv(), Ok(Command::Remove(e)) if e.file == entry.file));
+        events
+            .send(Event::Removed("unrelated".into(), Ok(())))
+            .unwrap();
+        app.recovery_tick(&ctx);
+        assert_eq!(app.recovery.entries.len(), 1);
+        assert_eq!(app.recovery.removing.as_ref(), Some(&entry.file));
+
+        events
+            .send(Event::Removed(
+                entry.file.clone(),
+                Err("disk failure".into()),
+            ))
+            .unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.removing.is_none());
+        assert!(app.recovery.issue(None).unwrap().contains("disk failure"));
+        assert_eq!(app.recovery.entries.len(), 1);
+        assert_eq!(store.read(&source).unwrap(), bytes);
+
+        app.recovery.discard_copy(entry.clone());
+        let Command::Remove(request) = commands.try_recv().unwrap() else {
+            panic!()
+        };
+        store.remove(&request).unwrap();
+        events.send(Event::Removed(request.file, Ok(()))).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.removing.is_none() && app.recovery.entries.is_empty());
+        assert!(app.recovery.issue(None).is_none());
+        assert!(!entry.file.exists());
+    }
+
+    #[test]
+    fn failed_discard_dispatch_keeps_the_recovery_copy_visible() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (_root, mut app, _ctx, _events, entry) = restore_fixture(&bytes);
+        app.recovery.tx = mpsc::channel().0;
+        app.recovery.discard_copy(entry.clone());
+        assert!(app.recovery.removing.is_none());
+        assert!(app.recovery.issue(None).unwrap().contains("unchanged"));
+        assert_eq!(app.recovery.entries.len(), 1);
+        assert!(entry.file.exists());
+    }
+
+    #[test]
+    fn opening_a_real_file_never_reuses_a_recovery_display_name() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (root, mut app, ctx, _tx, _entry) = restore_fixture(&bytes);
+        let other = mypdf_milestone0::convert::blank(200., 300.).unwrap();
+        let path = root.path().canonicalize().unwrap().join("Recovered.pdf");
+        std::fs::write(&path, &other).unwrap();
+        app.open_memory(path.clone(), bytes.clone(), &ctx);
+        app.open(path.clone(), &ctx);
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.tabs[1].has_destination);
+        app.open_memory(path.clone(), bytes, &ctx);
+        assert_eq!(app.tabs.len(), 3);
+        assert!(!app.tabs[2].has_destination);
+        app.open(path, &ctx);
+        assert_eq!(app.active, 1);
+    }
+
+    #[test]
+    fn recovery_opens_its_own_bytes_even_when_an_open_tab_has_the_suggested_name() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (_root, mut app, ctx, tx, entry) = restore_fixture(&bytes);
+        let other = mypdf_milestone0::convert::blank(200., 300.).unwrap();
+        let name = format!("Original (Recovered {}).pdf", app.next_id + 2);
+        app.open_memory(name.into(), other.clone(), &ctx);
+        let existing = app.tabs[0].id;
+        tx.send(Event::Restored(
+            entry.clone(),
+            Ok(RestoredPdf::prepare(bytes.clone()).unwrap()),
+        ))
+        .unwrap();
+        app.recovery_tick(&ctx);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.tabs[0].path, app.tabs[1].path);
+        assert_eq!(app.tabs[0].bytes.as_deref(), Some(other.as_slice()));
+        assert_eq!(app.tabs[1].bytes.as_deref(), Some(bytes.as_slice()));
+        assert!(!app.recovery.pending.contains_key(&existing));
+        assert_eq!(app.recovery.pending[&app.tabs[1].id].file, entry.file);
+    }
+
+    #[test]
+    fn a_preview_uses_the_snapshot_without_restoring_or_removing_it() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (root, mut app, ctx, tx, entry) = restore_fixture(&bytes);
+        let mut store = Store::new(root.path()).unwrap();
+        let source = store.scan().unwrap().0.remove(0);
+        let preview = Preview::render(store.read(&source).unwrap(), usize::MAX).unwrap();
+        assert_eq!(
+            (preview.page, preview.pages, preview.bytes),
+            (0, 1, bytes.len())
+        );
+        assert_eq!(preview.image.height(), 400);
+        tx.send(Event::Previewed(entry.file.clone(), Ok(preview)))
+            .unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.preview.is_some() && app.recovery.open);
+        assert!(app.tabs.is_empty() && !app.recovery.busy);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.recovery_window(ctx));
+        assert_eq!(store.read(&source).unwrap(), bytes);
+        assert_eq!(app.recovery.entries.len(), 1);
     }
 
     #[test]

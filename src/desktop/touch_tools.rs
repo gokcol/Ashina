@@ -539,15 +539,16 @@ impl Viewer {
         let mut open = true;
         let mut tool = None;
         let mut action = None;
-        egui::Window::new("Touch tools")
+        ui::window(ctx, "Touch tools")
             .id(egui::Id::new(("touch_palette", snapshot.palette_revision)))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(420.)
             .default_pos(ctx.content_rect().center_bottom() - vec2(210., 420.))
-            .frame(ui::modal_frame().inner_margin(14))
+            .frame(ui::title_frame(ctx, ui::modal_frame().inner_margin(14)))
             .show(ctx, |ui| {
+                ui::window_escape(ui);
                 ui.set_max_width(ui::dialog_width(ctx, 420.));
                 ui.spacing_mut().interact_size.y = ui::target_size(44.);
                 ui.spacing_mut().item_spacing = vec2(6., 8.);

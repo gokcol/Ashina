@@ -101,6 +101,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(420.);
+                ui::modal_close(ui, true);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                     ui::badge(
@@ -120,7 +121,7 @@ impl Viewer {
                 });
                 ui.add_space(12.);
                 egui::ScrollArea::vertical()
-                    .max_height(320.)
+                    .max_height((ctx.content_rect().height() - 340.).clamp(80., 320.))
                     .show(ui, |ui| {
                         for (suggestion, on) in review.iter_mut() {
                             egui::Frame::new()
@@ -197,7 +198,7 @@ impl Viewer {
                     });
                 });
             });
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             cancel = true;
         }
         if fill && chosen > 0 {
@@ -229,6 +230,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(460.);
+                ui::modal_close(ui, true);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                     ui::badge(ui.painter(), r, Icon::Person, ui::Fill::Brand, Color32::WHITE);
@@ -241,51 +243,57 @@ impl Viewer {
                     );
                 });
                 ui.add_space(12.);
-                let half = (ui.available_width() - 12.) / 2.;
-                let rows: [&[Detail]; 7] = [
-                    &[Detail::FullName],
-                    &[Detail::FirstName, Detail::LastName],
-                    &[Detail::Email, Detail::Phone],
-                    &[Detail::Company, Detail::JobTitle],
-                    &[Detail::Street],
-                    &[Detail::City, Detail::PostalCode],
-                    &[Detail::Country, Detail::Website],
-                ];
-                let hint = |detail: Detail, profile: &Profile| match detail {
-                    // The name parts follow the full name unless given.
-                    Detail::FirstName | Detail::LastName => profile.value(detail),
-                    Detail::Email => "name@example.com".into(),
-                    _ => String::new(),
-                };
-                for row in rows {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.;
-                        for detail in row {
-                            let width = if row.len() == 1 { ui.available_width() } else { half };
-                            let hint = hint(*detail, profile);
-                            ui.allocate_ui(vec2(width, 52.), |ui| {
-                                ui::field(ui, detail.label(), |ui| {
-                                    if let Some(value) = profile.field(*detail) {
-                                        ui.add(
-                                            egui::TextEdit::singleline(value)
-                                                .margin(ui::FIELD_MARGIN)
-                                                .hint_text(hint)
-                                                .desired_width(width),
-                                        )
-                                        .widget_info(|| {
-                                            egui::WidgetInfo::labeled(
-                                                egui::WidgetType::TextEdit,
-                                                true,
-                                                detail.label(),
+                // Keep complete rows above the action bar in a short window.
+                let row = ui::target_size(52.) + 6.;
+                let height = (ctx.content_rect().height() - 303.).max(row);
+                let rows_height = (height / row).floor() * row - 4.;
+                ui::dialog_scroll(ui, "my_details_fields", rows_height, 303., |ui| {
+                    let half = (ui.available_width() - 12.) / 2.;
+                    let rows: [&[Detail]; 7] = [
+                        &[Detail::FullName],
+                        &[Detail::FirstName, Detail::LastName],
+                        &[Detail::Email, Detail::Phone],
+                        &[Detail::Company, Detail::JobTitle],
+                        &[Detail::Street],
+                        &[Detail::City, Detail::PostalCode],
+                        &[Detail::Country, Detail::Website],
+                    ];
+                    let hint = |detail: Detail, profile: &Profile| match detail {
+                        // The name parts follow the full name unless given.
+                        Detail::FirstName | Detail::LastName => profile.value(detail),
+                        Detail::Email => "name@example.com".into(),
+                        _ => String::new(),
+                    };
+                    for row in rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.;
+                            for detail in row {
+                                let width = if row.len() == 1 { ui.available_width() } else { half };
+                                let hint = hint(*detail, profile);
+                                ui.allocate_ui(vec2(width, 52.), |ui| {
+                                    ui::field(ui, detail.label(), |ui| {
+                                        if let Some(value) = profile.field(*detail) {
+                                            ui.add(
+                                                egui::TextEdit::singleline(value)
+                                                    .margin(ui::FIELD_MARGIN)
+                                                    .hint_text(hint)
+                                                    .desired_width(width),
                                             )
-                                        });
-                                    }
+                                            .widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::WidgetType::TextEdit,
+                                                    true,
+                                                    detail.label(),
+                                                )
+                                            });
+                                        }
+                                    });
                                 });
-                            });
-                        }
-                    });
-                    ui.add_space(4.);
-                }
+                            }
+                        });
+                        ui.add_space(4.);
+                    }
+                });
                 ui.add_space(12.);
                 let half = (ui.available_width() - 10.) / 2.;
                 ui.horizontal(|ui| {
@@ -299,19 +307,22 @@ impl Viewer {
                     });
                 });
             });
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             cancel = true;
         }
         if save {
-            let profile = self.details.editor.take().unwrap_or_default();
-            match form_profile::save(&self.details.path, &profile) {
-                Ok(()) if then_fill && !profile.is_empty() => self.fill_with_details(),
-                Ok(()) => self.status = Some(("Your details are saved.".into(), false)),
-                Err(e) => {
-                    self.status = Some((format!("Your details could not be saved: {e:#}"), true))
-                }
+            if let Err(e) = form_profile::save(&self.details.path, profile) {
+                self.status = Some((format!("Your details could not be saved: {e:#}"), true));
+                return;
             }
+            let fill = then_fill && !profile.is_empty();
+            self.details.editor = None;
             self.details.fill_after_save = false;
+            if fill {
+                self.fill_with_details();
+            } else {
+                self.status = Some(("Your details are saved.".into(), false));
+            }
         } else if cancel {
             self.details.editor = None;
             self.details.fill_after_save = false;

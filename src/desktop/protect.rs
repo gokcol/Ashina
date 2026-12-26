@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 pub(super) struct Locked {
     encrypted: Arc<[u8]>,
     typed: Zeroizing<String>,
+    focus: bool,
     error: Option<String>,
     rx: Option<mpsc::Receiver<Result<security::Opened, String>>>,
 }
@@ -20,6 +21,7 @@ impl Locked {
         Self {
             encrypted,
             typed: Zeroizing::new(String::new()),
+            focus: true,
             error: None,
             rx: None,
         }
@@ -66,6 +68,7 @@ impl Viewer {
                 }
                 Err(e) => {
                     locked.error = Some(e);
+                    locked.focus = true;
                     locked.typed = Zeroizing::new(String::new());
                 }
             }
@@ -78,6 +81,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(320.);
+                ui::modal_close(ui, true);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                     ui::badge(
@@ -105,7 +109,7 @@ impl Viewer {
                         .hint_text("Password")
                         .char_limit(127),
                 );
-                if !working && !r.has_focus() {
+                if !working && std::mem::take(&mut locked.focus) {
                     r.request_focus();
                 }
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -129,14 +133,16 @@ impl Viewer {
                             ui::dialog_button(ui, "Cancel", ui::DialogTone::Secondary).clicked();
                     });
                     ui.allocate_ui(vec2(half, 32.), |ui| {
-                        open |= ui::dialog_button(ui, "Open", ui::DialogTone::Primary).clicked();
+                        open |= ui.add_enabled_ui(!working, |ui| {
+                            ui::dialog_button(ui, "Open", ui::DialogTone::Primary).clicked()
+                        }).inner;
                     });
                 });
             });
-        if modal.should_close() && !working {
+        if ui::cancelled(&modal) {
             cancel = true;
         }
-        if open && !working {
+        if open && !working && !cancel {
             let (tx, rx) = mpsc::channel();
             let encrypted = locked.encrypted.clone();
             let password = locked.typed.clone();
@@ -209,6 +215,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(340.);
+                ui::modal_close(ui, true);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                     ui::badge(ui.painter(), r, Icon::Shield, ui::Fill::Brand, Color32::WHITE);
@@ -262,7 +269,7 @@ impl Viewer {
                 });
             });
         self.editor.text_editing |= focus;
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             cancel = true;
         }
         if save {

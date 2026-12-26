@@ -525,8 +525,6 @@ impl Viewer {
             }
             return;
         }
-        let mut open = !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            || self.productivity.busy;
         let mut template_open = None;
         let title = match panel {
             Panel::Settings => "Workflow settings",
@@ -534,51 +532,42 @@ impl Viewer {
             Panel::Automations => unreachable!(),
         };
         let state = &mut self.productivity;
-        egui::Modal::new(egui::Id::new("productivity_window")).show(ctx, |ui| {
-            ui.set_width(ui::dialog_width(ctx, 780.));
-            ui.set_max_height((ctx.content_rect().height() - 60.).max(200.));
-            ui.spacing_mut().item_spacing.y = 6.;
-            ui.horizontal(|ui| {
+        let modal = egui::Modal::new(egui::Id::new("productivity_window"))
+            .frame(ui::modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(ui::dialog_width(ctx, 780.));
+                ui::modal_close(ui, !state.busy);
+                ui.set_max_height((ctx.content_rect().height() - 60.).max(200.));
+                ui.spacing_mut().item_spacing.y = 6.;
                 ui.heading(title);
-                if ui
-                    .add_enabled(!state.busy, egui::Button::new("Done"))
-                    .clicked()
-                {
-                    open = false;
-                }
-            });
-            ui.separator();
-            if state.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(&state.message);
-                    if ui.button("Cancel").clicked() {
-                        state.cancel.cancel();
-                        state.message = "Canceling after the current operation…".into();
-                    }
-                });
-            }
-            egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 180.).max(180.))
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(!state.busy, |ui| match panel {
-                        Panel::Settings => state.settings_ui(ui),
-                        Panel::Templates => state.templates_ui(ui, &mut template_open),
-                        Panel::Automations => unreachable!(),
-                    });
-                    if !state.message.is_empty() {
+                ui.separator();
+                if state.busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
                         ui.label(&state.message);
-                    }
-                });
-        });
-        if !open {
-            if state.busy {
-                state.message = "Cancel the current operation before closing".into();
-            } else {
-                state.panel = None;
-                state.preview = None;
-                state.source = None;
-            }
+                        if ui.button("Cancel").clicked() {
+                            state.cancel.cancel();
+                            state.message = "Canceling after the current operation…".into();
+                        }
+                    });
+                }
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 180.).max(180.))
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(!state.busy, |ui| match panel {
+                            Panel::Settings => state.settings_ui(ui),
+                            Panel::Templates => state.templates_ui(ui, &mut template_open),
+                            Panel::Automations => unreachable!(),
+                        });
+                        if !state.message.is_empty() {
+                            ui.label(&state.message);
+                        }
+                    });
+            });
+        if !state.busy && ui::cancelled(&modal) {
+            state.panel = None;
+            state.preview = None;
+            state.source = None;
         }
         let guides = state.prefs.guides;
         if self.content.layout_guides != guides {

@@ -7,12 +7,10 @@ pub(super) struct State {
     offset: f32,
     drag: Option<TabDrag>,
     window_drag_requested: bool,
-    close_queue: std::collections::VecDeque<u64>,
-    waiting: Option<u64>,
     pub groups: Vec<Group>,
     pub current_group: u64,
     remembered: HashMap<u64, u64>,
-    group_editor: Option<(Option<u64>, String)>,
+    pub(super) group_editor: Option<(Option<u64>, String)>,
 }
 
 #[cfg(test)]
@@ -359,16 +357,14 @@ mod tests {
         app.move_tab_to_group(protected, other);
         app.switch_group(0);
         let keep = app.tabs[0].id;
-        let dirty_id = app.tabs[1].id;
         app.tab_action(Action::CloseOthers(keep), &ctx);
-        assert_eq!(app.close_intent, Some(Some(dirty_id)));
+        assert!(app.save_batch.is_some());
         assert_eq!(app.tabs.len(), 4);
         let cancel = bounds(&mut app, &ctx, "Cancel").center();
         pointer(&mut app, &ctx, cancel, egui::PointerButton::Primary, true);
         pointer(&mut app, &ctx, cancel, egui::PointerButton::Primary, false);
         assert!(app.close_intent.is_none());
-        assert!(app.tab_controls.close_queue.is_empty());
-        app.advance_tab_closes(&ctx);
+        assert!(app.save_batch.is_none());
         assert_eq!(app.tabs.len(), 4);
         for tab in &mut app.tabs {
             tab.unsaved_on_load = false;
@@ -526,8 +522,6 @@ impl Default for State {
             offset: 0.,
             drag: None,
             window_drag_requested: false,
-            close_queue: Default::default(),
-            waiting: None,
             groups: vec![Group {
                 id: 0,
                 name: "Ungrouped".into(),
@@ -1524,15 +1518,19 @@ impl Viewer {
                 && !self.tab_controls.groups.iter().any(|g| {
                     Some(g.id) != id && g.name.to_lowercase() == name.trim().to_lowercase()
                 });
-        egui::Window::new(if id.is_some() {
-            "Rename Tab Group"
-        } else {
-            "New Tab Group"
-        })
+        ui::window(
+            ctx,
+            if id.is_some() {
+                "Rename Tab Group"
+            } else {
+                "New Tab Group"
+            },
+        )
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
         .show(ctx, |ui| {
+            ui::window_escape(ui);
             ui.label("Group name");
             let response = ui.add(
                 egui::TextEdit::singleline(&mut name)
@@ -1876,7 +1874,7 @@ impl Viewer {
                     return;
                 };
                 let group = self.tabs[index].document_group;
-                self.tab_controls.close_queue = self
+                let targets: Vec<_> = self
                     .tabs
                     .iter()
                     .enumerate()
@@ -1885,8 +1883,11 @@ impl Viewer {
                     })
                     .map(|(_, t)| t.id)
                     .collect();
-                self.tab_controls.waiting = None;
-                self.advance_tab_closes(ctx);
+                match targets.as_slice() {
+                    [] => (),
+                    [only] => self.request_close(Some(*only), ctx),
+                    _ => self.begin_save_batch(save::Purpose::Tabs(targets), ctx),
+                }
             }
             Action::Reopen => self.reopen_closed(ctx),
             Action::Reveal(path) => {
@@ -1944,46 +1945,5 @@ impl Viewer {
         }
         self.tab_revealed = None;
         self.workspace.invalidate();
-    }
-
-    pub(super) fn cancel_tab_closes(&mut self) {
-        self.tab_controls.close_queue.clear();
-        self.tab_controls.waiting = None;
-    }
-
-    pub(super) fn advance_tab_closes(&mut self, ctx: &egui::Context) {
-        if let Some(waiting) = self.tab_controls.waiting {
-            if self.tabs.iter().any(|t| t.id == waiting) {
-                if self.close_intent.is_none()
-                    && self.close_after_save.is_none()
-                    && self.content.after_text.is_none()
-                    && !self.content.busy
-                    && self.saving_tab.is_none()
-                {
-                    self.cancel_tab_closes();
-                }
-                return;
-            }
-            self.tab_controls.waiting = None;
-        }
-        if self.close_intent.is_some() || self.close_after_save.is_some() {
-            return;
-        }
-        while let Some(id) = self.tab_controls.close_queue.pop_front() {
-            if !self.tabs.iter().any(|t| t.id == id) {
-                continue;
-            }
-            self.request_close(Some(id), ctx);
-            if self.tabs.iter().any(|t| t.id == id) {
-                if self.close_intent.is_some() || self.content.after_text.is_some() {
-                    self.tab_controls.waiting = Some(id);
-                } else {
-                    // A busy operation or unfinished form/shape blocked closing.
-                    // Do not unexpectedly close more documents after a later edit.
-                    self.cancel_tab_closes();
-                }
-                break;
-            }
-        }
     }
 }

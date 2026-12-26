@@ -296,80 +296,81 @@ impl State {
         let width = ui::dialog_width(ctx, 620.);
         let mut install = false;
         let mut launch_store = false;
-        egui::Window::new("Ashina updates")
+        ui::window(ctx, "Ashina updates")
             .open(&mut open).collapsible(false).resizable(false)
             .default_width(width).default_pos(ctx.content_rect().center() - vec2(width / 2., 240.))
             .show(ctx, |ui| {
+                ui::window_escape(ui);
                 ui.set_width(width);
-                ui.add_space(8.);
-                ui.horizontal_top(|ui| {
-                    let (mark, _) = ui.allocate_exact_size(vec2(64., 64.), egui::Sense::hover());
-                    ui::logo(ui.painter(), mark);
+                ui::dialog_scroll(ui, "updates_body", 600., 186., |ui| {
+                    ui.add_space(8.);
+                    ui.horizontal_top(|ui| {
+                        let (mark, _) = ui.allocate_exact_size(vec2(64., 64.), egui::Sense::hover());
+                        ui::logo(ui.painter(), mark);
+                        ui.add_space(12.);
+                        ui.vertical(|ui| {
+                            let title = if self.notes { "What's New in Ashina" }
+                                else if self.pending.is_some() { "Checking for updates…" }
+                                else if self.error.is_some() { "Update unavailable" }
+                                else if self.report.as_ref().is_some_and(|r| r.available.is_some()) { "A new version of Ashina is available!" }
+                                else if self.report.is_some() { "You're up to date" }
+                                else { "Keep Ashina up to date" };
+                            ui.label(RichText::new(title).size(21.).strong());
+                            ui.add_space(6.);
+                            ui.label(format!("You have Ashina {}.", self.report.as_ref().map_or(env!("CARGO_PKG_VERSION"), |r| r.installed.as_str())));
+                            if let Some(report) = &self.report && !self.notes {
+                                ui.weak(format!("Updates from {}", report.channel.label()));
+                            }
+                        });
+                    });
+                    ui.add_space(16.);
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.notes, true, "What's New");
+                        ui.selectable_value(&mut self.notes, false, "Check for Updates");
+                    });
+                    ui.add_space(8.);
+                    egui::Frame::group(ui.style()).inner_margin(16.).corner_radius(10).show(ui, |ui| {
+                        ui.set_min_width((width - 34.).max(120.));
+                        ui.vertical(|ui| {
+                            ui.set_min_height(180.);
+                            if self.notes {
+                                let log = release::changelog();
+                                ui.heading(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                                ui.add_space(12.);
+                                for item in log.unreleased { ui.label(format!("• {item}")); ui.add_space(4.); }
+                                if let Some(notes) = log.releases.into_iter().find(|n| n.version == env!("CARGO_PKG_VERSION")) {
+                                    for item in notes.changes { ui.label(format!("• {item}")); ui.add_space(4.); }
+                                }
+                            } else {
+                                if self.pending.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for the latest version…"); }); }
+                                if let Some(error) = &self.error { ui.colored_label(theme::danger(), error); }
+                                if let Some(report) = &self.report {
+                                    if self.cached { ui.weak("Last successful check · check again to refresh"); }
+                                    if let Some(update) = &report.available {
+                                        ui.heading(update.version.as_ref().map_or("Available update".into(), |v| format!("Version {v}")));
+                                        ui.add_space(12.);
+                                        for line in update.notes.lines() {
+                                            if line.starts_with('#') { ui.strong(line.trim_start_matches('#').trim()); }
+                                            else { ui.label(line); }
+                                        }
+                                    } else { ui.label("You have the latest published version available for your installation."); }
+                                } else if self.pending.is_none() && self.error.is_none() {
+                                    ui.label("Check for new features, improvements, and fixes.");
+                                    ui.add_space(8.);
+                                    ui.weak("Mac updates come from GitHub. Windows Store installations update through Microsoft Store.");
+                                }
+                            }
+                            ui.add_space(16.);
+                            ui.hyperlink_to("Release history", release::RELEASES_URL);
+                        });
+                    });
                     ui.add_space(12.);
-                    ui.vertical(|ui| {
-                        let title = if self.notes { "What's New in Ashina" }
-                            else if self.pending.is_some() { "Checking for updates…" }
-                            else if self.error.is_some() { "Update unavailable" }
-                            else if self.report.as_ref().is_some_and(|r| r.available.is_some()) { "A new version of Ashina is available!" }
-                            else if self.report.is_some() { "You're up to date" }
-                            else { "Keep Ashina up to date" };
-                        ui.label(RichText::new(title).size(21.).strong());
-                        ui.add_space(6.);
-                        ui.label(format!("You have Ashina {}.", self.report.as_ref().map_or(env!("CARGO_PKG_VERSION"), |r| r.installed.as_str())));
-                        if let Some(report) = &self.report && !self.notes {
-                            ui.weak(format!("Updates from {}", report.channel.label()));
-                        }
-                    });
+                    changed |= ui.checkbox(&mut self.prefs.automatic, "Automatically check for updates").changed();
+                    if let Some(error) = &self.preference_error { ui.colored_label(theme::danger(), error); }
+                    if !self.notes && unsaved && self.report.as_ref().is_some_and(|r| r.channel == Channel::Store && r.available.is_some()) {
+                        ui.weak("Finish editing and save your open documents before updating through Microsoft Store.");
+                    }
                 });
-                ui.add_space(16.);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.notes, true, "What's New");
-                    ui.selectable_value(&mut self.notes, false, "Check for Updates");
-                });
-                ui.add_space(8.);
-                egui::Frame::group(ui.style()).inner_margin(16.).corner_radius(10).show(ui, |ui| {
-                    ui.set_min_width((width - 34.).max(120.));
-                    egui::ScrollArea::vertical().id_salt("update_release_notes")
-                        .max_height((ctx.content_rect().height() - 320.).clamp(100., 300.))
-                        .min_scrolled_height(140.).show(ui, |ui| {
-                        ui.set_min_height(180.);
-                        if self.notes {
-                            let log = release::changelog();
-                            ui.heading(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                            ui.add_space(12.);
-                            for item in log.unreleased { ui.label(format!("• {item}")); ui.add_space(4.); }
-                            if let Some(notes) = log.releases.into_iter().find(|n| n.version == env!("CARGO_PKG_VERSION")) {
-                                for item in notes.changes { ui.label(format!("• {item}")); ui.add_space(4.); }
-                            }
-                        } else {
-                            if self.pending.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Looking for the latest version…"); }); }
-                            if let Some(error) = &self.error { ui.colored_label(theme::danger(), error); }
-                            if let Some(report) = &self.report {
-                                if self.cached { ui.weak("Last successful check · check again to refresh"); }
-                                if let Some(update) = &report.available {
-                                    ui.heading(update.version.as_ref().map_or("Available update".into(), |v| format!("Version {v}")));
-                                    ui.add_space(12.);
-                                    for line in update.notes.lines() {
-                                        if line.starts_with('#') { ui.strong(line.trim_start_matches('#').trim()); }
-                                        else { ui.label(line); }
-                                    }
-                                } else { ui.label("You have the latest published version available for your installation."); }
-                            } else if self.pending.is_none() && self.error.is_none() {
-                                ui.label("Check for new features, improvements, and fixes.");
-                                ui.add_space(8.);
-                                ui.weak("Mac updates come from GitHub. Windows Store installations update through Microsoft Store.");
-                            }
-                        }
-                        ui.add_space(16.);
-                        ui.hyperlink_to("Release history", release::RELEASES_URL);
-                    });
-                });
-                ui.add_space(12.);
-                changed |= ui.checkbox(&mut self.prefs.automatic, "Automatically check for updates").changed();
-                if let Some(error) = &self.preference_error { ui.colored_label(theme::danger(), error); }
-                if !self.notes && unsaved && self.report.as_ref().is_some_and(|r| r.channel == Channel::Store && r.available.is_some()) {
-                    ui.weak("Finish editing and save your open documents before updating through Microsoft Store.");
-                }
                 ui.add_space(12.);
                 ui.horizontal_wrapped(|ui| {
                     close = ui.add_sized([90., 34.], egui::Button::new("Close")).clicked();

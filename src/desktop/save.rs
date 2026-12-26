@@ -1,6 +1,15 @@
 //! Save adopts the destination and tracks the version written to disk.
 use super::*;
 
+mod batch;
+pub(super) use batch::{Batch, Purpose};
+
+/// Unnamed new documents are dirty from open through first save. A damaged
+/// file opened for inspection may need Save As but has no edits to lose.
+pub(super) fn modified(tab: &Tab) -> bool {
+    tab.unsaved_on_load || tab.session.as_ref().is_some_and(|s| s.dirty())
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(super) enum Intent {
     #[default]
@@ -35,6 +44,7 @@ impl Viewer {
     /// recovery snapshot yet. Use the same definition for tabs, Save and Share.
     pub(super) fn pending_document_edits(&self, tab: &Tab) -> bool {
         self.content.has_pending_text_change(tab.id)
+            || self.content.queued_image_move() == Some(tab.id)
             || self.pending_form_edits(tab.id)
             || self.table.has_changes(tab.id)
             || self
@@ -134,6 +144,15 @@ impl Viewer {
     }
 
     pub(super) fn finish_save(&mut self, saved: Completed) {
+        // An on-disk snapshot must never be labelled "Last saved" after the
+        // document has acquired a new baseline, even when the sides are swapped.
+        if self
+            .comparison
+            .as_ref()
+            .is_some_and(|c| c.saved.is_some() && (c.newer == saved.id || c.older == saved.id))
+        {
+            self.comparison = None;
+        }
         let path = saved.path.canonicalize().unwrap_or(saved.path);
         self.home.remember(&path);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == saved.id) {

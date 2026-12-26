@@ -17,6 +17,7 @@ pub mod form_layout;
 pub mod form_profile;
 pub mod forms;
 pub mod header_footer;
+pub mod health;
 pub mod home;
 pub mod identity;
 pub mod image_background;

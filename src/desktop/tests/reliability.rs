@@ -486,3 +486,54 @@ fn memory_sleep_protects_current_and_compared_tabs_and_keeps_edits() {
     session.redo();
     assert_eq!(session.annotations.len(), 1);
 }
+
+#[test]
+fn zoom_keeps_two_recent_scales_without_evicting_other_pages_or_thumbnails() {
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.new_blank(&ctx);
+    until(&mut app, &ctx, |a| {
+        a.tabs[0].index_done && a.tabs[0].pending.is_empty()
+    });
+    let tab = &mut app.tabs[0];
+    tab.rasters.clear();
+    tab.raster_bytes = None;
+    let key = |page, scale, thumbnail| RasterKey {
+        page,
+        scale,
+        thumbnail,
+    };
+    for k in [key(1, 60, false), key(0, 20, true)]
+        .into_iter()
+        .chain((30..=160).map(|s| key(0, s, false)))
+    {
+        tab.retire_old_scales(k);
+        let texture = ctx.load_texture(
+            "test",
+            egui::ColorImage::filled([2, 2], Color32::WHITE),
+            Default::default(),
+        );
+        tab.rasters.insert(
+            k,
+            Raster {
+                used: k.scale as u64,
+                bytes: 16,
+                texture,
+            },
+        );
+    }
+    assert_eq!(tab.rasters.len(), 4);
+    for k in [
+        key(1, 60, false),
+        key(0, 20, true),
+        key(0, 159, false),
+        key(0, 160, false),
+    ] {
+        assert!(tab.rasters.contains_key(&k));
+    }
+    tab.pending.extend([key(0, 200, false), key(0, 30, true)]);
+    for i in 0..100 {
+        tab.want_raster(key(i, 200, false), RasterPriority::Visible);
+    }
+    assert!(tab.frame_rasters.is_empty());
+}

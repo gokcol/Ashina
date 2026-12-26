@@ -164,6 +164,7 @@ impl Viewer {
         let modal=egui::Modal::new(egui::Id::new("multiple_pages_per_sheet"))
             .backdrop_color(Color32::from_black_alpha(64)).frame(ui::modal_frame()).show(ctx, |ui| {
                 ui.set_width(ui::dialog_width(ctx, 900.));
+                ui::modal_close(ui, !d.saving);
                 ui.heading("Multiple pages per sheet");
                 ui.label("Save a new PDF with smaller pages arranged on each sheet.");
                 ui.add_space(12.);
@@ -290,7 +291,7 @@ impl Viewer {
                     if d.saving {ui.spinner();ui.label("Saving PDF…");}
                 });
             });
-        if !d.saving && (close || modal.should_close()) {
+        if !d.saving && (close || ui::cancelled(&modal)) {
             self.nup = None;
             return;
         }

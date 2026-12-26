@@ -1874,10 +1874,27 @@ impl egui::Widget for MenuItem<'_> {
                 ui.visuals().weak_text_color(),
             );
         }
+        focus_ring(ui, &response, rect, 6);
         if elided {
             response.on_hover_text(self.label)
         } else {
             response
+        }
+    }
+}
+
+/// A consistent focus cue for keyboard users. Paint inside the target so a
+/// clipped menu row still shows it. A thin gap separates it from selected fills.
+fn focus_ring(ui: &egui::Ui, response: &egui::Response, rect: Rect, radius: u8) {
+    if response.enabled() && response.has_focus() {
+        let frame = rect.shrink(1.);
+        for (width, color) in [(3., theme::surface()), (2., theme::accent())] {
+            ui.painter().rect_stroke(
+                frame,
+                radius,
+                Stroke::new(width, color),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -2073,7 +2090,7 @@ impl egui::Widget for ActionButton<'_> {
                 );
             }
             let fg = if !enabled {
-                theme::muted().gamma_multiply(0.55)
+                theme::muted()
             } else if filled {
                 theme::on_accent()
             } else if self.selected || matches!(self.icon, Icon::Home) {
@@ -2092,14 +2109,7 @@ impl egui::Widget for ActionButton<'_> {
                     theme::on_accent(),
                 );
             }
-            if response.has_focus() {
-                painter.rect_stroke(
-                    rect.expand(1.),
-                    radius + 2,
-                    Stroke::new(2.5, theme::accent().gamma_multiply(0.45)),
-                    egui::StrokeKind::Outside,
-                );
-            }
+            focus_ring(ui, &response, rect, radius);
             let inset = if self.tight_mode { 3.5 } else { 0. };
             let icon_x = if self.compact && !self.dropdown {
                 rect.center().x
@@ -2291,14 +2301,7 @@ pub(super) fn settings_tabs(
                 },
             );
         }
-        if response.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                9,
-                Stroke::new(1.5, theme::accent()),
-                egui::StrokeKind::Inside,
-            );
-        }
+        focus_ring(ui, &response, rect, 9);
         let ink = if active { theme::ink() } else { theme::muted() };
         let font = if active {
             strong(ui, 12.)
@@ -2875,6 +2878,84 @@ pub(super) fn property_scroll<R>(
     .inner
 }
 
+/// Keep the close target in the top margin and title row, outside scrolling content.
+/// Call after setting the dialog width. The parent handles it just like Cancel.
+pub(super) fn modal_close(ui: &mut egui::Ui, enabled: bool) {
+    let size = control_height();
+    let rect = Rect::from_min_size(
+        ui.max_rect().right_top() + vec2(10. - size, -10.),
+        vec2(size, size),
+    );
+    let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    if corner
+        .add_enabled(
+            enabled,
+            ActionButton::new(Icon::Close, "Close dialog").compact(),
+        )
+        .clicked()
+    {
+        ui.close_kind(egui::UiKind::Modal);
+    }
+}
+
+/// Drafts and decisions require an explicit dismissal. Clicking the backdrop
+/// (including when dismissing a menu) must not throw away unfinished work.
+pub(super) fn cancelled<T>(modal: &egui::ModalResponse<T>) -> bool {
+    modal.response.should_close()
+        || (modal.is_top_modal
+            && !modal.any_popup_open
+            && modal
+                .response
+                .ctx
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+}
+
+/// egui 0.33 reserves 32 points at the ends of its title bar for the X and
+/// collapse controls. A taller title bar moves them into the double-click
+/// region, which then captures their presses. Keep their entire hit area clear.
+pub(super) fn title_frame(ctx: &egui::Context, mut frame: egui::Frame) -> egui::Frame {
+    let spacing = &ctx.style().spacing;
+    let padding = ((64. - spacing.icon_width - spacing.interact_size.y) / 2.)
+        .floor()
+        .max(0.) as i8;
+    frame.inner_margin.top = frame.inner_margin.top.min(padding);
+    frame.inner_margin.bottom = frame.inner_margin.bottom.min(padding);
+    frame
+}
+
+pub(super) fn window<'a>(
+    ctx: &egui::Context,
+    title: impl Into<egui::WidgetText>,
+) -> egui::Window<'a> {
+    egui::Window::new(title).frame(title_frame(ctx, egui::Frame::window(&ctx.style())))
+}
+
+/// Only the frontmost utility window owns Escape. Check before drawing child
+/// popups so the key that dismisses a picker doesn't also close the window.
+pub(super) fn window_escape(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|m| {
+            // egui retains hidden layers in its ordering after a window is closed.
+            m.top_modal_layer().is_none()
+                && m.layer_ids()
+                    .filter(|layer| {
+                        layer.order == egui::Order::Middle
+                            && m.areas().is_visible(layer)
+                            && m.areas().parent_layer(*layer).is_none()
+                    })
+                    .last()
+                    == Some(ui.layer_id())
+        })
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        // The content of even a non-collapsible Window sits inside a
+        // collapsible container. Target the window itself, not that container.
+        ui.close_kind(egui::UiKind::Window);
+    }
+}
+
 /// Shared sizing for utility dialogs. The body scrolls; the action row does not.
 /// Reserve space for the title, frame and footer even on a 480-point-high window.
 pub(super) fn dialog_body<R>(
@@ -2883,16 +2964,28 @@ pub(super) fn dialog_body<R>(
     preferred_height: f32,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let height = preferred_height.min((ui.ctx().content_rect().height() - 240.).max(80.));
+    dialog_scroll(ui, id, preferred_height, 240., |ui| {
+        ui.spacing_mut().interact_size.y = target_size(28.);
+        ui.spacing_mut().button_padding.y = 5.;
+        content(ui)
+    })
+}
+
+/// Keep actions visible while allowing the body to retain its own control spacing.
+pub(super) fn dialog_scroll<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    preferred_height: f32,
+    reserved: f32,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let height = preferred_height.min((ui.ctx().content_rect().height() - reserved).max(72.));
     egui::ScrollArea::vertical()
         .id_salt(id)
         .max_height(height)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = target_size(28.);
-            ui.spacing_mut().button_padding.y = 5.;
-            content(ui)
-        })
+        .min_scrolled_height(64.)
+        .show(ui, content)
         .inner
 }
 
@@ -2924,7 +3017,13 @@ pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, tone: DialogTone) ->
     });
     let hovered = response.hovered();
     let painter = ui.painter();
+    // egui already applies disabled opacity. Avoid fading the label twice or
+    // using the same saturated fill as an enabled default action.
     let text = match tone {
+        _ if !response.enabled() => {
+            painter.rect_filled(rect, theme::style().radius(), theme::control());
+            theme::muted()
+        }
         DialogTone::Primary => {
             painter.rect_filled(
                 rect,
@@ -2940,7 +3039,7 @@ pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, tone: DialogTone) ->
         DialogTone::Secondary | DialogTone::Destructive => {
             painter.rect_filled(
                 rect,
-                9,
+                theme::style().radius(),
                 if hovered {
                     theme::control_hover()
                 } else {
@@ -2954,14 +3053,7 @@ pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, tone: DialogTone) ->
             }
         }
     };
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            9,
-            Stroke::new(2.5, theme::accent().gamma_multiply(0.45)),
-            egui::StrokeKind::Outside,
-        );
-    }
+    focus_ring(ui, &response, rect, theme::style().radius());
     let font = font(ui.ctx(), STRONG, 13.5);
     ui.painter().text(
         rect.center(),
@@ -2988,8 +3080,7 @@ pub(super) fn modal_frame() -> egui::Frame {
         })
 }
 
-/// macOS-style alert: icon tile, centered title and message, then actions.
-/// Two actions sit side by side with the default on the right; more stack vertically.
+/// Order a pair of actions by platform convention. Stack longer lists of actions.
 pub(super) fn confirmation(
     ctx: &egui::Context,
     id: &str,
@@ -3007,6 +3098,7 @@ pub(super) fn confirmation(
         .frame(modal_frame())
         .show(ctx, |ui| {
             ui.set_width(292.);
+            modal_close(ui, true);
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                 if destructive {
@@ -3018,7 +3110,15 @@ pub(super) fn confirmation(
                 let heading = font(ctx, STRONG, 16.);
                 ui.label(RichText::new(title).font(heading).color(theme::ink()));
                 ui.add_space(4.);
-                ui.label(RichText::new(body).size(13.).color(theme::muted()));
+                let reserved = 202. + buttons.len() as f32 * (control_height() + 8.);
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - reserved).max(48.))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new(body).size(13.).color(theme::muted()));
+                        });
+                    });
             });
             ui.add_space(20.);
             let mut add = |ui: &mut egui::Ui, index: usize| {
@@ -3031,7 +3131,12 @@ pub(super) fn confirmation(
                 let half = (ui.available_width() - 10.) / 2.;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
-                    for index in [1, 0] {
+                    let order = if cfg!(target_os = "windows") {
+                        [1 - cancel, cancel]
+                    } else {
+                        [cancel, 1 - cancel]
+                    };
+                    for index in order {
                         ui.allocate_ui(vec2(half, control_height()), |ui| add(ui, index));
                     }
                 });
@@ -3042,12 +3147,16 @@ pub(super) fn confirmation(
                 }
             }
         });
-    if modal.is_top_modal && !modal.any_popup_open && decision.is_none() {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            decision = Some(cancel);
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-            decision = Some(0);
-        }
+    if cancelled(&modal) {
+        return Some(cancel);
+    }
+    if modal.is_top_modal
+        && !modal.any_popup_open
+        && decision.is_none()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+    {
+        // A deliberate click or keyboard focus is required to delete anything.
+        decision = Some(if destructive { cancel } else { 0 });
     }
     decision
 }

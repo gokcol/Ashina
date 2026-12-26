@@ -1566,6 +1566,22 @@ fn decoded(doc: &Document, value: &Object) -> Option<Annotation> {
     let nm = d.get(b"NM").ok()?.as_str().ok()?;
     (nm == format!("MyPDF-{}", annotation.id).as_bytes()).then_some(annotation)
 }
+
+/// A managed parent and the children represented by the live review thread.
+/// Reject the entire group if a reader changed it in a way we cannot import.
+pub(crate) fn managed(
+    doc: &Document,
+    value: &Object,
+    threads: &crate::review_pdf::Threads<'_>,
+) -> Option<(Annotation, std::collections::HashSet<ObjectId>)> {
+    let mut annotation = decoded(doc, value)?;
+    let children = match value {
+        Object::Reference(id) => threads.read(*id, &mut annotation.object.review)?,
+        _ => Default::default(),
+    };
+    Some((annotation, children))
+}
+
 pub fn load(doc: &Document) -> Vec<Annotation> {
     let mut result = vec![];
     let mut seen = std::collections::HashSet::new();
@@ -1578,13 +1594,7 @@ pub fn load(doc: &Document) -> Vec<Annotation> {
         {
             let threads = crate::review_pdf::Threads::new(doc, array);
             for value in array {
-                if let Some(mut a) = decoded(doc, value) {
-                    if let Ok(id) = value.as_reference()
-                        && threads.read(id, &mut a.object.review).is_none()
-                    {
-                        continue;
-                    }
-
+                if let Some((mut a, _)) = managed(doc, value, &threads) {
                     a.page = number as usize - 1;
                     if !seen.insert(a.id.clone()) {
                         a.id = format!("{:032x}", rand::random::<u128>());
@@ -1615,12 +1625,9 @@ pub(crate) fn remove_managed(doc: &mut Document) -> Result<()> {
         let threads = crate::review_pdf::Threads::new(doc, &values);
         let mut remove = std::collections::HashSet::new();
         for value in &values {
-            if let Some(mut a) = decoded(doc, value)
-                && let Ok(id) = value.as_reference()
+            if let Ok(id) = value.as_reference()
+                && let Some((_, children)) = managed(doc, value, &threads)
             {
-                let Some(children) = threads.read(id, &mut a.object.review) else {
-                    continue;
-                };
                 remove.extend(children);
                 remove.insert(id);
             }
