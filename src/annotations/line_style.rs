@@ -1,5 +1,5 @@
 //! Optional overrides shared by saved styles, line previews and PDF appearances.
-use super::{Kind, LineEnd, LineEndings, Primitive, Style, line_endings};
+use super::{Kind, LineEnd, LineEndings, Primitive, StrokeStyle, Style, line_endings};
 use serde::{Deserialize, Serialize};
 
 /// All lengths are PDF points. Missing terminal values follow the shared size
@@ -76,20 +76,37 @@ impl Style {
         }
     }
 
+    fn pattern_options(&self) -> LineOptions {
+        let mut opts = self.line_options();
+        if self.legacy_pattern == Some(self.stroke) {
+            let unit = self.width.max(0.6);
+            match self.stroke {
+                StrokeStyle::Wave => {
+                    opts.spacing.get_or_insert(8. * unit);
+                }
+                StrokeStyle::Zigzag => {
+                    opts.amplitude.get_or_insert(1.2 * unit);
+                }
+                _ => {}
+            }
+        }
+        opts
+    }
+
     pub fn stroke_spacing(&self) -> f32 {
-        self.line_options()
+        self.pattern_options()
             .spacing
             .unwrap_or_else(|| self.stroke.default_spacing(self.width))
     }
 
     pub fn stroke_amplitude(&self) -> f32 {
-        self.line_options()
+        self.pattern_options()
             .amplitude
             .unwrap_or_else(|| self.stroke.default_amplitude(self.width))
     }
 
     pub(super) fn stroke_path(&self, points: Vec<super::Point2>, closed: bool) -> Vec<Primitive> {
-        let opts = self.line_options();
+        let opts = self.pattern_options();
         crate::stroke::path_with_options(
             points,
             closed,

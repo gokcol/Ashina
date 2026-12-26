@@ -31,7 +31,7 @@ impl StrokeStyle {
             Self::Dashed => "Dashed",
             Self::Dotted => "Dotted",
             Self::DashDot => "Dash-dot",
-            Self::Wave => "Wave",
+            Self::Wave => "Wavy",
             Self::ShortDash => "Short dash",
             Self::Zigzag => "Zigzag",
             Self::CrossTicks => "Cross ticks",
@@ -45,14 +45,16 @@ impl StrokeStyle {
             Self::Dashed => 2.5 * u,
             Self::ShortDash | Self::DashDot => 2. * u,
             Self::Dotted => 3. * u,
-            Self::Wave | Self::Zigzag | Self::CrossTicks => 8. * u,
+            Self::Wave => 14. * u,
+            Self::Zigzag | Self::CrossTicks => 8. * u,
         }
     }
     pub fn default_amplitude(self, width: f32) -> f32 {
         let u = width.max(0.6);
         match self {
-            Self::CrossTicks => 2. * u,
-            Self::Wave | Self::Zigzag => 1.2 * u,
+            // A quarter-period rise of 2 widths gives Zigzag 90° peaks.
+            Self::Zigzag | Self::CrossTicks => 2. * u,
+            Self::Wave => 1.2 * u,
             _ => 0.,
         }
     }

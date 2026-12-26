@@ -575,6 +575,9 @@ pub struct Style {
     pub corner_rounding: u8,
     #[serde(default)]
     pub stroke: StrokeStyle,
+    /// Keep the implicit dimensions of an older PDF when editing its original pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_pattern: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_endings: Option<LineEndings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -599,6 +602,7 @@ impl Default for Style {
             width: 2.0,
             corner_rounding: 0,
             stroke: StrokeStyle::Solid,
+            legacy_pattern: None,
             line_endings: None,
             line_options: None,
             font_size: 14.0,
@@ -1627,7 +1631,15 @@ fn decoded(doc: &Document, value: &Object) -> Option<Annotation> {
     if data.len() > crate::assets::MAX_ASSET_BYTES * 2 {
         return None;
     }
-    let annotation: Annotation = serde_json::from_slice(data).ok()?;
+    let mut annotation: Annotation = serde_json::from_slice(data).ok()?;
+    if !d.has(b"MyPDFPatternVersion")
+        && matches!(
+            annotation.style.stroke,
+            StrokeStyle::Wave | StrokeStyle::Zigzag
+        )
+    {
+        annotation.style.legacy_pattern = Some(annotation.style.stroke);
+    }
     if annotation.validate().is_err() {
         return None;
     }
@@ -3508,6 +3520,9 @@ fn encode_annotations(
         }
         if !a.object.review.author.is_empty() {
             d.set("T", text_string(&a.object.review.author));
+        }
+        if matches!(a.style.stroke, StrokeStyle::Wave | StrokeStyle::Zigzag) {
+            d.set("MyPDFPatternVersion", 2);
         }
         d.set("MyPDFThreadVersion", 1);
         if let Some(date) = crate::review_pdf::pdf_date(a.object.review.created) {
