@@ -14,6 +14,15 @@ pub enum Position {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Orientation {
+    /// Existing PDFs have upright labels, even after rotating the line.
+    #[default]
+    Horizontal,
+    FollowLine,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unit {
     #[default]
     Mm,
@@ -56,6 +65,11 @@ impl Unit {
 pub struct LineLabel {
     pub text: String,
     pub position: Position,
+    pub orientation: Orientation,
+    /// Custom clockwise angle in displayed page coordinates.
+    pub rotation: f32,
+    /// Fraction of the route length, measured from its start.
+    pub along: f32,
     pub size: f32,
     pub length: bool,
     pub angle: bool,
@@ -69,6 +83,9 @@ impl Default for LineLabel {
         Self {
             text: String::new(),
             position: Position::Inline,
+            orientation: Orientation::Horizontal,
+            rotation: 0.,
+            along: 0.5,
             size: 11.,
             length: false,
             angle: false,
@@ -88,6 +105,11 @@ impl LineLabel {
             "Use one line of up to 120 characters"
         );
         ensure!((6.0..=48.).contains(&self.size), "Invalid label size");
+        ensure!(
+            (-180.0..=180.).contains(&self.rotation),
+            "Invalid label rotation"
+        );
+        ensure!((0.0..=1.).contains(&self.along), "Invalid label position");
         ensure!(
             (1e-12..=1e12).contains(&self.scale),
             "Invalid measurement scale"
@@ -193,94 +215,244 @@ fn label_width(text: &str, size: f32) -> f32 {
     ems * size * 1.05 + 8.
 }
 
-/// Position captions at the halfway point along the connector, always upright
-/// in page space even after reflection. Short lines keep their heads intact.
-pub(super) fn decorate(a: &Annotation, primitives: &mut Vec<Primitive>) {
-    let Some(label) = a.object.line_label.as_deref().filter(|l| l.visible()) else {
-        return;
-    };
-    let Some(path) = line_center_path(a) else {
-        return;
-    };
-    let Some(metrics) = Metrics::along(a, &path) else {
-        return;
-    };
-    let text = label.format(metrics);
-    let width = label_width(&text, label.size);
-    let height = 1.35 * label.size + 2.;
-    let mut remaining = metrics.points * 0.5;
-    for pair in path.windows(2) {
-        let len = distance(pair[0], pair[1]);
-        if len <= 1e-6 || remaining > len {
-            remaining -= len;
+/// Nearest centerline point, measured along the full path. Keep marker
+/// trimming, dash breaks and label gaps out of the drag calculation.
+pub fn project_fraction(a: &Annotation, point: Point2) -> Option<f32> {
+    let path = line_center_path(a)?;
+    let point = a.untransformed(point);
+    let mut traversed = 0.;
+    let mut nearest = 0.;
+    let mut best = f64::INFINITY;
+    for segment in path.windows(2) {
+        let (p, q) = (segment[0], segment[1]);
+        let len = distance(p, q);
+        if len <= 1e-6 {
             continue;
         }
-        let start = a.rotated(pair[0]);
-        let end = a.rotated(pair[1]);
-        let mut mid = lerp(start, end, (remaining / len) as f32);
-        let [dx, dy] = [
-            (end[0] - start[0]) / len as f32,
-            (end[1] - start[1]) / len as f32,
-        ];
-        let gap = 2.
-            + a.style.width
-            + if a.style.stroke.default_amplitude(a.style.width) > 0. {
-                a.style.stroke_amplitude()
-            } else {
-                0.
-            };
-        let half_extent = ((width * 0.5 + gap) / dx.abs()).min((height * 0.5 + gap) / dy.abs());
-        let ends = a.line_endings().unwrap();
-        let opts = a.style.line_options();
-        let mut space = 4f32;
-        for (end, size) in [(ends.start, opts.start_size), (ends.end, opts.end_size)] {
-            if end != super::LineEnd::None {
-                space = space.max(size.unwrap_or(ends.size) + 2.);
-            }
+        let dot = f64::from(point[0] - p[0]) * f64::from(q[0] - p[0])
+            + f64::from(point[1] - p[1]) * f64::from(q[1] - p[1]);
+        let t = (dot / (len * len)).clamp(0., 1.);
+        let d = distance(point, lerp(p, q, t as f32));
+        if d < best {
+            best = d;
+            nearest = traversed + t * len;
         }
-        let inline = label.position == Position::Inline
-            && metrics.points as f32 > 2. * (half_extent + space);
-        if !inline {
-            let mut normal = [dy, -dx];
-            if normal[1] > 0. || (normal[1] == 0. && normal[0] > 0.) {
-                normal = [-normal[0], -normal[1]];
-            }
-            let offset = (normal[0].abs() * width + normal[1].abs() * height) * 0.5 + gap;
-            let offset = if label.position == Position::Below {
-                -offset
-            } else {
-                offset
-            };
-            mid = [mid[0] + normal[0] * offset, mid[1] + normal[1] * offset];
-        }
-        let rect = [
-            mid[0] - width * 0.5,
-            mid[1] - height * 0.5,
-            mid[0] + width * 0.5,
-            mid[1] + height * 0.5,
-        ];
-        if inline {
-            let clear = [rect[0] - gap, rect[1] - gap, rect[2] + gap, rect[3] + gap];
-            for primitive in std::mem::take(primitives) {
-                match primitive {
-                    Primitive::Path {
-                        points,
-                        closed: false,
-                        fill: false,
-                    } => cut_gap(a, &points, clear, primitives),
-                    other => primitives.push(other),
-                }
-            }
-        }
-        primitives.push(Primitive::Text {
-            text,
-            rect,
-            size: label.size,
-            centered: true,
-            color: None,
-        });
-        break;
+        traversed += len;
     }
+    best.is_finite().then(|| (nearest / traversed) as f32)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    /// Unrotated text box in displayed page points.
+    pub rect: Box2,
+    /// Clockwise degrees about the center of rect, independent of object rotation.
+    pub rotation: f32,
+    /// Effective centerline point before the above/below offset.
+    pub anchor: Point2,
+}
+
+/// Test the rotated caption itself, excluding the empty corners of its outer bounds.
+pub fn hit(rect: Box2, rotation: f32, point: Point2, tolerance: f32) -> bool {
+    let p = super::rotate(point, rect, -rotation);
+    (0..2).all(|i| p[i] >= rect[i] - tolerance && p[i] <= rect[i + 2] + tolerance)
+}
+
+/// Use the same placement for canvas interaction and the saved appearance.
+pub fn placement(a: &Annotation) -> Option<Placement> {
+    Some(layout(a)?.placement)
+}
+
+struct Layout {
+    placement: Placement,
+    text: String,
+    size: f32,
+    inline_gap: Option<f32>,
+}
+
+struct Frame {
+    anchor: Point2,
+    /// Unit vector pointing right (or up for vertical lines) in page space.
+    tangent: Point2,
+    rotation: f32,
+    /// Projection of the tangent onto the two text axes, ignoring signs.
+    alignment: Point2,
+}
+
+fn direction(a: Point2, b: Point2) -> Option<Point2> {
+    let length = distance(a, b) as f32;
+    (length > 1e-6).then(|| [(b[0] - a[0]) / length, (b[1] - a[1]) / length])
+}
+
+/// Blend neighboring directions on a sampled curve so the baseline turns
+/// continuously as the label moves. Preserve hard corners at elbow joints.
+fn tangent(path: &[Point2], i: usize, t: f32) -> Option<Point2> {
+    let current = direction(path[i], path[i + 1])?;
+    let adjacent = if t < 0.5 {
+        i.checked_sub(1)
+    } else {
+        Some(i + 1)
+    };
+    if let Some(j) = adjacent
+        && let Some(&end) = path.get(j + 1)
+        && let Some(other) = direction(path[j], end)
+        && current[0] * other[0] + current[1] * other[1] > 0.8
+    {
+        return direction([0., 0.], lerp(current, other, (t - 0.5).abs()));
+    }
+    Some(current)
+}
+
+fn frame(a: &Annotation, label: &LineLabel, path: &[Point2], mut at: f64) -> Option<Frame> {
+    for (i, pair) in path.windows(2).enumerate() {
+        let len = distance(pair[0], pair[1]);
+        if len <= 1e-6 || at > len + 1e-6 {
+            at -= len;
+            continue;
+        }
+        let t = (at / len).clamp(0., 1.) as f32;
+        let anchor = a.rotated(lerp(pair[0], pair[1], t));
+        let [mut x, mut y] = tangent(path, i, t)?;
+        if a.flip_x {
+            x = -x;
+        }
+        if a.flip_y {
+            y = -y;
+        }
+        let (sin, cos) = a.rotation.to_radians().sin_cos();
+        let (dx, dy) = (x * cos - y * sin, x * sin + y * cos);
+        // Both directions of a vertical line read bottom to top.
+        let [dx, dy] = if dx.abs() < 1e-5 {
+            [0., -1.]
+        } else if dx < 0. {
+            [-dx, -dy]
+        } else {
+            [dx, dy]
+        };
+        let rotation = match label.orientation {
+            Orientation::Horizontal => 0.,
+            Orientation::FollowLine => dy.atan2(dx).to_degrees(),
+            Orientation::Custom => label.rotation,
+        };
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        return Some(Frame {
+            anchor,
+            tangent: [dx, dy],
+            rotation,
+            alignment: [(dx * cos + dy * sin).abs(), (dy * cos - dx * sin).abs()],
+        });
+    }
+    None
+}
+
+fn layout(a: &Annotation) -> Option<Layout> {
+    let label = a.object.line_label.as_deref().filter(|l| l.visible())?;
+    let path = line_center_path(a)?;
+    let metrics = Metrics::along(a, &path)?;
+    let text = label.format(metrics);
+    let w = label_width(&text, label.size) * 0.5;
+    let h = (1.35 * label.size + 2.) * 0.5;
+    let at = metrics.points * f64::from(label.along);
+    let mut location = frame(a, label, &path, at)?;
+    let mut gap = 2. + a.style.width;
+    if a.style.stroke.default_amplitude(a.style.width) > 0. {
+        gap += a.style.stroke_amplitude();
+    }
+    if matches!(a.kind, super::Kind::DoubleLine { .. }) {
+        gap += a.style.width;
+    }
+    let ends = a.line_endings()?;
+    let opts = a.style.line_options();
+    let radius = |end, size: Option<f32>| {
+        if end == super::LineEnd::None {
+            0.
+        } else {
+            size.unwrap_or(ends.size)
+        }
+    };
+    let start = radius(ends.start, opts.start_size);
+    let end = radius(ends.end, opts.end_size);
+    let mut inline = false;
+    if label.position == Position::Inline {
+        // Clamp to usable shaft length before moving off the line. A routed
+        // shaft may return to a head, so also check the actual endpoint tips.
+        let [x, y] = location.alignment;
+        let extent = ((w + gap) / x).min((h + gap) / y);
+        let min = f64::from(extent + (start + 2.).max(4.));
+        let max = metrics.points - f64::from(extent + (end + 2.).max(4.));
+        if min <= max {
+            let adjusted = at.clamp(min, max);
+            if adjusted != at {
+                location = frame(a, label, &path, adjusted)?;
+            }
+            let (sin, cos) = location.rotation.to_radians().sin_cos();
+            let clear = |tip: Point2, size: f32| {
+                let [x, y] = a.rotated(tip);
+                let (x, y) = (x - location.anchor[0], y - location.anchor[1]);
+                let du = ((x * cos + y * sin).abs() - w - gap).max(0.);
+                let dv = ((y * cos - x * sin).abs() - h - gap).max(0.);
+                du.hypot(dv) > size
+            };
+            inline = clear(path[0], start) && clear(*path.last()?, end);
+        }
+    }
+    let mut center = location.anchor;
+    if !inline {
+        let [x, y] = location.alignment;
+        let [dx, dy] = location.tangent;
+        let mut offset = y * w + x * h + gap;
+        // Leave the full outline of an oversized marker visible on short
+        // lines, or when an offset label is dragged next to an endpoint.
+        for (tip, size) in [(path[0], start), (*path.last()?, end)] {
+            if size > 0.
+                && distance(location.anchor, a.rotated(tip)) < f64::from(x * w + y * h + size)
+            {
+                offset = offset.max(y * w + x * h + 2. + a.style.width + size * 0.75);
+            }
+        }
+        if label.position == Position::Below {
+            offset = -offset;
+        }
+        center = [center[0] + dy * offset, center[1] - dx * offset];
+    }
+    Some(Layout {
+        placement: Placement {
+            rect: [center[0] - w, center[1] - h, center[0] + w, center[1] + h],
+            rotation: location.rotation,
+            anchor: location.anchor,
+        },
+        text,
+        size: label.size,
+        inline_gap: inline.then_some(gap),
+    })
+}
+
+pub(super) fn decorate(a: &Annotation, primitives: &mut Vec<Primitive>) {
+    let Some(layout) = layout(a) else { return };
+    let Placement { rect, rotation, .. } = layout.placement;
+    if let Some(gap) = layout.inline_gap {
+        let clear = [rect[0] - gap, rect[1] - gap, rect[2] + gap, rect[3] + gap];
+        for primitive in std::mem::take(primitives) {
+            match primitive {
+                Primitive::Path {
+                    points,
+                    closed: false,
+                    fill: false,
+                } => {
+                    cut_gap(a, &points, clear, rotation, primitives);
+                }
+                other => primitives.push(other),
+            }
+        }
+    }
+    primitives.push(Primitive::Text {
+        text: layout.text,
+        rect,
+        size: layout.size,
+        centered: true,
+        color: None,
+        page_rotation: Some(rotation),
+    });
 }
 
 fn lerp(a: Point2, b: Point2, t: f32) -> Point2 {
@@ -289,7 +461,7 @@ fn lerp(a: Point2, b: Point2, t: f32) -> Point2 {
 
 // Cut a transparent gap rather than masking the document with a white box.
 // Preserve each uninterrupted run so bends and line patterns keep continuity.
-fn cut_gap(a: &Annotation, path: &[Point2], rect: Box2, out: &mut Vec<Primitive>) {
+fn cut_gap(a: &Annotation, path: &[Point2], rect: Box2, rotation: f32, out: &mut Vec<Primitive>) {
     let Some(&start) = path.first() else {
         return;
     };
@@ -305,9 +477,13 @@ fn cut_gap(a: &Annotation, path: &[Point2], rect: Box2, out: &mut Vec<Primitive>
             run.clear();
         }
     };
+    // Clip in the text's local axes but keep all output vertices in the
+    // annotation's original frame. No unrotation of cut points is needed.
+    let local = |p| super::rotate(a.rotated(p), rect, -rotation);
+    let mut previous = local(start);
     for s in path.windows(2) {
-        let u = a.rotated(s[0]);
-        let v = a.rotated(s[1]);
+        let v = local(s[1]);
+        let u = std::mem::replace(&mut previous, v);
         let (mut enter, mut exit) = (0f32, 1f32);
         for axis in 0..2 {
             let delta = v[axis] - u[axis];
@@ -343,7 +519,7 @@ fn cut_gap(a: &Annotation, path: &[Point2], rect: Box2, out: &mut Vec<Primitive>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::annotations::{self, Kind, Route, Style};
+    use crate::annotations::{self, Kind, Route, Style, connector, rotate};
 
     fn line() -> Annotation {
         let mut a = Annotation::new(
@@ -371,6 +547,114 @@ mod tests {
                 _ => None,
             })
             .expect("a visible line label")
+    }
+
+    #[test]
+    fn legacy_labels_stay_horizontal_and_follow_line_stays_readable() {
+        let mut a = line();
+        a.object.line_label =
+            Some(serde_json::from_str(r#"{"text":"Span","length":true}"#).unwrap());
+        a.rotate_by(32.);
+        let original = placement(&a).unwrap();
+        assert_eq!(original.rotation, 0.);
+        assert_eq!(original.anchor, [188., 161.]);
+        a.object.line_label.as_mut().unwrap().orientation = Orientation::FollowLine;
+        for (rotation, expected) in [
+            (32., 32.),
+            (-50., -50.),
+            (140., -40.),
+            (90., -90.),
+            (-90., -90.),
+        ] {
+            a.rotation = rotation;
+            for reverse in [false, true] {
+                a.flip_x = reverse;
+                let p = placement(&a).unwrap();
+                assert!((p.rotation - expected).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn drag_projects_onto_local_bezier_tangent_with_rotation_and_reflection() {
+        let mut a = line();
+        connector::set_route(&mut a, connector::Routing::Bezier);
+        connector::move_control(&mut a, 0, [100., 50.]);
+        connector::move_control(&mut a, 1, [204., 268.]);
+        a.rotate_by(17.);
+        a.flip_horizontal();
+        let path = line_center_path(&a).unwrap();
+        for i in [2, 20, 41] {
+            let start = a.rotated(path[i]);
+            let end = a.rotated(path[i + 1]);
+            let middle = lerp(start, end, 0.5);
+            let along = project_fraction(&a, middle).unwrap();
+            let label = a.object.line_label.as_mut().unwrap();
+            label.position = Position::Above;
+            label.orientation = Orientation::FollowLine;
+            label.along = along;
+            let p = placement(&a).unwrap();
+            assert!(distance(p.anchor, middle) < 0.001);
+            let [x, y] = direction(start, end).unwrap();
+            let (sin, cos) = p.rotation.to_radians().sin_cos();
+            assert!((x * cos + y * sin).abs() > 0.9999);
+            assert!((-90.0..=90.).contains(&p.rotation));
+        }
+        assert_eq!(project_fraction(&a, [f32::NAN, 42.]), None);
+    }
+
+    #[test]
+    fn inline_clip_tracks_rotation_and_leaves_space_for_heads() {
+        let mut a = line();
+        a.rotate_by(42.);
+        a.flip_vertical();
+        for (orientation, along) in [
+            (Orientation::Custom, 0.35),
+            (Orientation::FollowLine, 0.),
+            (Orientation::FollowLine, 1.),
+        ] {
+            let label = a.object.line_label.as_mut().unwrap();
+            label.orientation = orientation;
+            label.rotation = 30.;
+            label.along = along;
+            let p = placement(&a).unwrap();
+            if orientation == Orientation::Custom {
+                assert_eq!(p.rotation, 30.);
+            }
+            let parts = annotations::primitives(&a);
+            let mut halves = 0;
+            for part in parts {
+                if let Primitive::Path { points, .. } = part {
+                    let cut = a.rotated(points[usize::from(halves == 0)]);
+                    assert!(!hit(p.rect, p.rotation, cut, 3.9));
+                    assert!(hit(p.rect, p.rotation, cut, 4.1));
+                    halves += 1;
+                }
+            }
+            assert_eq!(halves, 2);
+            assert!(distance(p.anchor, a.rotated([296., 161.])) > 10.);
+        }
+    }
+
+    #[test]
+    fn rotated_label_uses_its_real_outline_for_hits_and_bounds() {
+        let mut a = line();
+        let label = a.object.line_label.as_mut().unwrap();
+        label.text = "Supply duct".into();
+        label.orientation = Orientation::FollowLine;
+        label.position = Position::Above;
+        label.along = 0.18;
+        a.rotate_by(55.);
+        let p = placement(&a).unwrap();
+        let [x, y, x2, y2] = p.rect;
+        assert!(!hit(p.rect, p.rotation, [x, y], 0.));
+        let bounds = a.bounds();
+        for point in [[x + 1., y + 1.], [x2 - 1., y2 - 1.]] {
+            let corner = rotate(point, p.rect, p.rotation);
+            assert!(hit(p.rect, p.rotation, corner, 0.));
+            assert!(a.hit_test(corner, 0.));
+            assert!((0..2).all(|i| (bounds[i]..=bounds[i + 2]).contains(&corner[i])));
+        }
     }
 
     #[test]
@@ -464,6 +748,12 @@ mod tests {
 
     #[test]
     fn save_and_reopen_includes_editable_caption_and_visible_glyphs() -> Result<()> {
+        verify_export(Orientation::Horizontal, 0.5, 0.)?;
+        verify_export(Orientation::FollowLine, 0.35, -25.)?;
+        verify_export(Orientation::Custom, 0.62, 38.)
+    }
+
+    fn verify_export(orientation: Orientation, along: f32, expected_rotation: f32) -> Result<()> {
         let mut a = line();
         let label = a.object.line_label.as_mut().unwrap();
         label.text = "Ölçü".into();
@@ -471,6 +761,9 @@ mod tests {
         label.angle = true;
         label.scale = 12.5;
         label.position = Position::Above;
+        label.orientation = orientation;
+        label.along = along;
+        label.rotation = 38.;
         a.rotate_by(25.);
         a.flip_horizontal();
         let pdf = annotations::export(
@@ -496,14 +789,20 @@ mod tests {
             appearance.matches(" Tj").count(),
             caption(&a).unwrap().chars().count()
         );
-        // Read the PDF appearance independently of the editor. Both ends of
-        // the upright label should contain ink after rotating and reflecting.
+        // Sample both ends of the rendered caption at its expected angle.
+        // A mirrored, displaced or clipped label should not pass silently.
         let ([w, _], rgba) = crate::viewer::render_page(&pdf, 0, 2.)?;
-        let [left, top, right, bottom] = label_box(&a).map(|x| (x * 2.) as usize);
+        let rect = label_box(&a).map(|x| x * 2.);
+        let [left, top, right, bottom] = rect.map(|x| x as usize);
         let third = (right - left) / 3;
         for start in [left, right - third] {
             let ink = (top..bottom)
-                .flat_map(|y| (start..start + third).map(move |x| (y * w + x) * 4))
+                .flat_map(|y| {
+                    (start..start + third).map(move |x| {
+                        let [u, v] = rotate([x as f32, y as f32], rect, expected_rotation);
+                        (v as usize * w + u as usize) * 4
+                    })
+                })
                 .filter(|&i| rgba[i] < 160 && rgba[i + 3] > 0)
                 .count();
             assert!(ink > 50, "cropped or displaced caption: {ink} pixels");
@@ -516,6 +815,13 @@ mod tests {
         let mut a = line();
         assert!(a.validate().is_ok());
         let original = a.object.line_label.clone();
+        for (along, rotation) in [(-0.1, 0.), (1.1, 32.), (0.5, 181.), (0., f32::NAN)] {
+            let label = a.object.line_label.as_mut().unwrap();
+            label.along = along;
+            label.rotation = rotation;
+            assert!(a.validate().is_err());
+        }
+        a.object.line_label = original.clone();
         a.object.line_label.as_mut().unwrap().scale = f64::NAN;
         assert!(a.validate().is_err());
         a.object.line_label = original;

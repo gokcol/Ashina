@@ -804,6 +804,7 @@ fn paint_with_path(
                 size,
                 centered,
                 color: text_color,
+                ..
             } => {
                 paint_preview_text(
                     &painter,

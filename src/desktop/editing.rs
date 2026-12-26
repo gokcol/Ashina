@@ -436,6 +436,7 @@ struct Gesture {
     /// The corner being dragged (top-left, top-right, bottom-right, bottom-left).
     resize: Option<usize>,
     endpoint: Option<usize>,
+    label_drag: Option<line_labels::LabelDrag>,
     rotate: bool,
     duplicate: bool,
     guides: manipulation::Guides,
@@ -2237,6 +2238,16 @@ pub(super) fn page_object_interaction(
             .as_ref()
             .filter(|a| Some(&a.id) == tab.selected_annotation.as_ref() && !editor.hide_guides)
             .and_then(|a| corner_at(a, p, scale));
+        let label_drag = original
+            .as_ref()
+            .filter(|a| {
+                a.object.line_label.is_some()
+                    && endpoint.is_none()
+                    && !rotating
+                    && resize.is_none()
+                    && !ctx.input(|i| i.modifiers.alt)
+            })
+            .and_then(|a| line_labels::LabelDrag::begin(a, p));
         if (matches!(editor.mode, Mode::Annotate | Mode::Draw | Mode::Edit)
             && editable
             && (editor.tool != Tool::Select || original.is_some())
@@ -2258,6 +2269,7 @@ pub(super) fn page_object_interaction(
                 rotate: rotating,
                 resize,
                 endpoint,
+                label_drag,
                 duplicate: ctx.input(|i| i.modifiers.alt)
                     && endpoint.is_none()
                     && resize.is_none()
@@ -2308,6 +2320,8 @@ pub(super) fn page_object_interaction(
                     let proportional =
                         keeps_proportions(&original.kind) || ctx.input(|i| i.modifiers.shift);
                     next.rect = resized(original.rect, corner, p, proportional);
+                } else if let Some(drag) = gesture.label_drag {
+                    drag.update(&mut next, gesture.start, p, scale);
                 } else {
                     let w = next.rect[2] - next.rect[0];
                     let h = next.rect[3] - next.rect[1];
@@ -2376,7 +2390,7 @@ pub(super) fn page_object_interaction(
                 };
                 editor.base_annotation(tab, page, r, gesture.start, p, &points)
             };
-            if preview.line_endings().is_some() {
+            if gesture.label_drag.is_none() && preview.line_endings().is_some() {
                 if gesture.original.is_some() && gesture.endpoint.is_none() {
                     ann::connector::detach(&mut preview);
                 } else if editor.snapping
@@ -8597,6 +8611,67 @@ mod tests {
         session.undo();
         assert_eq!(session.annotations, saved);
     }
+    #[test]
+    fn dragging_a_label_keeps_the_attached_arrow_and_snaps_to_center_in_one_undo_step() {
+        use ann::line_label::{self, LineLabel, Orientation, Position};
+        let (ctx, mut app) = ready_ribbon();
+        app.editor.mode = Mode::Draw;
+        app.editor.snapping = true;
+        app.editor.select_tool(Tool::Select);
+        let target = Annotation::new(
+            0,
+            [400., 180., 470., 220.],
+            Kind::Rectangle,
+            Style::default(),
+        );
+        let mut arrow = Annotation::new(
+            0,
+            [100., 100., 400., 200.],
+            Kind::Line {
+                start: [0., 0.],
+                end: [1., 1.],
+                arrow: true,
+            },
+            Style::default(),
+        );
+        assert!(ann::connector::snap(
+            &mut arrow,
+            1,
+            std::slice::from_ref(&target),
+            5.
+        ));
+        arrow.object.line_label = Some(Box::new(LineLabel {
+            text: "Cable".into(),
+            orientation: Orientation::FollowLine,
+            position: Position::Above,
+            along: 0.25,
+            ..Default::default()
+        }));
+        let saved = vec![target, arrow.clone()];
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(saved.clone())
+            .unwrap();
+        selection::set(&mut app.tabs[0], &mut app.editor, vec![arrow.id.clone()]);
+        input(&mut app, &ctx, vec![]);
+        let [x, y, u, v] = line_label::placement(&arrow).unwrap().rect;
+        let grab = [(x + u) / 2. + 4., (y + v) / 2.];
+        pointer(&mut app, &ctx, grab, Some(true));
+        let p = [grab[0] + 72., grab[1] + 24.];
+        pointer(&mut app, &ctx, p, None);
+        let drag = app.editor.gesture.as_ref().expect("live drag");
+        assert!(drag.label_drag.is_some());
+        arrow.object.line_label.as_mut().unwrap().along = 0.5;
+        assert_eq!(drag.preview.as_ref(), Some(&arrow));
+        pointer(&mut app, &ctx, p, Some(false));
+        let session = app.tabs[0].session.as_mut().unwrap();
+        assert_eq!(session.annotations[1], arrow);
+        session.undo();
+        assert_eq!(session.annotations, saved);
+    }
+
     #[test]
     fn bezier_drawing_drags_handles_and_removes_only_the_clicked_anchor() {
         use ann::connector::{self, Routing};

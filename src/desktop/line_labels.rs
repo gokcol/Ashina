@@ -3,7 +3,7 @@
 use super::{RichText, editing, egui, theme, ui};
 use mypdf_milestone0::annotations::{
     Annotation,
-    line_label::{LineLabel, Metrics, Position, Unit},
+    line_label::{self, LineLabel, Metrics, Orientation, Position, Unit},
 };
 
 fn focus_id(tab_id: u64, id: &str) -> egui::Id {
@@ -35,7 +35,15 @@ pub(super) fn controls(ui: &mut egui::Ui, tab_id: u64, a: &mut Annotation) -> Op
         .data_mut(|d| d.remove_temp::<bool>(focus_id(tab_id, &a.id)))
         .unwrap_or(false);
     let mut focus = None;
-    let mut label = a.object.line_label.as_deref().cloned().unwrap_or_default();
+    let mut label = a
+        .object
+        .line_label
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| LineLabel {
+            orientation: Orientation::FollowLine,
+            ..Default::default()
+        });
     ui.push_id(("line_label", tab_id, &a.id), |ui| {
         egui::CollapsingHeader::new("Label & measurement")
             .default_open(label.visible())
@@ -75,11 +83,13 @@ pub(super) fn controls(ui: &mut egui::Ui, tab_id: u64, a: &mut Annotation) -> Op
                     focus = length_controls(ui, tab_id, &mut label, metrics).or(focus);
                 }
                 if label.visible() {
+                    focus = placement_controls(ui, &mut label).or(focus);
                     let positions = [Position::Above, Position::Inline, Position::Below];
                     let index = positions.iter().position(|p| *p == label.position).unwrap();
                     if let Some(i) = ui::segmented(ui, &["Above", "Inline", "Below"], index) {
                         label.position = positions[i];
                     }
+                    along_line(ui, &mut label);
                     focus = editing::property_slider(
                         ui,
                         "Label size",
@@ -99,6 +109,101 @@ pub(super) fn controls(ui: &mut egui::Ui, tab_id: u64, a: &mut Annotation) -> Op
         a.object.line_label = None;
     }
     focus
+}
+
+fn placement_controls(ui: &mut egui::Ui, label: &mut LineLabel) -> Option<egui::Id> {
+    use Orientation::{Custom, FollowLine, Horizontal};
+    let name = |orientation| match orientation {
+        FollowLine => "Follow line",
+        Horizontal => "Horizontal",
+        Custom => "Custom",
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Orientation").size(12.).color(theme::muted()));
+        egui::ComboBox::from_id_salt("label_orientation")
+            .selected_text(name(label.orientation))
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for value in [FollowLine, Horizontal, Custom] {
+                    ui.selectable_value(&mut label.orientation, value, name(value));
+                }
+            });
+    });
+    if label.orientation != Custom {
+        return None;
+    }
+    // Display positive angles counterclockwise, just like the Angle measurement.
+    let mut angle = -label.rotation;
+    let focus = editing::property_slider(ui, "Rotation", &mut angle, -180.0..=180., "°");
+    label.rotation = -angle;
+    focus
+}
+
+fn along_line(ui: &mut egui::Ui, label: &mut LineLabel) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Along line").size(12.).color(theme::muted()));
+        ui.spacing_mut().slider_width = ui.available_width();
+        let mut position = label.along;
+        let r = ui::numeric_slider(
+            ui,
+            egui::Slider::new(&mut position, 0.0..=1.)
+                .show_value(false)
+                .smart_aim(false),
+        );
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), "Along line")
+        });
+        if r.double_clicked() {
+            label.along = 0.5;
+        } else if r.changed() {
+            label.along = if r.dragged() && (position - 0.5).abs() < 0.035 {
+                0.5
+            } else {
+                position
+            };
+        }
+        r.on_hover_text(
+            "Drag the label on the page or slide it here. Double-click the slider to center.",
+        );
+    });
+}
+
+/// Capture the on-path anchor at press time. Moving from anywhere in the
+/// text then preserves both the grab offset and the chosen side of the line.
+#[derive(Clone, Copy)]
+pub(super) struct LabelDrag {
+    anchor: [f32; 2],
+    length: f32,
+}
+
+impl LabelDrag {
+    pub(super) fn begin(a: &Annotation, p: [f32; 2]) -> Option<Self> {
+        let placement = line_label::placement(a)?;
+        if !line_label::hit(placement.rect, placement.rotation, p, 0.) {
+            return None;
+        }
+        Some(Self {
+            anchor: placement.anchor,
+            length: Metrics::of(a)?.points as f32,
+        })
+    }
+
+    pub(super) fn update(self, a: &mut Annotation, start: [f32; 2], p: [f32; 2], scale: f32) {
+        let target = [
+            self.anchor[0] + (p[0] - start[0]),
+            self.anchor[1] + (p[1] - start[1]),
+        ];
+        if let Some(along) = line_label::project_fraction(a, target)
+            && let Some(label) = &mut a.object.line_label
+        {
+            let snap = (6. / (self.length * scale)).min(0.08);
+            label.along = if (along - 0.5).abs() <= snap {
+                0.5
+            } else {
+                along
+            };
+        }
+    }
 }
 
 fn length_controls(
@@ -255,6 +360,12 @@ mod tests {
         assert!(frame(&mut a, vec![]).is_some());
         assert!(a.object.line_label.is_none());
         assert!(frame(&mut a, vec![egui::Event::Text("Height".into())]).is_some());
-        assert_eq!(a.object.line_label.unwrap().text, "Height");
+        let label = a.object.line_label.as_mut().unwrap();
+        assert_eq!(label.text, "Height");
+        assert_eq!(label.orientation, Orientation::FollowLine);
+        label.orientation = Orientation::Custom;
+        label.rotation = -32.;
+        frame(&mut a, vec![]);
+        assert_eq!(a.object.line_label.unwrap().rotation, -32.);
     }
 }
