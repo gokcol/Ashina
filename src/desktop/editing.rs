@@ -1193,11 +1193,9 @@ impl EditorState {
             },
             Tool::Asset => {
                 if let Some(asset) = &self.placed {
-                    style = asset.style.clone();
-                    asset.kind.clone()
-                } else {
-                    Kind::Symbol(Symbol::Check)
+                    return asset.annotation(page, r);
                 }
+                Kind::Symbol(Symbol::Check)
             }
             _ => Kind::Rectangle,
         };
@@ -1219,10 +1217,6 @@ impl EditorState {
         }
         if self.tool == Tool::Note && self.voice_note {
             a.voice = Some(mypdf_milestone0::voice::Clip::default());
-        }
-        if self.tool == Tool::Asset {
-            a.asset_id = self.placed.as_ref().map(|a| a.id.clone());
-            a.object.stamp = self.placed.as_ref().is_some_and(|a| a.stamp);
         }
         a
     }
@@ -1460,12 +1454,7 @@ pub(super) fn paint_asset(
     let base = vec2(240.0, 240.0 / asset.aspect.max(0.01));
     let scale = (rect.width() / base.x).min(rect.height() / base.y);
     let origin = rect.center() - base * scale / 2.;
-    let mut preview = Annotation::new(
-        0,
-        [0.0, 0.0, base.x, base.y],
-        asset.kind.clone(),
-        asset.style.clone(),
-    );
+    let mut preview = asset.annotation(0, [0.0, 0.0, base.x, base.y]);
     preview.style.width = (1.8 / scale).max(preview.style.width);
     paint_annotation(
         editor,
@@ -1922,7 +1911,7 @@ pub(super) fn page_object_interaction(
             editor.tool = Tool::Asset;
             let r = placement(editor, tab, page, normal(pos), true);
             (editor.tool, editor.placed) = armed;
-            let mut ghost = Annotation::new(page, r, asset.kind.clone(), asset.style.clone());
+            let mut ghost = asset.annotation(page, r);
             ghost.style.opacity *= 0.55;
             let painter = ui
                 .painter()
@@ -2136,18 +2125,23 @@ pub(super) fn page_object_interaction(
                     && !a.object.locked
                     && a.line_endings().is_some()
                 {
+                    use ann::connector::{self, Routing};
+                    let route = connector::routing(&a);
                     if let Some(index) =
                         manipulation::endpoint_at(&a, p, scale).and_then(|i| i.checked_sub(2))
                         && !editor.hide_guides
-                        && ann::connector::routing(&a) == ann::connector::Routing::Segments
+                        && (route == Routing::Segments
+                            || (route == Routing::Bezier && connector::is_anchor(index)))
                         && let Some(session) = &mut tab.session
                     {
                         let mut entries = session.annotations.clone();
                         if let Some(line) = entries.iter_mut().find(|entry| entry.id == a.id) {
-                            if ann::connector::controls(line).len() == 1 {
-                                ann::connector::set_route(line, ann::connector::Routing::Straight);
+                            if route == Routing::Bezier {
+                                connector::remove_point(line, index);
+                            } else if connector::controls(line).len() == 1 {
+                                connector::set_route(line, Routing::Straight);
                             } else {
-                                ann::connector::edit_bends(line, Some(index));
+                                connector::edit_bends(line, Some(index));
                             }
                             if let Err(err) = session.commit(entries) {
                                 *status = Some((err.to_string(), true));
@@ -2308,12 +2302,8 @@ pub(super) fn page_object_interaction(
                         ctx.input(|i| i.modifiers.shift),
                     );
                 } else if let Some(end) = gesture.endpoint {
-                    next = manipulation::move_endpoint(
-                        original,
-                        end,
-                        p,
-                        ctx.input(|i| i.modifiers.shift),
-                    );
+                    next =
+                        manipulation::move_endpoint(original, end, p, ctx.input(|i| i.modifiers));
                 } else if let Some(corner) = gesture.resize {
                     let proportional =
                         keeps_proportions(&original.kind) || ctx.input(|i| i.modifiers.shift);
@@ -4446,6 +4436,7 @@ impl Viewer {
                     current.kind.clone()
                 };
                 asset.style = current.style.clone();
+                asset.capture_connector(&current);
                 asset.aspect =
                     (current.rect[2] - current.rect[0]) / (current.rect[3] - current.rect[1]);
                 let asset_id = asset.id.clone();
@@ -4472,27 +4463,21 @@ impl Viewer {
             }
         }
         if save_asset {
+            let a = self.editor.draft.as_ref().unwrap_or(&selected);
             let mut asset = Asset::new(
                 &self.editor.asset_name,
-                {
-                    let a = self.editor.draft.as_ref().unwrap_or(&selected);
-                    if let Kind::Image { png } = &a.kind {
-                        Kind::Image {
-                            png: mypdf_milestone0::object_tools::cropped(png, a.object.crop)
-                                .unwrap_or_else(|_| png.clone()),
-                        }
-                    } else {
-                        a.kind.clone()
+                if let Kind::Image { png } = &a.kind {
+                    Kind::Image {
+                        png: mypdf_milestone0::object_tools::cropped(png, a.object.crop)
+                            .unwrap_or_else(|_| png.clone()),
                     }
+                } else {
+                    a.kind.clone()
                 },
-                self.editor
-                    .draft
-                    .as_ref()
-                    .unwrap_or(&selected)
-                    .style
-                    .clone(),
-                (selected.rect[2] - selected.rect[0]) / (selected.rect[3] - selected.rect[1]),
+                a.style.clone(),
+                (a.rect[2] - a.rect[0]) / (a.rect[3] - a.rect[1]),
             );
+            asset.capture_connector(a);
             asset.stamp = stamp;
             match self.editor.add_asset(asset) {
                 Ok(()) => {
@@ -4706,12 +4691,8 @@ impl Viewer {
                                                         + 10.0
                                                         + (54.0 - base.y * scale) / 2.0,
                                                 );
-                                                let mut preview = Annotation::new(
-                                                    0,
-                                                    [0.0, 0.0, base.x, base.y],
-                                                    asset.kind.clone(),
-                                                    asset.style.clone(),
-                                                );
+                                                let mut preview =
+                                                    asset.annotation(0, [0., 0., base.x, base.y]);
                                                 preview.style.width =
                                                     (1.8 / scale).max(preview.style.width);
                                                 let painter =
@@ -4987,14 +4968,7 @@ impl Viewer {
         let [width, height] =
             self.editor
                 .asset_placement_size(&asset, [width, width / asset.aspect], page);
-        let mut mark = Annotation::new(
-            tab.page,
-            [0., 0., width, height],
-            asset.kind.clone(),
-            asset.style.clone(),
-        );
-        mark.asset_id = Some(asset.id.clone());
-        mark.object.stamp = asset.stamp;
+        let mark = asset.annotation(tab.page, [0., 0., width, height]);
         let stamp = asset.stamp;
         selection::set(tab, &mut self.editor, vec![]);
         self.editor.placed = Some(asset);
@@ -8622,6 +8596,45 @@ mod tests {
         );
         session.undo();
         assert_eq!(session.annotations, saved);
+    }
+    #[test]
+    fn bezier_drawing_drags_handles_and_removes_only_the_clicked_anchor() {
+        use ann::connector::{self, Routing};
+        let (ctx, mut app) = ready_ribbon();
+        app.editor.mode = Mode::Draw;
+        app.editor.select_tool(Tool::Arrow);
+        app.editor.path_override = Some(Routing::Bezier);
+        draw_tool_once(&mut app, &ctx);
+        let current = |app: &Viewer| app.tabs[0].session.as_ref().unwrap().annotations[0].clone();
+        let mut line = current(&app);
+        assert_eq!(connector::routing(&line), Routing::Bezier);
+        let ends = connector::ends(&line).unwrap();
+        let p = connector::controls(&line)[0];
+        pointer(&mut app, &ctx, p, Some(true));
+        pointer(&mut app, &ctx, [156., 80.], None);
+        pointer(&mut app, &ctx, [156., 80.], Some(false));
+        line = current(&app);
+        assert_eq!(connector::controls(&line)[0], [156., 80.]);
+        assert_eq!(connector::ends(&line).unwrap(), ends);
+        connector::add_point(&mut line);
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![line.clone()])
+            .unwrap();
+        selection::set(&mut app.tabs[0], &mut app.editor, vec![line.id.clone()]);
+        input(&mut app, &ctx, vec![]);
+        let anchor = connector::controls(&line)[2];
+        for _ in 0..2 {
+            pointer(&mut app, &ctx, anchor, Some(true));
+            pointer(&mut app, &ctx, anchor, Some(false));
+        }
+        assert!(!app.editor.reveal_label);
+        assert_eq!(connector::controls(&current(&app)).len(), 2);
+        assert_eq!(app.editor.draft.as_ref(), Some(&current(&app)));
+        app.tabs[0].session.as_mut().unwrap().undo();
+        assert_eq!(current(&app), line);
     }
     #[test]
     fn bend_drag_moves_only_one_handle_and_double_click_requests_label() {

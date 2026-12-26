@@ -1,5 +1,5 @@
 //! Local reusable artwork. No passwords or private keys belong in this store.
-use crate::annotations::{Kind, Style};
+use crate::annotations::{Annotation, Box2, Kind, Style, connector::Connector};
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,8 @@ pub struct Asset {
     pub kind: Kind,
     pub style: Style,
     pub aspect: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connector: Option<Box<Connector>>,
     #[serde(default)]
     pub stamp: bool,
     #[serde(default)]
@@ -172,6 +174,7 @@ impl Asset {
             kind,
             style,
             aspect,
+            connector: None,
             stamp: false,
             signature: false,
             favorite: false,
@@ -179,6 +182,21 @@ impl Asset {
             tags: String::new(),
             last_used: 0,
         }
+    }
+    /// Keep the reusable, normalized path without links into the source PDF.
+    pub fn capture_connector(&mut self, source: &Annotation) {
+        self.connector = source.object.connector.clone();
+        if let Some(path) = &mut self.connector {
+            path.targets = [None, None];
+        }
+    }
+    /// Library thumbnails, drag previews and placed copies use the same geometry.
+    pub fn annotation(&self, page: usize, rect: Box2) -> Annotation {
+        let mut a = Annotation::new(page, rect, self.kind.clone(), self.style.clone());
+        a.asset_id = Some(self.id.clone());
+        a.object.stamp = self.stamp;
+        a.object.connector = self.connector.clone();
+        a
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -194,14 +212,11 @@ impl Asset {
             self.folder.len() <= 100 && self.tags.len() <= 400,
             "Folder or tags are too long"
         );
-        self.kind.validate()?;
-        crate::annotations::Annotation::new(
-            0,
-            [0.0, 0.0, 100.0, 100.0],
-            self.kind.clone(),
-            self.style.clone(),
-        )
-        .validate()
+        ensure!(
+            !self.connector.as_ref().is_some_and(|path| path.linked()),
+            "Library artwork cannot link to a document"
+        );
+        self.annotation(0, [0., 0., 100., 100.]).validate()
     }
 }
 

@@ -380,6 +380,56 @@ fn library_persists_assets_and_detects_another_writer() {
 }
 
 #[test]
+fn library_keeps_editable_connector_geometry_without_source_links() {
+    use ann::connector::{self, Routing};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut library = assets::Library::open(tmp.path().to_owned()).unwrap();
+    let shape = Annotation::new(0, [10., 60., 60., 120.], Kind::Rectangle, Style::default());
+    for route in [Routing::Bezier, Routing::Segments] {
+        let mut line = Annotation::new(
+            0,
+            [60., 90., 240., 170.],
+            Kind::DoubleArrow {
+                start: [0., 0.],
+                end: [1., 1.],
+            },
+            Style::default(),
+        );
+        connector::set_route(&mut line, route);
+        if route == Routing::Bezier {
+            connector::add_point(&mut line);
+            connector::move_control(&mut line, 2, [135., 65.]);
+        } else {
+            connector::move_control(&mut line, 0, [110., 160.]);
+        }
+        assert!(connector::snap(
+            &mut line,
+            0,
+            std::slice::from_ref(&shape),
+            1.
+        ));
+        let mut asset = assets::Asset::new("Path", line.kind.clone(), line.style.clone(), 2.);
+        asset.capture_connector(&line);
+        assert!(line.object.connector.as_ref().unwrap().linked());
+        library.put(asset.clone()).unwrap();
+        let reloaded = assets::Library::open(tmp.path().to_owned()).unwrap();
+        let saved = reloaded.entries.last().unwrap();
+        let rect = [15., 25., 375., 205.];
+        let placed = saved.annotation(2, rect);
+        assert_eq!(placed.asset_id.as_ref(), Some(&asset.id));
+        assert!(!placed.object.connector.as_ref().unwrap().linked());
+        assert_eq!(connector::routing(&placed), route);
+        line.rect = rect;
+        assert_eq!(connector::controls(&placed), connector::controls(&line));
+        assert_eq!(ann::line_paths(&placed), ann::line_paths(&line));
+        let mut invalid = serde_json::to_value(saved).unwrap();
+        invalid["connector"] = serde_json::to_value(&line.object.connector).unwrap();
+        let linked = serde_json::from_value::<assets::Asset>(invalid).unwrap();
+        assert!(linked.validate().is_err());
+    }
+}
+
+#[test]
 fn svg_import_is_rasterized_and_rejects_external_file_references() {
     let tmp = tempfile::tempdir().unwrap();
     let safe = tmp.path().join("check.svg");

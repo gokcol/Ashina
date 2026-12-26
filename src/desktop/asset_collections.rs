@@ -1,6 +1,6 @@
 //! Compact, opt-in catalog management; gallery geometry stays unchanged.
 use super::*;
-use mypdf_milestone0::{annotations::Annotation, assets::Asset};
+use mypdf_milestone0::assets::Asset;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -321,12 +321,9 @@ impl Viewer {
                                                     r.center(),
                                                     base * scale,
                                                 );
-                                                let mark = Annotation::new(
-                                                    0,
-                                                    [0., 0., base.x, base.y],
-                                                    item.asset.kind.clone(),
-                                                    item.asset.style.clone(),
-                                                );
+                                                let mark = item
+                                                    .asset
+                                                    .annotation(0, [0., 0., base.x, base.y]);
                                                 editing::paint_annotation(
                                                     &mut self.editor,
                                                     ctx,

@@ -107,6 +107,7 @@ fn all_routes_reopen_and_export_the_edited_geometry_as_native_paths() {
         Routing::Curve,
         Routing::SCurve,
         Routing::Segments,
+        Routing::Bezier,
     ] {
         let mut a = line();
         connector::set_route(&mut a, route);
@@ -127,6 +128,13 @@ fn all_routes_reopen_and_export_the_edited_geometry_as_native_paths() {
                 connector::edit_bends(&mut a, None);
                 connector::move_control(&mut a, 0, [198., 74.]);
                 connector::move_control(&mut a, 1, [255., 266.]);
+            }
+            Routing::Bezier => {
+                connector::move_control(&mut a, 0, [170., 30.]);
+                connector::move_control(&mut a, 1, [250., 310.]);
+                connector::add_point(&mut a);
+                close(connector::controls(&a)[2], [210., 170.]);
+                connector::move_control(&mut a, 2, [210., 110.]);
             }
         }
         let bytes = ann::export(&source, std::slice::from_ref(&a)).unwrap();
@@ -168,6 +176,16 @@ fn all_routes_reopen_and_export_the_edited_geometry_as_native_paths() {
                 close(path[1], [198., 74.]);
                 close(path[2], [255., 266.]);
             }
+            Routing::Bezier => {
+                // The shared anchor and its two tangent handles moved up by
+                // 60 pt. Each cubic's midpoint must move up by 30 pt.
+                for [x, y] in [[150., 76.25], [210., 110.], [270., 203.75]] {
+                    assert!(
+                        path.iter().any(|p| (p[0] - x).hypot(p[1] - y) < 0.002),
+                        "Missing cubic point at ({x}, {y})"
+                    );
+                }
+            }
         }
         // Unrotated open shafts use page-space points in their appearance.
         let painted = painted_path(&doc, native);
@@ -176,6 +194,66 @@ fn all_routes_reopen_and_export_the_edited_geometry_as_native_paths() {
             close(point, expected);
         }
     }
+}
+
+#[test]
+fn bezier_points_can_be_edited_undone_and_resaved_with_dimension_ends_and_label() {
+    let mut a = line();
+    a.style.line_endings = Some(LineEndings::dimension(true, 14.));
+    a.object.line_label = Some(Box::new(LineLabel {
+        text: "Cable".into(),
+        position: Position::Above,
+        length: true,
+        unit: Unit::Pt,
+        ..Default::default()
+    }));
+    connector::set_route(&mut a, Routing::Bezier);
+    connector::add_point(&mut a);
+    connector::move_control(&mut a, 2, [175., 240.]);
+    let source = convert::blank(480., HEIGHT).unwrap();
+    let bytes = ann::export(&source, std::slice::from_ref(&a)).unwrap();
+    let doc = Document::load_mem(&bytes).unwrap();
+    let mut session = Session::new(bytes.into(), ann::load(&doc), true);
+    assert_eq!(session.annotations, std::slice::from_ref(&a));
+    let mut edited = a.clone();
+    connector::add_point(&mut edited);
+    assert_eq!(connector::controls(&edited).len(), 8);
+    connector::remove_point(&mut edited, 2);
+    assert_eq!(connector::controls(&edited).len(), 5);
+    connector::move_control(&mut edited, 2, [200., 70.]);
+    session.commit(vec![edited.clone()]).unwrap();
+    session.undo();
+    assert_eq!(session.annotations, [a]);
+    session.redo();
+    assert_eq!(session.annotations, [edited]);
+
+    let bytes = ann::export(&session.source, &session.annotations).unwrap();
+    let reopened = Document::load_mem(&bytes).unwrap();
+    assert_eq!(ann::load(&reopened), session.annotations);
+    let d = native_line(&reopened);
+    let path = vertices(d);
+    assert!(path.iter().any(|p| (p[0] - 200.).hypot(p[1] - 70.) < 0.002));
+    let length: f32 = path
+        .windows(2)
+        .map(|w| (w[0][0] - w[1][0]).hypot(w[0][1] - w[1][1]))
+        .sum();
+    let caption = lopdf::decode_text_string(d.get(b"Contents").unwrap()).unwrap();
+    let measured: f32 = caption
+        .strip_prefix("Cable · ")
+        .unwrap()
+        .strip_suffix(" pt")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((measured - length).abs() < 0.01);
+    let endings = d.get(b"LE").unwrap().as_array().unwrap();
+    assert_eq!(endings.len(), 2);
+    assert!(
+        endings
+            .iter()
+            .all(|e| e.as_name().unwrap() == b"ClosedArrow")
+    );
+    viewer::render_page(&bytes, 0, 1.).unwrap();
 }
 
 #[test]

@@ -2,6 +2,9 @@
 //! Only the endpoint links cross object boundaries, and they can only target shapes.
 use super::*;
 
+mod bezier;
+pub use bezier::{add_point, can_add_point, is_anchor, remove_point};
+
 const MAX_BENDS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,6 +20,8 @@ pub struct Connector {
     nodes: Vec<Point2>,
     segmented: bool,
     s_curve: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    bezier: bool,
     pub vertical_first: bool,
     pub radius: f32,
 }
@@ -29,6 +34,7 @@ pub enum Routing {
     Curve,
     SCurve,
     Segments,
+    Bezier,
 }
 
 impl Connector {
@@ -51,12 +57,15 @@ impl Connector {
         );
         let valid = match routing(a) {
             Routing::Segments => (1..=MAX_BENDS).contains(&self.nodes.len()),
+            Routing::Bezier => bezier::valid_count(self.nodes.len()),
             Routing::Curve | Routing::SCurve => self.nodes.is_empty() || self.nodes.len() == 2,
             Routing::Stepped => self.nodes.len() <= 1,
             _ => self.nodes.is_empty(),
         };
         ensure!(
-            valid && self.nodes.iter().all(normalized),
+            valid
+                && self.bezier == (routing(a) == Routing::Bezier)
+                && self.nodes.iter().all(normalized),
             "Invalid connector bends"
         );
         for t in self.targets.iter().flatten() {
@@ -79,6 +88,7 @@ pub fn routing(a: &Annotation) -> Routing {
         | Kind::RoutedArrow { route, .. }
         | Kind::RoutedDoubleArrow { route, .. } => match route {
             Route::Elbow => Routing::Elbow,
+            Route::Curved if options.is_some_and(|c| c.bezier) => Routing::Bezier,
             Route::Curved if options.is_some_and(|c| c.s_curve) => Routing::SCurve,
             Route::Curved => Routing::Curve,
             Route::Stepped if options.is_some_and(|c| c.segmented) => Routing::Segments,
@@ -139,23 +149,19 @@ pub(super) fn path(a: &Annotation, start: Point2, end: Point2, route: Route) -> 
         return routed_arrow(start, end, route);
     };
     if route == Route::Curved {
-        let [x, y] = c.nodes.as_slice() else {
+        if !bezier::valid_count(c.nodes.len()) {
             return routed_arrow(start, end, route);
-        };
-        let (x, y) = (a.local(*x), a.local(*y));
-        return (0..=48)
-            .map(|i| {
-                let t = i as f32 / 48.;
-                let m = lerp(x, y, t);
-                lerp(
-                    lerp(lerp(start, x, t), m, t),
-                    lerp(m, lerp(y, end, t), t),
-                    t,
-                )
-            })
-            .collect();
+        }
+        return bezier::path(a, start, &c.nodes, end);
     }
-    let points = if c.segmented {
+    rounded(bend_vertices(a, start, end, route), c.radius)
+}
+
+fn bend_vertices(a: &Annotation, start: Point2, end: Point2, route: Route) -> Vec<Point2> {
+    let Some(c) = a.object.connector.as_deref() else {
+        return routed_arrow(start, end, route);
+    };
+    if c.segmented {
         std::iter::once(start)
             .chain(c.nodes.iter().map(|&p| a.local(p)))
             .chain([end])
@@ -171,8 +177,7 @@ pub(super) fn path(a: &Annotation, start: Point2, end: Point2, route: Route) -> 
             (false, false) => vec![start, [mid[0], start[1]], [mid[0], end[1]], end],
             (false, true) => vec![start, [start[0], mid[1]], [end[0], mid[1]], end],
         }
-    };
-    rounded(points, c.radius)
+    }
 }
 
 // Preserve the annotation's orientation. Resizing the local frame changes its
@@ -239,6 +244,9 @@ pub fn set_route(a: &mut Annotation, mode: Routing) {
     if matches!(a.kind, Kind::DoubleLine { .. }) {
         return;
     }
+    // Keep existing curves intact when opting in, including legacy curves
+    // with implicit control points. A plain line starts with collinear handles.
+    let previous = (mode == Routing::Bezier).then(|| bezier::initial_controls(a));
     let double = matches!(
         a.kind,
         Kind::DoubleArrow { .. } | Kind::RoutedDoubleArrow { .. }
@@ -251,7 +259,7 @@ pub fn set_route(a: &mut Annotation, mode: Routing) {
         Routing::Straight => None,
         Routing::Elbow => Some(Route::Elbow),
         Routing::Stepped | Routing::Segments => Some(Route::Stepped),
-        Routing::Curve | Routing::SCurve => Some(Route::Curved),
+        Routing::Curve | Routing::SCurve | Routing::Bezier => Some(Route::Curved),
     };
     a.kind = match route {
         Some(route) if double => Kind::RoutedDoubleArrow { start, end, route },
@@ -263,11 +271,14 @@ pub fn set_route(a: &mut Annotation, mode: Routing) {
     let c = a.object.connector.get_or_insert_with(Default::default);
     c.segmented = mode == Routing::Segments;
     c.s_curve = mode == Routing::SCurve;
+    c.bezier = mode == Routing::Bezier;
     c.vertical_first = false;
     c.nodes.clear();
     let [x, y] = ends(a).unwrap();
     let mut bends = Vec::new();
-    if matches!(mode, Routing::Curve | Routing::SCurve) {
+    if let Some(previous) = previous {
+        bends = previous;
+    } else if matches!(mode, Routing::Curve | Routing::SCurve) {
         let dx = y[0] - x[0];
         let dy = y[1] - x[1];
         let factor = if mode == Routing::SCurve { -0.55 } else { 0.33 };
@@ -309,21 +320,29 @@ pub fn controls(a: &Annotation) -> Vec<Point2> {
     bends
 }
 pub fn move_control(a: &mut Annotation, index: usize, p: Point2) {
+    drag_control(a, index, p, false);
+}
+
+/// A modifier lets a user pull just one handle to make a sharp corner.
+pub fn drag_control(a: &mut Annotation, index: usize, p: Point2, independent: bool) {
     let mut bends = controls(a);
-    let Some(b) = bends.get_mut(index) else {
+    if index >= bends.len() || !p.iter().all(|v| v.is_finite()) {
         return;
-    };
+    }
     let ends = ends(a).unwrap();
-    let stepped = routing(a) == Routing::Stepped;
-    let c = a.object.connector.get_or_insert_with(Default::default);
-    *b = if stepped {
+    let mode = routing(a);
+    if mode == Routing::Bezier {
+        bezier::move_node(&mut bends, index, p, independent);
+    } else if mode == Routing::Stepped {
+        let c = a.object.connector.get_or_insert_with(Default::default);
         let axis = usize::from(c.vertical_first);
-        let mut q = a.untransformed(*b);
+        let mut q = a.untransformed(bends[index]);
         q[axis] = a.untransformed(p)[axis];
-        a.rotated(q)
+        bends[index] = a.rotated(q);
     } else {
-        p
-    };
+        a.object.connector.get_or_insert_with(Default::default);
+        bends[index] = p;
+    }
     reframe(a, ends, &bends);
 }
 
@@ -359,6 +378,16 @@ pub fn can_add_bend(a: &Annotation) -> bool {
         .is_some_and(|c| c.nodes.len() < MAX_BENDS)
 }
 
+fn reframe_ends(a: &mut Annotation, new: [Point2; 2]) {
+    let mut points = nodes(a);
+    if routing(a) == Routing::Bezier
+        && let Some(old) = ends(a)
+    {
+        bezier::follow_ends(&mut points, old, new);
+    }
+    reframe(a, new, &points);
+}
+
 pub fn move_end(a: &mut Annotation, index: usize, p: Point2) {
     let Some(mut e) = ends(a) else { return };
     if index > 1 {
@@ -368,7 +397,7 @@ pub fn move_end(a: &mut Annotation, index: usize, p: Point2) {
     if let Some(c) = &mut a.object.connector {
         c.targets[index] = None
     }
-    reframe(a, e, &nodes(a));
+    reframe_ends(a, e);
 }
 pub fn detach(a: &mut Annotation) {
     if let Some(c) = &mut a.object.connector {
@@ -468,7 +497,7 @@ pub fn follow<'a>(
     }
     changed.then(|| {
         let mut updated = line.clone();
-        reframe(&mut updated, e, &nodes(line));
+        reframe_ends(&mut updated, e);
         updated
     })
 }
@@ -617,7 +646,12 @@ mod tests {
     }
     #[test]
     fn curves_and_custom_bends_remain_editable_after_flip_and_rotation() {
-        for route in [Routing::Curve, Routing::SCurve, Routing::Segments] {
+        for route in [
+            Routing::Curve,
+            Routing::SCurve,
+            Routing::Segments,
+            Routing::Bezier,
+        ] {
             let mut line = arrow();
             set_route(&mut line, route);
             if route == Routing::Segments {
@@ -642,6 +676,110 @@ mod tests {
             close(ends(&line).unwrap()[1], saved[1]);
             line.validate().unwrap();
         }
+    }
+    #[test]
+    fn bezier_split_keeps_the_curve_and_is_reversible() {
+        for mode in [Routing::Straight, Routing::Curve, Routing::SCurve] {
+            let mut a = arrow();
+            set_route(&mut a, mode);
+            let before = line_center_path(&a).unwrap();
+            set_route(&mut a, Routing::Bezier);
+            let path = line_center_path(&a).unwrap();
+            if mode == Routing::Straight {
+                for (i, &p) in path.iter().enumerate() {
+                    close(p, lerp(before[0], before[1], i as f32 / 48.));
+                }
+            } else {
+                for (&p, q) in path.iter().zip(before) {
+                    close(p, q);
+                }
+            }
+            let original = controls(&a);
+            add_point(&mut a);
+            assert_eq!(controls(&a).len(), 5);
+            let split = line_center_path(&a).unwrap();
+            assert_eq!(split.len(), 97);
+            for (&p, q) in split.iter().step_by(2).zip(path) {
+                close(p, q);
+            }
+            remove_point(&mut a, 2);
+            assert_eq!(controls(&a).len(), 2);
+            for (p, q) in controls(&a).into_iter().zip(original) {
+                close(p, q);
+            }
+            a.validate().unwrap();
+        }
+    }
+    #[test]
+    fn bezier_anchors_carry_handles_and_tangents_can_be_split() {
+        let mut a = arrow();
+        set_route(&mut a, Routing::Bezier);
+        add_point(&mut a);
+        a.flip_vertical();
+        a.rotate_by(17.);
+        let original = controls(&a);
+        let anchor = [200., 120.];
+        move_control(&mut a, 2, anchor);
+        let shifted = controls(&a);
+        for i in 1..=3 {
+            for j in 0..2 {
+                assert!(
+                    (shifted[i][j] - original[i][j] - anchor[j] + original[2][j]).abs() < 0.001
+                );
+            }
+        }
+        close(shifted[0], original[0]);
+        close(shifted[4], original[4]);
+        move_control(&mut a, 1, [200., 90.]);
+        let aligned = controls(&a);
+        close(aligned[3], [200., 120. + distance(anchor, shifted[3])]);
+        drag_control(&mut a, 3, [270., 119.], true);
+        let independent = controls(&a);
+        close(independent[1], aligned[1]);
+        close(independent[3], [270., 119.]);
+        a.validate().unwrap();
+    }
+    #[test]
+    fn bezier_endpoint_handles_follow_dragging_and_attached_shapes() {
+        let mut a = arrow();
+        let mut target = shape();
+        set_route(&mut a, Routing::Bezier);
+        add_point(&mut a);
+        assert!(snap(&mut a, 0, std::slice::from_ref(&target), 4.));
+        let first = controls(&a);
+        target.rect[0] += 20.;
+        target.rect[2] += 20.;
+        let mut moved = follow(&a, |_| Some(&target)).unwrap();
+        close(controls(&moved)[0], [first[0][0] + 20., first[0][1]]);
+        move_end(&mut moved, 1, [350., 230.]);
+        close(controls(&moved)[4], [first[4][0] + 30., first[4][1] - 10.]);
+        close(controls(&moved)[2], first[2]);
+        assert!(moved.object.connector.as_ref().unwrap().linked());
+        moved.validate().unwrap();
+    }
+    #[test]
+    fn bezier_limits_and_legacy_connector_metadata() {
+        let mut a = arrow();
+        set_route(&mut a, Routing::Curve);
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(!json.contains("bezier"));
+        let mut a: Annotation = serde_json::from_str(&json).unwrap();
+        assert_eq!(routing(&a), Routing::Curve);
+        assert!(!can_add_point(&a));
+        set_route(&mut a, Routing::Bezier);
+        for _ in 0..MAX_BENDS {
+            assert!(can_add_point(&a));
+            add_point(&mut a);
+        }
+        assert!(!can_add_point(&a));
+        a.validate().unwrap();
+        let saved = a.clone();
+        add_point(&mut a);
+        remove_point(&mut a, 0);
+        remove_point(&mut a, usize::MAX);
+        assert_eq!(a, saved);
+        a.object.connector.as_mut().unwrap().nodes.pop();
+        assert!(a.validate().is_err());
     }
     #[test]
     fn duplicate_only_retains_links_within_the_copied_selection() {
