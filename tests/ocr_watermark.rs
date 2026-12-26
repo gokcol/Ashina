@@ -65,6 +65,51 @@ fn text_watermarks_cross_every_page_and_come_off_again() {
 }
 
 #[test]
+fn saved_watermarks_respect_front_and_behind_for_text_and_pictures() {
+    // Both marks straddle opaque blue page content and unpainted paper.
+    let mut doc = lopdf::Document::load_mem(&convert::blank(300., 200.).unwrap()).unwrap();
+    let page = doc.get_pages()[&1];
+    let blue = doc.add_object(lopdf::Stream::new(
+        lopdf::Dictionary::new(),
+        b"0 0 1 rg 0 0 150 200 re f\n".to_vec(),
+    ));
+    doc.get_dictionary_mut(page).unwrap().set("Contents", blue);
+    let mut original = Vec::new();
+    doc.save_to(&mut original).unwrap();
+
+    for mark in [
+        watermark::Mark::Text {
+            text: "MMMM".into(),
+            color: [1., 0., 0.],
+            font: None,
+        },
+        watermark::Mark::Image {
+            bytes: png([255, 0, 0, 255]),
+            width: 0.7,
+        },
+    ] {
+        let mut options = watermark::Watermark {
+            mark,
+            size: 54.,
+            angle: 0.,
+            opacity: 0.6,
+            ..Default::default()
+        };
+        let (front, _) = watermark::apply(&original, &options).unwrap();
+        options.behind = true;
+        let (back, _) = watermark::apply(&original, &options).unwrap();
+        assert!(reddish(&front, 100., 100.) > 100, "front covers the ink");
+        assert_eq!(reddish(&back, 100., 100.), 0, "page ink covers the back");
+        let paper = reddish(&back, 200., 100.);
+        assert!(
+            paper > 100,
+            "a background watermark remains visible on paper"
+        );
+        assert_eq!(paper, reddish(&front, 200., 100.));
+    }
+}
+
+#[test]
 fn image_watermarks_turned_pages_and_page_ranges() {
     let blank = convert::blank(595., 842.).unwrap();
     let mut doc = lopdf::Document::load_mem(&blank).unwrap();
