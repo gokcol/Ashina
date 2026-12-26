@@ -2,6 +2,10 @@
 use super::*;
 use ann::{LineEnd, LineEndings, LineOptions};
 
+#[path = "pattern.rs"]
+mod pattern;
+pub(super) use pattern::pattern_options;
+
 fn head_size(ui: &mut egui::Ui, endings: &mut LineEndings) -> Option<egui::Id> {
     let mut focus = None;
     ui.horizontal(|ui| {
@@ -225,55 +229,6 @@ fn override_value(
         *value = Some(number);
     }
     hit.has_focus().then_some(hit.id)
-}
-
-pub(super) fn pattern_options(ui: &mut egui::Ui, style: &mut Style) -> Option<egui::Id> {
-    if style.stroke == StrokeStyle::Solid {
-        return None;
-    }
-    let mut focus = None;
-    let mut opts = style.line_options();
-    let height = match style.stroke {
-        StrokeStyle::Zigzag | StrokeStyle::Wave => Some("Amplitude"),
-        StrokeStyle::CrossTicks => Some("Tick radius"),
-        _ => None,
-    };
-    for (caption, field, default, range) in [
-        (
-            Some("Spacing"),
-            &mut opts.spacing,
-            style.stroke_spacing(),
-            1.0..=100.,
-        ),
-        (
-            height,
-            &mut opts.amplitude,
-            style.stroke_amplitude(),
-            0.1..=50.,
-        ),
-    ] {
-        let Some(caption) = caption else { continue };
-        ui.horizontal(|ui| {
-            label(ui, caption);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let reset = format!("Reset {} to automatic", caption.to_lowercase());
-                if ui
-                    .add_enabled(
-                        field.is_some(),
-                        ActionButton::new(Icon::Undo, &reset).compact(),
-                    )
-                    .clicked()
-                {
-                    *field = None;
-                }
-                focus = override_value(ui, caption, field, default, range).or(focus);
-            });
-        });
-    }
-    if opts != style.line_options() {
-        style.set_line_options(opts);
-    }
-    focus
 }
 
 #[derive(Clone, Copy, PartialEq)]

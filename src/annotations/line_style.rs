@@ -1,5 +1,8 @@
 //! Optional overrides shared by saved styles, line previews and PDF appearances.
-use super::{Kind, LineEnd, LineEndings, Primitive, StrokeStyle, Style, line_endings};
+use super::{
+    Annotation, Kind, LineEnd, LineEndings, Point2, Primitive, StrokeStyle, Style, connector,
+    ending_setback, line_endings,
+};
 use serde::{Deserialize, Serialize};
 
 /// All lengths are PDF points. Missing terminal values follow the shared size
@@ -53,6 +56,103 @@ impl LineEnd {
             Self::FilledArrow | Self::FilledCircle | Self::Dimension | Self::EngineeringDimension
         )
     }
+}
+
+impl Annotation {
+    /// Keep the shaft on its axis inside an open head. Other markers already
+    /// trim the shaft to their base, so only need a short straight connection.
+    pub(super) fn shaft_path(&self, points: Vec<Point2>, ends: LineEndings) -> Vec<Primitive> {
+        let opts = self.style.pattern_options();
+        let width = self.style.width;
+        let parallel = if matches!(self.kind, Kind::DoubleLine { .. }) {
+            width
+        } else {
+            0.
+        };
+        // Inline labels can split a shaft into several independent runs.
+        // A cut beside the text must not acquire the clearance of a distant tip.
+        let tips = self
+            .object
+            .line_label
+            .as_ref()
+            .and_then(|_| connector::ends(self));
+        let clearance = |i: usize, p: Option<&Point2>, end: LineEnd, size: f32| {
+            if end == LineEnd::None {
+                return 0.;
+            }
+            let trim = ending_setback(end, size, parallel);
+            if let (Some(tips), Some(&p)) = (tips, p) {
+                let [x, y] = self.rotated(p);
+                if (x - tips[i][0]).hypot(y - tips[i][1]) > trim.hypot(parallel) + 0.01 {
+                    return 0.;
+                }
+            }
+            let reach = match end {
+                LineEnd::OpenArrow => size * 0.45_f32.cos() - trim,
+                LineEnd::Slash => size * 0.25,
+                _ => 0.,
+            };
+            reach + width.max(0.6).max(self.style.stroke_amplitude() * 0.5)
+        };
+        let joins = [
+            clearance(
+                0,
+                points.first(),
+                ends.start,
+                opts.start_size.unwrap_or(ends.size),
+            ),
+            clearance(
+                1,
+                points.last(),
+                ends.end,
+                opts.end_size.unwrap_or(ends.size),
+            ),
+        ];
+        crate::stroke::path_with_joins(
+            points,
+            false,
+            width,
+            self.style.stroke,
+            opts.spacing,
+            opts.amplitude,
+            joins,
+        )
+    }
+}
+
+/// A rigid marker covers a chord of the curve. Using arc length for the shaft
+/// but an endpoint tangent for the marker would disconnect them at a bend.
+pub(super) fn align_curve(path: &mut Vec<Point2>, end: LineEnd, size: f32, trim: f32) {
+    if path.len() < 3 {
+        return;
+    }
+    let reach = if end == LineEnd::OpenArrow {
+        size * 0.45_f32.cos()
+    } else {
+        trim
+    };
+    if reach <= 0. {
+        return;
+    }
+    let tip = path[0];
+    let Some(i) = path
+        .iter()
+        .position(|p| (p[0] - tip[0]).hypot(p[1] - tip[1]) >= reach)
+    else {
+        return;
+    };
+    if end == LineEnd::OpenArrow {
+        // Preserve the endpoint tangent on gentle bends. If a tight turn
+        // carries the shaft outside the middle third of the opening, align
+        // the head with the chord through the wings instead.
+        let dx = path[1][0] - tip[0];
+        let dy = path[1][1] - tip[1];
+        let drift = dx * (path[i][1] - tip[1]) - dy * (path[i][0] - tip[0]);
+        if drift.abs() <= dx.hypot(dy) * size * 0.45_f32.sin() / 3. {
+            return;
+        }
+    }
+    path.drain(1..i);
 }
 
 impl Style {

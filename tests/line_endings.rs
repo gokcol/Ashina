@@ -147,6 +147,134 @@ fn old_saved_styles_keep_legacy_heads_until_endings_are_explicitly_changed() {
 }
 
 #[test]
+fn patterns_leave_the_open_arrow_clear_and_meet_the_other_head_on_axis() {
+    let mut a = annotation(
+        Kind::DoubleArrow {
+            start: [0., 0.5],
+            end: [1., 0.5],
+        },
+        LineEnd::OpenArrow,
+        LineEnd::FilledArrow,
+        16.,
+    );
+    a.style.set_line_options(ann::LineOptions {
+        start_size: Some(26.),
+        end_size: Some(17.),
+        spacing: Some(19.),
+        amplitude: Some(9.),
+        ..Default::default()
+    });
+    let mut all = Vec::new();
+    for reversed in [false, true] {
+        for stroke in StrokeStyle::ALL {
+            a.style.stroke = stroke;
+            let mut shaft = vec![];
+            for p in ann::primitives(&a) {
+                match p {
+                    Primitive::Path { points, .. } => shaft.extend(points),
+                    Primitive::Dot { center } => shaft.push(center),
+                    _ => {}
+                }
+            }
+            let mut clear = false;
+            let mut joined = false;
+            let base = 200. - 17. * 0.45_f32.cos();
+            for [x, y] in shaft {
+                let d = if reversed { 245. - x } else { x - 45. };
+                if d <= 26. * 0.45_f32.cos() || d >= base - 0.5 {
+                    assert!(
+                        (y - 105.).abs() < 0.001,
+                        "{stroke:?} intruded into a head at {d}"
+                    );
+                    clear |= d.abs() < 0.001;
+                    joined |= (d - base).abs() < 0.001;
+                }
+            }
+            assert!(clear && joined, "{stroke:?} left a gap at a marker");
+            let mut sample = a.clone();
+            sample.id = format!("{:032x}", all.len());
+            let y = 25. + 40. * all.len() as f32;
+            sample.rect = [45., y, 245., y + 2.];
+            all.push(sample);
+        }
+        a.style.reverse_line(&a.kind);
+        a.flip_horizontal();
+        a.rotate_by(31.);
+    }
+    let pdf = ann::export(&convert::blank(300., 700.).unwrap(), &all).unwrap();
+    assert_eq!(ann::load(&lopdf::Document::load_mem(&pdf).unwrap()), all);
+    viewer::render_page(&pdf, 0, 2.).unwrap();
+}
+
+#[test]
+fn patterned_bezier_shafts_join_the_center_of_each_marker_base() {
+    use ann::connector::{self, Routing};
+    let mut a = annotation(
+        Kind::DoubleArrow {
+            start: [0., 0.5],
+            end: [1., 0.5],
+        },
+        LineEnd::HollowTriangle,
+        LineEnd::Dimension,
+        24.,
+    );
+    connector::set_route(&mut a, Routing::Bezier);
+    connector::move_control(&mut a, 0, [60., 24.]);
+    connector::move_control(&mut a, 1, [230., 176.]);
+    a.rotate_by(37.);
+    a.flip_horizontal();
+    for stroke in StrokeStyle::ALL {
+        a.style.stroke = stroke;
+        let mut shaft = Vec::new();
+        let mut bases = Vec::new();
+        for p in ann::primitives(&a) {
+            match p {
+                Primitive::Path { points, .. } => shaft.extend(points),
+                Primitive::Dot { center } => shaft.push(center),
+                Primitive::Head { points, .. } => bases.push([
+                    (points[0][0] + points[2][0]) * 0.5,
+                    (points[0][1] + points[2][1]) * 0.5,
+                ]),
+                _ => {}
+            }
+        }
+        assert_eq!(bases.len(), 2);
+        for [x, y] in bases {
+            assert!(
+                shaft.iter().any(|p| (p[0] - x).hypot(p[1] - y) < 0.001),
+                "{stroke:?} missed curved marker base at ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn tiny_marked_shafts_never_force_an_oversized_cycle_between_heads() {
+    let mut a = annotation(
+        Kind::DoubleArrow {
+            start: [0., 0.5],
+            end: [1., 0.5],
+        },
+        LineEnd::OpenArrow,
+        LineEnd::OpenArrow,
+        16.,
+    );
+    a.rect = [15., 45., 22., 65.];
+    for stroke in [
+        StrokeStyle::Wave,
+        StrokeStyle::Zigzag,
+        StrokeStyle::CrossTicks,
+    ] {
+        a.style.stroke = stroke;
+        let parts = ann::primitives(&a);
+        assert_eq!(parts.len(), 3);
+        assert!(
+            matches!(&parts[0], Primitive::Path { points, .. } if points == &[[15., 55.],[22.,55.]])
+        );
+    }
+}
+
+#[test]
 fn independent_marker_sizes_and_colors_reverse_and_round_trip() {
     let mut a = annotation(
         Kind::Line {

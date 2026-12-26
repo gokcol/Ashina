@@ -885,10 +885,15 @@ impl Annotation {
                     points.extend(extra)
                 }
                 Primitive::Dot { center } => points.push(center),
-                // Line captions remain upright in page coordinates.
-                Primitive::Text { rect, .. } if self.object.line_label.is_some() => {
-                    points.push(self.untransformed([rect[0], rect[1]]));
-                    points.push(self.untransformed([rect[2], rect[3]]));
+                Primitive::Text {
+                    rect,
+                    page_rotation: Some(angle),
+                    ..
+                } => {
+                    let [x0, y0, x1, y1] = rect;
+                    for corner in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+                        points.push(self.untransformed(rotate(corner, rect, angle)));
+                    }
                 }
                 _ => {}
             }
@@ -955,12 +960,12 @@ impl Annotation {
                 inside
             }
             Primitive::Dot { center } => (p[0] - center[0]).hypot(p[1] - center[1]) <= tolerance,
+            Primitive::Text {
+                rect,
+                page_rotation: Some(angle),
+                ..
+            } => line_label::hit(rect, angle, page_point, 0.),
             Primitive::Text { rect, .. } | Primitive::Image { rect, .. } => {
-                let p = if self.object.line_label.is_some() {
-                    page_point
-                } else {
-                    p
-                };
                 p[0] >= rect[0] && p[0] <= rect[2] && p[1] >= rect[1] && p[1] <= rect[3]
             }
         })
@@ -1974,6 +1979,9 @@ pub enum Primitive {
         centered: bool,
         /// Separate text and border colors for callouts. Other text follows its style.
         color: Option<[f32; 3]>,
+        /// A line caption uses a page-space rect and clockwise angle about its
+        /// center. Other text inherits the object's rotation and reflections.
+        page_rotation: Option<f32>,
     },
     Image {
         png: Arc<Vec<u8>>,
@@ -2121,6 +2129,8 @@ fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                             closed,
                             fill: false,
                         }]
+                    } else if !closed && let Some(ends) = a.line_endings() {
+                        a.shaft_path(points, ends)
                     } else {
                         a.style.stroke_path(points, closed)
                     }
@@ -2391,6 +2401,7 @@ fn raw_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                 size: a.style.font_size,
                 centered: false,
                 color: Some(*text_color),
+                page_rotation: None,
             });
             result
         }
@@ -2499,6 +2510,7 @@ fn raw_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                 size: a.style.font_size,
                 centered: false,
                 color: None,
+                page_rotation: None,
             });
             p
         }
@@ -2510,6 +2522,7 @@ fn raw_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                 size: a.style.font_size,
                 centered: true,
                 color: None,
+                page_rotation: None,
             },
         ],
         Kind::Svg { source, tint } => crate::svg::preview(source, tint.then_some(a.style.color))
@@ -2599,6 +2612,17 @@ fn ended_line_primitives(a: &Annotation) -> Option<Vec<Primitive>> {
     };
     let start_trim = ending_setback(endings.start, start_size, offset);
     let end_trim = ending_setback(endings.end, end_size, offset);
+    if matches!(
+        connector::routing(a),
+        connector::Routing::Bezier | connector::Routing::Curve | connector::Routing::SCurve
+    ) {
+        // Fit the visible shaft and head together. The editable path and
+        // measurements still use the original samples.
+        line_style::align_curve(&mut center, endings.start, start_size, start_trim);
+        center.reverse();
+        line_style::align_curve(&mut center, endings.end, end_size, end_trim);
+        center.reverse();
+    }
     let mut primitives = Vec::with_capacity(4);
     let mut shaft = |path: &[Point2]| {
         primitives.push(Primitive::Path {
@@ -3197,11 +3221,11 @@ pub fn appearance(
                 size,
                 centered,
                 color: text_color,
+                page_rotation,
             } => {
                 let color = text_color.unwrap_or(color);
                 let font = font.context("Text appearance needs an embedded font")?;
-                let upright = a.object.line_label.is_some();
-                let wrap = if upright {
+                let wrap = if page_rotation.is_some() {
                     f32::INFINITY
                 } else {
                     text_rect[2] - text_rect[0] - 8.
@@ -3219,11 +3243,17 @@ pub fn appearance(
                 // in the PDF too, without changing its editable box or font size.
                 // Expand the appearance clip in page space, including rotation.
                 let ink = galley.rect.union(galley.mesh_bounds);
-                let text_transform = if upright {
-                    // The line caption is already laid out in page coordinates.
-                    let [a, b, c, d, e, f] = rotation.inverse().as_coeffs();
+                let text_transform = if let Some(degrees) = page_rotation {
+                    // Cancel the shaft transform, including any reflection, before
+                    // rotating the caption about its own center in page space.
+                    let center = (
+                        f64::from(text_rect[0] + text_rect[2]) * 0.5,
+                        f64::from(text_rect[1] + text_rect[3]) * 0.5,
+                    );
+                    let caption = Affine::rotate_about(f64::from(degrees).to_radians(), center);
+                    let [a, b, c, d, e, f] = (rotation.inverse() * caption).as_coeffs();
                     content.push_str(&format!("q {a} {b} {c} {d} {e} {f} cm\n"));
-                    inverse
+                    inverse * caption
                 } else {
                     inverse * rotation
                 };
@@ -3255,7 +3285,7 @@ pub fn appearance(
                     }
                 }
                 content.push_str("ET\n");
-                if upright {
+                if page_rotation.is_some() {
                     content.push_str("Q\n");
                 }
             }

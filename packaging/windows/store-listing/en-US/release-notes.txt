@@ -1,9 +1,11 @@
 Ashina 3.8.7
 
-• Draw short dashes, zigzags and cross ticks. Adjust spacing and amplitude, preview styles and reuse your recent choices.
-• Zigzag has sharper peaks and Wavy has broader curves. Existing drawings keep their appearance.
+• Draw short dashes, zigzags and cross ticks. Zigzag has sharper peaks and Wavy has broader curves.
+• Drag the pattern preview sideways for spacing or vertically for height. Double-click to reset.
+• Patterned lines meet arrowheads cleanly at both ends, including on curved connectors.
 • Try hollow triangles, filled circles and two dimension arrow styles. Set each end’s size and color independently or swap the ends in one click.
 • Round elbows, shape curves and S-curves, or add custom bends. Drag a diamond on the page to adjust the path.
 • Choose Bézier under Path to shape lines and arrows. Add points, drag handles and reuse your curves from the library.
 • With snapping on, attach a line or arrow to the edge of a shape. The connector follows when you move or resize the shape.
-• Double-click a line to label it. Show length or angle, and calibrate distances using a known length. Each measurement keeps its scale when you save.
+• Double-click a line or arrow to label it. Drag the label along the path, follow the line, keep text horizontal or choose an angle.
+• Show length or angle and calibrate distances using a known length. Each measurement keeps its scale when you save.

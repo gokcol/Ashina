@@ -89,6 +89,20 @@ pub fn path_with_options(
     spacing: Option<f32>,
     amplitude: Option<f32>,
 ) -> Vec<Primitive> {
+    path_with_joins(points, closed, width, style, spacing, amplitude, [0.; 2])
+}
+
+/// Positive landing lengths reserve space at symbols on line shafts. A zero
+/// landing keeps the original pattern at a free endpoint or an inline gap.
+pub(crate) fn path_with_joins(
+    points: Vec<Point2>,
+    closed: bool,
+    width: f32,
+    style: StrokeStyle,
+    spacing: Option<f32>,
+    amplitude: Option<f32>,
+    [lead, tail]: [f32; 2],
+) -> Vec<Primitive> {
     if style == StrokeStyle::Solid || points.len() < 2 {
         return vec![Primitive::Path {
             points,
@@ -139,17 +153,23 @@ pub fn path_with_options(
         )
     };
     // Bound generated geometry even for unusually long paths with very thin strokes.
+    const MAX_REPEATS: usize = 6000;
     let u = width.max(0.6).max(total / 12_000.);
     let gap = spacing
         .unwrap_or_else(|| style.default_spacing(u))
-        .max(total / 6000.);
+        .max(total / MAX_REPEATS as f32);
     let amplitude = amplitude.unwrap_or_else(|| style.default_amplitude(width));
+    let span = total - lead - tail;
     let mut result = vec![];
     if style == StrokeStyle::CrossTicks {
         // Center ticks as a group so an open line never ends on a partial
         // tick. At vertices use the tangent through both adjacent segments.
-        let count = (total / gap).floor().clamp(1., 6000.) as usize;
-        let first = (total - (count - 1) as f32 * gap) / 2.;
+        let count = if span > 0. {
+            (span / gap).floor().clamp(1., MAX_REPEATS as f32) as usize
+        } else {
+            0
+        };
+        let first = lead + (span - (count as f32 - 1.) * gap) / 2.;
         let reach = (width * 0.5).max(0.01).min(gap * 0.25);
         for index in 0..count {
             let d = first + index as f32 * gap;
@@ -178,6 +198,14 @@ pub fn path_with_options(
         return result;
     }
     if matches!(style, StrokeStyle::Wave | StrokeStyle::Zigzag) {
+        // Don't squeeze a whole cycle into the tiny sliver between two heads.
+        if (lead > 0. || tail > 0.) && span <= 2. * width.max(0.6) {
+            return vec![Primitive::Path {
+                points: p,
+                closed,
+                fill: false,
+            }];
+        }
         let normal = |a: Point2, b: Point2| {
             let len = distance(a, b);
             [-(b[1] - a[1]) / len, (b[0] - a[0]) / len]
@@ -212,12 +240,18 @@ pub fn path_with_options(
             .collect();
         // Whole waves meet cleanly at the endpoints and at a closed path's seam.
         let steps_per_cycle = if style == StrokeStyle::Zigzag { 4 } else { 16 };
-        let cycles = (total / gap)
+        let cycles = (span / gap)
             .round()
             .clamp(1., (24_000 / steps_per_cycle) as f32);
         let steps = cycles as usize * steps_per_cycle;
         let mut distances = lengths.clone();
-        distances.extend((1..steps).map(|i| total * (i as f32 / steps as f32)));
+        if lead > 0. {
+            distances.push(lead);
+        }
+        if tail > 0. {
+            distances.push(total - tail);
+        }
+        distances.extend((1..steps).map(|i| lead + span * (i as f32 / steps as f32)));
         distances.sort_unstable_by(f32::total_cmp);
         distances.dedup_by(|a, b| (*a - *b).abs() < 0.0001);
         // The last interior sample can be closer than the dedup threshold.
@@ -226,14 +260,20 @@ pub fn path_with_options(
             .into_iter()
             .map(|d| {
                 let (i, t, q) = sample(d);
-                let phase = d / total * cycles;
-                let offset = if d == 0. || d >= total {
+                let phase = (d - lead) / span * cycles;
+                let offset = if d <= lead || d >= total - tail {
                     0.
                 } else if style == StrokeStyle::Zigzag {
                     // Triangular wave with exact corners at the quarter periods.
                     1. - 4. * ((phase + 0.25).fract() - 0.5).abs()
                 } else {
-                    (phase * std::f32::consts::TAU).sin()
+                    // Ease the first and last quarter-waves into their
+                    // straight landings without flattening subsequent peaks.
+                    let mut wave = (phase * std::f32::consts::TAU).sin();
+                    if lead > 0. && phase < 0.25 || tail > 0. && cycles - phase < 0.25 {
+                        wave *= wave.abs();
+                    }
+                    wave
                 } * amplitude;
                 [
                     q[0] + (normals[i][0] * (1. - t) + normals[i + 1][0] * t) * offset,
@@ -248,24 +288,50 @@ pub fn path_with_options(
         });
         return result;
     }
-    let dash = if style == StrokeStyle::ShortDash {
-        1.75 * u
-    } else {
-        4. * u
+    let dash = match style {
+        StrokeStyle::Dotted => 0.,
+        StrokeStyle::ShortDash => 1.75 * u,
+        _ => 4. * u,
     };
     let cycle = match style {
         StrokeStyle::Dotted => gap,
         StrokeStyle::DashDot => dash + 2. * gap,
         _ => dash + gap,
     };
+    // A fixed pitch can leave the final marker floating over a gap. Fit an
+    // integral number of repeats while preserving dash length and both tips.
+    let room = total - dash;
+    let (count, pitch) = if tail > 0. {
+        let intervals = (room / cycle).round().max(1.);
+        if room <= dash * intervals {
+            return vec![Primitive::Path {
+                points: p,
+                closed,
+                fill: false,
+            }];
+        }
+        (intervals as usize + 1, room / intervals)
+    } else {
+        (MAX_REPEATS + 1, cycle)
+    };
     let mut start = 0.;
-    while start < total {
+    for i in 0..count {
+        let at_head = tail > 0. && i + 1 == count;
+        if at_head {
+            start = room;
+        } else if start >= total {
+            break;
+        }
         if style == StrokeStyle::Dotted {
             result.push(Primitive::Dot {
                 center: sample(start).2,
             });
         } else {
-            let end = (start + dash).min(total);
+            let end = if at_head {
+                total
+            } else {
+                (start + dash).min(total)
+            };
             let mut points = vec![sample(start).2];
             let first = lengths.partition_point(|v| *v <= start);
             let last = lengths.partition_point(|v| *v < end);
@@ -276,13 +342,18 @@ pub fn path_with_options(
                 closed: false,
                 fill: false,
             });
-            if style == StrokeStyle::DashDot && start + dash + gap < total {
+            let dot = if tail > 0. {
+                start + (pitch + dash) * 0.5
+            } else {
+                start + dash + gap
+            };
+            if style == StrokeStyle::DashDot && !at_head && dot < total {
                 result.push(Primitive::Dot {
-                    center: sample(start + dash + gap).2,
+                    center: sample(dot).2,
                 });
             }
         }
-        start += cycle;
+        start += pitch;
     }
     result
 }
