@@ -1,6 +1,5 @@
 //! Aligned, compact style controls shared by the two preset editors.
 use super::*;
-use mypdf_milestone0::annotations::{Primitive, StrokeStyle};
 
 fn row<R>(ui: &mut egui::Ui, label: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
@@ -151,70 +150,6 @@ fn number(
     changed
 }
 
-fn patterns(ui: &mut egui::Ui, current: &mut StrokeStyle) {
-    let width = ((ui.available_width() - ui.spacing().item_spacing.x * 4.) / 5.).max(30.);
-    for pattern in StrokeStyle::ALL {
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 32.), egui::Sense::click());
-        let selected = *current == pattern;
-        let color = if selected {
-            theme::accent()
-        } else {
-            theme::ink()
-        };
-        ui.painter().rect_filled(
-            rect,
-            5.,
-            if selected {
-                theme::accent_soft()
-            } else {
-                theme::control()
-            },
-        );
-        if selected {
-            ui.painter().rect_stroke(
-                rect,
-                5.,
-                Stroke::new(1., theme::accent_line()),
-                egui::StrokeKind::Inside,
-            );
-        }
-        for mark in mypdf_milestone0::stroke::path(
-            vec![
-                [rect.left() + 7., rect.center().y],
-                [rect.right() - 7., rect.center().y],
-            ],
-            false,
-            1.5,
-            pattern,
-        ) {
-            match mark {
-                Primitive::Path { points, .. } => {
-                    ui.painter().add(egui::Shape::line(
-                        points.into_iter().map(|p| pos2(p[0], p[1])).collect(),
-                        Stroke::new(1.5, color),
-                    ));
-                }
-                Primitive::Dot { center } => {
-                    ui.painter()
-                        .circle_filled(pos2(center[0], center[1]), 0.8, color);
-                }
-                _ => {}
-            }
-        }
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Button,
-                ui.is_enabled(),
-                selected,
-                format!("{} stroke style", pattern.label()),
-            )
-        });
-        if response.on_hover_text(pattern.label()).clicked() {
-            *current = pattern;
-        }
-    }
-}
-
 pub(super) fn appearance(ui: &mut egui::Ui, preset: &mut Preset) {
     egui::Frame::new()
         .fill(theme::paper())
@@ -259,7 +194,7 @@ pub(super) fn appearance(ui: &mut egui::Ui, preset: &mut Preset) {
                     });
                 }
                 Preset::Drawing(style) => {
-                    row(ui, "Border style", |ui| patterns(ui, &mut style.stroke));
+                    let _ = editing::stroke_picker(ui, &mut style.stroke);
                     row(ui, "Line color", |ui| {
                         editing::color_palette(ui, &mut style.color);
                     });
@@ -273,6 +208,7 @@ pub(super) fn appearance(ui: &mut egui::Ui, preset: &mut Preset) {
                         editing::fill_choices(ui, style);
                     });
                     egui::CollapsingHeader::new("More options").show(ui, |ui| {
+                        editing::line_style_options(ui, style);
                         number(
                             ui,
                             "Note text",

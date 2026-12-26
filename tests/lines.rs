@@ -166,10 +166,10 @@ fn parallel_stroke_patterns_apply_to_both_lines_without_arrowheads() {
             upper |= first[1] < 115.;
             lower |= first[1] > 115.;
             assert!(points.iter().all(|p| (p[1] - first[1]).abs()
-                <= if stroke == StrokeStyle::Wave {
-                    3.
-                } else {
-                    0.01
+                <= match stroke {
+                    StrokeStyle::Wave | StrokeStyle::Zigzag => 3.,
+                    StrokeStyle::CrossTicks => 8.,
+                    _ => 0.01,
                 }));
         }
         assert!(
