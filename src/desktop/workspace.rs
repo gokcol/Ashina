@@ -371,7 +371,8 @@ impl Viewer {
             return;
         }
         let mut open = true;
-        egui::Window::new("Workspace").open(&mut open).resizable(false).show(ctx,|ui|{
+        ui::window(ctx, "Workspace").open(&mut open).resizable(false).show(ctx,|ui|{
+            ui::window_escape(ui);
             let mut enabled=self.workspace.saved.enabled;
             if ui.checkbox(&mut enabled,"Reopen my documents when Ashina starts").changed() {
                 let mut saved=self.workspace.saved.clone();saved.enabled=enabled;

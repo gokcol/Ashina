@@ -2454,6 +2454,7 @@ impl DigitalState {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(ui::dialog_width(ctx, 360.));
+                ui::modal_close(ui, true);
                 ui::title(ui, "Create your digital ID", 16.);
                 ui::dialog_body(ui, "create_identity_body", 420., |ui| {
                 ui.vertical_centered(|ui| {
@@ -2518,7 +2519,7 @@ impl DigitalState {
                     });
                 });
             });
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             decision = decision.or(Some(false));
         }
         match decision {

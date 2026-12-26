@@ -3,6 +3,8 @@
 use super::*;
 use eframe::App;
 
+mod dialog_qa;
+
 #[test]
 #[ignore = "Render the eraser inspector and verify the preview before release"]
 fn eraser_modes_preview() {
@@ -598,6 +600,11 @@ impl Preview {
             },
             |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
         );
+        self.textures_for(&output);
+        output
+    }
+
+    fn textures_for(&mut self, output: &egui::FullOutput) {
         for (id, delta) in &output.textures_delta.set {
             let egui::ImageData::Color(image) = &delta.image;
             if let Some([x, y]) = delta.pos {
@@ -612,7 +619,6 @@ impl Preview {
                 self.textures.insert(*id, (**image).clone());
             }
         }
-        output
     }
 
     /// Async document loading can finish on any frame. Give newly visible
@@ -646,6 +652,12 @@ impl Preview {
                 if area.abs() < 0.0001 {
                     continue;
                 }
+                // Adjacent triangles must not blend their shared diagonal twice.
+                // Use half-open edges like a hardware rasterizer.
+                let include = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
+                    let edge = (points[b] - points[a]) * area.signum();
+                    edge.y < 0. || (edge.y == 0. && edge.x > 0.)
+                });
                 let minimum = points
                     .iter()
                     .fold(primitive.clip_rect.min.to_vec2() * scale, |a, p| {
@@ -668,7 +680,11 @@ impl Preview {
                             cross(points[2] - p, points[0] - p) / area,
                             cross(points[0] - p, points[1] - p) / area,
                         ];
-                        if weights.iter().any(|v| *v < -0.0001) {
+                        if weights
+                            .iter()
+                            .zip(include)
+                            .any(|(&v, inclusive)| v < 0. || (v == 0. && !inclusive))
+                        {
                             continue;
                         }
                         let uv = (0..3).fold(egui::Vec2::ZERO, |sum, i| {

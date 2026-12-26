@@ -1326,15 +1326,15 @@ impl Viewer {
             self.status = Some(("The image is now part of your signature.".into(), false));
         }
         self.digital.manager.receive(ctx);
-        if self.editor.tool == editing::Tool::SignArea
-            && !self.digital.quick
-            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        {
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && !egui::Popup::is_any_open(ctx);
+        if self.editor.tool == editing::Tool::SignArea && !self.digital.quick && escape {
             self.editor.select_tool(editing::Tool::Select);
             self.status = None;
         }
         if self.digital.quick {
-            let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let cancel = escape;
             if cancel
                 || self.editor.tool != editing::Tool::SignArea
                     && self.editor.pending_sign_rect.is_none()
@@ -2460,35 +2460,47 @@ impl Viewer {
                 body(ui);
             });
         } else {
-            let window = egui::Window::new(if standalone_editor {
-                "Edit digital signature"
-            } else if standalone {
-                "Manage signatures"
-            } else if settings {
-                "Settings"
-            } else {
-                "Digital Signature"
-            })
+            let window = ui::window(
+                ctx,
+                if standalone_editor {
+                    "Edit digital signature"
+                } else if standalone {
+                    "Manage signatures"
+                } else if settings {
+                    "Settings"
+                } else {
+                    "Digital Signature"
+                },
+            )
             .id(egui::Id::new("digital_window"))
             .open(&mut open)
             .title_bar(!settings_dialog)
             .collapsible(false)
             .resizable([true, false])
             .default_width(ui::dialog_width(ctx, if settings { 720. } else { 640. }))
-            .frame(
-                ui::modal_frame().inner_margin(if ctx.content_rect().height() >= 700. {
-                    20
+            .frame({
+                let frame =
+                    ui::modal_frame().inner_margin(if ctx.content_rect().height() >= 700. {
+                        20
+                    } else {
+                        12
+                    });
+                if settings_dialog {
+                    frame
                 } else {
-                    12
-                }),
-            )
+                    ui::title_frame(ctx, frame)
+                }
+            })
             .max_width(ui::dialog_width(ctx, 900.));
             let window = if settings {
                 window.anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
             } else {
                 window
             };
-            window.show(ctx, body);
+            window.show(ctx, |ui| {
+                ui::window_escape(ui);
+                body(ui);
+            });
         }
         open &= !close;
         if !open {
@@ -2861,6 +2873,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(300.);
+                ui::modal_close(ui, true);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                     ui::badge(
@@ -2887,7 +2900,9 @@ impl Viewer {
                         .hint_text("Passphrase")
                         .char_limit(1024),
                 );
-                r.request_focus();
+                if ui.is_sizing_pass() || ui.memory(|m| m.focused().is_none()) {
+                    r.request_focus();
+                }
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     decision = Some(true);
                 }
@@ -2907,8 +2922,8 @@ impl Viewer {
                     });
                 });
             });
-        if modal.should_close() {
-            decision = decision.or(Some(false));
+        if ui::cancelled(&modal) {
+            decision = Some(false);
         }
         match decision {
             Some(true) => {
@@ -2934,6 +2949,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(ui::dialog_width(ctx, 380.));
+                ui::modal_close(ui, !busy);
                 ui::title(ui, "Unlock your digital ID", 17.);
                 ui.add_space(6.);
                 ui::dialog_body(ui, "import_id_body", 270., |ui| {
@@ -2981,7 +2997,7 @@ impl Viewer {
                 });
             });
         if !busy {
-            if cancel || modal.should_close() {
+            if cancel || ui::cancelled(&modal) {
                 self.digital.import = None;
                 self.digital.error = None;
             } else if unlock {
@@ -3405,6 +3421,11 @@ impl DigitalState {
         self.select_default();
         self.panel = panel;
         self.open = true;
+    }
+    pub(super) fn preview_import_id(&mut self) {
+        self.open = true;
+        self.panel = Panel::Identities;
+        self.begin_import(PathBuf::from("Test identity.p12"));
     }
     /// Visual QA: Quick Sign asking for a .p12 passphrase.
     pub(super) fn preview_quick_prompt(&mut self) {

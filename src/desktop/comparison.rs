@@ -53,10 +53,48 @@ pub(super) struct Chooser {
     pub newer: Option<Pick>,
 }
 
+/// The comparison canvas has no editable selection. Keep application and
+/// file actions available without routing edits to a hidden document tool.
+pub(super) fn allows_command(action: &str) -> bool {
+    matches!(
+        action,
+        "about"
+            | "whats_new"
+            | "check_updates"
+            | "settings"
+            | "quit"
+            | "close"
+            | "home"
+            | "new"
+            | "open"
+            | "reopen_closed"
+            | "workspace"
+            | "save"
+            | "save_as"
+            | "save_all"
+            | "print"
+            | "compare"
+            | "compare_saved"
+            | "inspector"
+            | "recovery"
+            | "theme_system"
+            | "theme_light"
+            | "theme_dark"
+            | "toggle_menu_bar"
+            | "window_minimize"
+            | "window_maximize"
+    )
+}
+
 pub(super) struct Comparison {
     pub older: u64,
     pub newer: u64,
+    /// Private to this comparison. Never a regular tab, recent file or save target.
+    pub(super) saved: Option<Box<Tab>>,
     job: Option<job::Job>,
+    /// Revisions in display order, taken with the worker's immutable snapshots.
+    revisions: Option<[Option<u64>; 2]>,
+    stale: bool,
     pub(super) mode: Mode,
     pub result: Option<Result<Arc<Vec<Change>>, String>>,
     pub selected: Option<usize>,
@@ -70,7 +108,10 @@ impl Comparison {
         Self {
             older,
             newer,
+            saved: None,
             job: None,
+            revisions: None,
+            stale: false,
             mode: Mode::Text,
             result: None,
             selected: None,
@@ -359,6 +400,55 @@ fn column(
 }
 
 impl Viewer {
+    pub(super) fn can_compare_saved(&self) -> bool {
+        !self.home.visible
+            && self.tabs.get(self.active).is_some_and(|t| {
+                t.has_destination
+                    && t.disk_fingerprint.is_some()
+                    && t.protection.is_none()
+                    && t.session.is_some()
+            })
+    }
+
+    pub(super) fn compare_last_saved(&mut self, ctx: &egui::Context) {
+        if !self.can_compare_saved() {
+            self.status = Some((
+                "Compare with Last Saved needs a saved PDF without password protection.".into(),
+                false,
+            ));
+            return;
+        }
+        if self.saving_tab.is_some()
+            || self.content.busy
+            || self.organizer.busy
+            || self.signature_busy
+            || self.digital.busy
+        {
+            self.status = Some((
+                "Wait for the current operation before comparing.".into(),
+                false,
+            ));
+            return;
+        }
+        let id = self.tabs[self.active].id;
+        if self.unfinished_edit(Some(id)) || !self.apply_pending_annotation() {
+            return;
+        }
+        if self.pending_document_edits(&self.tabs[self.active]) {
+            self.status = Some(("Apply the current edit before comparing.".into(), false));
+            return;
+        }
+        let path = self.tabs[self.active].path.clone();
+        let mut saved = self.load_tab(path, None, ctx);
+        saved.remember_open = false;
+        saved.restore_view = false;
+        saved.path = PathBuf::from(format!("Last saved · {}", saved.name()));
+        let mut comparison = Comparison::new(saved.id, id);
+        comparison.saved = Some(Box::new(saved));
+        comparison.mode = Mode::Combined;
+        self.comparison = Some(comparison);
+    }
+
     pub(super) fn request_compare(&mut self) {
         let newer = (!self.home.visible)
             .then(|| self.tabs.get(self.active))
@@ -413,6 +503,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(380.);
+                ui::modal_close(ui, true);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(54., 54.), egui::Sense::hover());
                     ui::badge(
@@ -426,58 +517,63 @@ impl Viewer {
                     ui::title(ui, "Compare documents", 16.);
                 });
                 ui.add_space(10.);
-                if let Some(i) =
-                    ui::segmented(ui, &Mode::ALL.map(Mode::label), chooser.mode as usize)
-                {
-                    chooser.mode = Mode::ALL[i];
-                }
-                ui.label(
-                    RichText::new(chooser.mode.description())
-                        .size(12.5)
-                        .color(theme::muted()),
-                );
-                ui.add_space(10.);
-                for (side, title) in [
-                    (Side::Older, "Older version"),
-                    (Side::Newer, "Newer version"),
-                ] {
-                    let (current, name) = match side {
-                        Side::Older => (&mut chooser.older, &names[0]),
-                        Side::Newer => (&mut chooser.newer, &names[1]),
-                    };
-                    ui::field(ui, title, |ui| {
-                        egui::ComboBox::from_id_salt(("compare_pick", title))
-                            .width(ui.available_width())
-                            .selected_text(name.clone().unwrap_or_else(|| "Choose…".into()))
-                            .show_ui(ui, |ui| {
-                                for (pick, document) in &documents {
-                                    if ui
-                                        .selectable_label(current.as_ref() == Some(pick), document)
-                                        .clicked()
-                                    {
-                                        *current = Some(pick.clone());
+                ui::dialog_scroll(ui, "compare_options", 420., 247., |ui| {
+                    if let Some(i) =
+                        ui::segmented(ui, &Mode::ALL.map(Mode::label), chooser.mode as usize)
+                    {
+                        chooser.mode = Mode::ALL[i];
+                    }
+                    ui.label(
+                        RichText::new(chooser.mode.description())
+                            .size(12.5)
+                            .color(theme::muted()),
+                    );
+                    ui.add_space(10.);
+                    for (side, title) in [
+                        (Side::Older, "Older version"),
+                        (Side::Newer, "Newer version"),
+                    ] {
+                        let (current, name) = match side {
+                            Side::Older => (&mut chooser.older, &names[0]),
+                            Side::Newer => (&mut chooser.newer, &names[1]),
+                        };
+                        ui::field(ui, title, |ui| {
+                            egui::ComboBox::from_id_salt(("compare_pick", title))
+                                .width(ui.available_width())
+                                .selected_text(name.clone().unwrap_or_else(|| "Choose…".into()))
+                                .show_ui(ui, |ui| {
+                                    for (pick, document) in &documents {
+                                        if ui
+                                            .selectable_label(
+                                                current.as_ref() == Some(pick),
+                                                document,
+                                            )
+                                            .clicked()
+                                        {
+                                            *current = Some(pick.clone());
+                                        }
                                     }
-                                }
-                                if !documents.is_empty() {
-                                    ui.separator();
-                                }
-                                if ui.selectable_label(false, "Choose a file…").clicked() {
-                                    browse = Some(side);
-                                }
-                            });
-                    });
-                    ui.add_space(6.);
-                }
-                if ui
-                    .add(ActionButton::new(Icon::Swap, "Swap older and newer"))
-                    .clicked()
-                {
-                    std::mem::swap(&mut chooser.older, &mut chooser.newer);
-                }
-                if same {
-                    ui.add_space(4.);
-                    ui::callout(ui, ui::Tone::Warning, "Choose two different documents.");
-                }
+                                    if !documents.is_empty() {
+                                        ui.separator();
+                                    }
+                                    if ui.selectable_label(false, "Choose a file…").clicked() {
+                                        browse = Some(side);
+                                    }
+                                });
+                        });
+                        ui.add_space(6.);
+                    }
+                    if ui
+                        .add(ActionButton::new(Icon::Swap, "Swap older and newer"))
+                        .clicked()
+                    {
+                        std::mem::swap(&mut chooser.older, &mut chooser.newer);
+                    }
+                    if same {
+                        ui.add_space(4.);
+                        ui::callout(ui, ui::Tone::Warning, "Choose two different documents.");
+                    }
+                });
                 ui.add_space(14.);
                 let half = (ui.available_width() - 10.) / 2.;
                 ui.horizontal(|ui| {
@@ -494,7 +590,7 @@ impl Viewer {
                     });
                 });
             });
-        if modal.should_close() {
+        if ui::cancelled(&modal) {
             cancel = true;
         }
         if let Some(side) = browse
@@ -560,42 +656,70 @@ impl Viewer {
         let Some(c) = &mut self.comparison else {
             return;
         };
-        let index = |id: u64| self.tabs.iter().position(|t| t.id == id);
-        let (Some(a), Some(b)) = (index(c.older), index(c.newer)) else {
+        let find = |id: u64| {
+            self.tabs
+                .iter()
+                .chain(c.saved.as_deref())
+                .find(|t| t.id == id)
+        };
+        let (Some(a), Some(b)) = (find(c.older), find(c.newer)) else {
             self.comparison = None;
             return;
         };
-        if self.home.visible || self.active != b {
+        let active = self.tabs.get(self.active).map(|t| t.id);
+        if self.home.visible
+            || (active != Some(c.newer) && !(c.saved.is_some() && active == Some(c.older)))
+        {
             self.comparison = None;
             return;
         }
+        let revisions = [a, b].map(|t| t.session.as_ref().map(|s| s.revision()));
+        // Check before polling, even when the result was ready on a previous frame.
+        // Undo/Redo can change either page under the comparison without changing
+        // tab IDs or on-disk fingerprints.
+        if c.revisions.is_some_and(|started| started != revisions) {
+            c.job = None;
+            c.revisions = None;
+            c.stale = true;
+            c.result = Some(Err(
+                "A document changed. Compare again to see the latest changes.".into(),
+            ));
+            c.selected = None;
+            c.reveal = false;
+            c.limited = false;
+            return;
+        }
         if c.result.is_none() && c.job.is_none() {
-            if let Some((tab, error)) = [a, b].into_iter().find_map(|i| {
-                self.tabs[i]
-                    .error
-                    .as_ref()
-                    .map(|e| (self.tabs[i].name(), e))
-            }) {
+            let files = [a, b];
+            if let Some((tab, error)) = files
+                .into_iter()
+                .find_map(|t| t.error.as_ref().map(|e| (t.name(), e)))
+            {
                 c.result = Some(Err(format!("{tab} could not be opened. {error}")));
-            } else if [a, b].iter().any(|&i| {
-                self.tabs[i]
-                    .protection
-                    .as_ref()
-                    .is_some_and(|p| p.restricted())
-            }) {
+            } else if files
+                .iter()
+                .any(|t| t.protection.as_ref().is_some_and(|p| p.restricted()))
+                || c.saved.as_ref().is_some_and(|t| t.locked.is_some())
+            {
                 c.result = Some(Err(
                     "Comparison is unavailable for this protected PDF.".into()
                 ));
-            } else if [a, b].iter().all(|&i| {
-                !self.tabs[i].pages.is_empty()
-                    && (c.mode == Mode::Visual || self.tabs[i].index_done)
-            }) {
+            } else if files
+                .iter()
+                .all(|t| !t.pages.is_empty() && (c.mode == Mode::Visual || t.index_done))
+            {
+                if c.saved.is_some()
+                    && (a.disk_fingerprint.is_none() || a.disk_fingerprint != b.disk_fingerprint)
+                {
+                    c.result = Some(Err("The PDF on disk changed outside Ashina. Use Save As to keep your edits separately.".into()));
+                    return;
+                }
                 c.limited = c.mode != Mode::Visual
-                    && [a, b].iter().any(|&i| {
-                        self.tabs[i].search_limited
-                            || self.tabs[i].text.iter().flatten().any(|t| t.limited)
-                    });
-                c.job = Some(job::Job::start(&self.tabs[a], &self.tabs[b], c.mode, ctx));
+                    && files
+                        .iter()
+                        .any(|t| t.search_limited || t.text.iter().flatten().any(|t| t.limited));
+                c.revisions = Some(revisions);
+                c.job = Some(job::Job::start(a, b, c.mode, ctx));
             }
         }
         if let Some(job) = &c.job {
@@ -633,11 +757,12 @@ impl Viewer {
         let names = [c.older, c.newer].map(|id| {
             self.tabs
                 .iter()
+                .chain(c.saved.as_deref())
                 .find(|t| t.id == id)
                 .map(|t| t.name())
                 .unwrap_or_default()
         });
-        let (mut done, mut swap) = (false, false);
+        let (mut done, mut swap, mut rerun) = (false, false, false);
         let mut mode = c.mode;
         egui::TopBottomPanel::top("compare_bar")
             .frame(
@@ -683,6 +808,9 @@ impl Viewer {
                             .add(ActionButton::new(Icon::Swap, "Swap sides"))
                             .on_hover_text("Show the newer version on the left")
                             .clicked();
+                        if !matches!(c.result, Some(Ok(_))) {
+                            return;
+                        }
                         ui.add_space(10.);
                         let any = !changes.is_empty();
                         if ui
@@ -751,15 +879,19 @@ impl Viewer {
                             ui.add_space(ui.available_height() * 0.3);
                             ui.set_max_width(420.);
                             ui::callout(ui, ui::Tone::Warning, message);
+                            if c.stale {
+                                ui.add_space(8.);
+                                rerun = ui
+                                    .add(
+                                        ActionButton::new(Icon::Compare, "Compare again").primary(),
+                                    )
+                                    .clicked();
+                            }
                         });
                         return;
                     }
                     Some(Ok(_)) => {}
                 }
-                let index = |id: u64| self.tabs.iter().position(|t| t.id == id);
-                let (Some(a), Some(b)) = (index(older), index(newer)) else {
-                    return;
-                };
                 let full = ui.available_rect_before_wrap();
                 let half = (full.width() - 1.) / 2.;
                 let left = Rect::from_min_size(full.min, vec2(half, full.height()));
@@ -771,7 +903,15 @@ impl Viewer {
                     Stroke::new(1., theme::line()),
                 );
                 let tick = self.tick;
-                for (rect, i, side) in [(left, a, Side::Older), (right, b, Side::Newer)] {
+                for (rect, id, side) in [(left, older, Side::Older), (right, newer, Side::Newer)] {
+                    let Some(tab) = self
+                        .tabs
+                        .iter_mut()
+                        .chain(c.saved.as_deref_mut())
+                        .find(|t| t.id == id)
+                    else {
+                        return;
+                    };
                     let mut column_ui = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(rect)
@@ -779,7 +919,7 @@ impl Viewer {
                     );
                     if let Some(index) = column(
                         &mut column_ui,
-                        &mut self.tabs[i],
+                        tab,
                         side,
                         &changes,
                         selected,
@@ -798,14 +938,16 @@ impl Viewer {
             c.select(index);
         }
         if let Some(c) = &mut self.comparison
-            && (swap || mode != c.mode)
+            && (swap || rerun || mode != c.mode)
         {
             let (older, newer) = if swap {
                 (c.newer, c.older)
             } else {
                 (c.older, c.newer)
             };
+            let saved = c.saved.take();
             *c = Comparison::new(older, newer);
+            c.saved = saved;
             c.mode = mode;
             ctx.request_repaint();
             if let Some(index) = self.tabs.iter().position(|t| t.id == newer) {
@@ -833,7 +975,11 @@ impl Viewer {
             .show(ctx, |ui| {
                 panels::heading(ui, "Changes");
                 if !ready {
-                    ui::caption(ui, "The list appears when both versions are read.");
+                    if c.stale {
+                        ui::caption(ui, "Previous results are out of date.");
+                    } else if c.result.is_none() {
+                        ui::caption(ui, "The list appears when both versions are read.");
+                    }
                     return;
                 }
                 let count = |kind| changes.iter().filter(|c| c.kind == kind).count();
@@ -913,6 +1059,212 @@ impl Viewer {
 mod tests {
     use super::*;
     use eframe::App;
+
+    #[test]
+    fn comparison_does_not_route_edits_to_a_hidden_page_organizer() {
+        use mypdf_milestone0::{annotations, convert};
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        for name in ["Older.pdf", "Newer.pdf"] {
+            app.open_memory(name.into(), convert::blank(500., 700.).unwrap(), &ctx);
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while app.tabs.iter().any(|t| !t.index_done) {
+            assert!(std::time::Instant::now() < deadline);
+            app.events(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mark = annotations::Annotation::new(
+            0,
+            [20., 100., 140., 200.],
+            annotations::Kind::Rectangle,
+            Default::default(),
+        );
+        let session = app.tabs[1].session.as_mut().unwrap();
+        session.commit(vec![mark]).unwrap();
+        let revision = session.revision();
+        app.editor.mode = editing::Mode::Pages;
+        app.start_compare(Pick::Tab(app.tabs[0].id), Pick::Tab(app.tabs[1].id), &ctx);
+        for command in [
+            "duplicate",
+            "cut",
+            "delete",
+            "paste",
+            "edit_undo",
+            "undo",
+            "annotate_pen",
+        ] {
+            app.action(command, &ctx);
+        }
+        for (key, modifiers) in [
+            (egui::Key::Delete, egui::Modifiers::NONE),
+            (egui::Key::D, egui::Modifiers::COMMAND),
+            (egui::Key::Z, egui::Modifiers::COMMAND),
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| app.shortcuts(ctx),
+            );
+        }
+        assert!(!app.organizer.busy);
+        assert!(app.editor.mode == editing::Mode::Pages);
+        assert_eq!(app.tabs[1].session.as_ref().unwrap().revision(), revision);
+        let inspector = app.inspector;
+        app.action("inspector", &ctx);
+        assert_ne!(app.inspector, inspector);
+        app.action("close", &ctx);
+        assert_eq!(app.close_intent, Some(Some(app.tabs[1].id)));
+    }
+
+    #[test]
+    fn compare_with_last_saved_invalidates_after_undo_and_swapped_redo() {
+        use crate::desktop::tests::{click_event, test_button_center};
+        use mypdf_milestone0::{annotations, convert};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Marked.pdf");
+        std::fs::write(&path, convert::blank(500., 700.).unwrap()).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.open(path, &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let tick = |app: &mut Viewer| {
+            assert!(std::time::Instant::now() < deadline, "{:?}", app.status);
+            app.events(&ctx);
+            app.compare_tick(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let click = |app: &mut Viewer, label: &str| {
+            let mut frame = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 800.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.compare_screen(ctx),
+                )
+            };
+            frame(vec![]);
+            let at = test_button_center(&frame(vec![]), label);
+            for pressed in [true, false] {
+                frame(click_event(at, pressed));
+            }
+        };
+        while !app.tabs[0].index_done {
+            tick(&mut app);
+        }
+        let mark = annotations::Annotation::new(
+            0,
+            [20., 100., 140., 200.],
+            annotations::Kind::Rectangle,
+            Default::default(),
+        );
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![mark])
+            .unwrap();
+        app.action("compare_saved", &ctx);
+        while app.comparison.as_ref().unwrap().result.is_none() {
+            tick(&mut app);
+        }
+        assert!(
+            app.comparison
+                .as_ref()
+                .unwrap()
+                .changes()
+                .iter()
+                .any(Change::is_visual)
+        );
+        app.editor_undo(false);
+        tick(&mut app);
+        let c = app.comparison.as_ref().unwrap();
+        assert!(c.stale && c.changes().is_empty() && c.selected.is_none());
+        click(&mut app, "Compare again");
+        while app.comparison.as_ref().unwrap().result.is_none() {
+            tick(&mut app);
+        }
+        let c = app.comparison.as_ref().unwrap();
+        assert!(matches!(&c.result, Some(Ok(changes)) if changes.is_empty()));
+        click(&mut app, "Swap sides");
+        tick(&mut app);
+        let c = app.comparison.as_ref().unwrap();
+        assert_eq!(c.older, app.tabs[0].id);
+        assert!(c.revisions.is_some() && !c.stale);
+        app.editor_undo(true);
+        tick(&mut app);
+        let c = app.comparison.as_ref().unwrap();
+        assert!(c.stale && c.job.is_none() && matches!(&c.result, Some(Err(_))));
+        click(&mut app, "Done");
+        assert!(app.comparison.is_none());
+    }
+
+    #[test]
+    fn compare_with_last_saved_is_read_only_and_rejects_external_replacements() {
+        use mypdf_milestone0::{annotations, convert};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Current.pdf");
+        let original = convert::blank(500., 700.).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.open(path.clone(), &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let tick = |app: &mut Viewer| {
+            assert!(std::time::Instant::now() < deadline, "{:?}", app.status);
+            app.events(&ctx);
+            app.compare_tick(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        while !app.tabs[0].index_done {
+            tick(&mut app);
+        }
+        let id = app.tabs[0].id;
+        let mark = annotations::Annotation::new(
+            0,
+            [20., 100., 140., 200.],
+            annotations::Kind::Rectangle,
+            Default::default(),
+        );
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![mark])
+            .unwrap();
+        for changed in [false, true] {
+            if changed {
+                std::fs::write(&path, convert::blank(400., 500.).unwrap()).unwrap();
+            }
+            app.action("compare_saved", &ctx);
+            while app.comparison.as_ref().unwrap().result.is_none() {
+                tick(&mut app);
+            }
+            let c = app.comparison.take().unwrap();
+            assert_eq!(c.mode, Mode::Combined);
+            assert_eq!(c.newer, id);
+            assert_eq!(app.tabs.len(), 1, "snapshot is not a user tab");
+            assert!(app.tabs[0].session.as_ref().unwrap().dirty());
+            if changed {
+                assert!(c.result.unwrap().unwrap_err().contains("outside Ashina"));
+            } else {
+                assert!(c.changes().iter().any(Change::is_visual));
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+            }
+        }
+    }
 
     #[test]
     fn comparison_includes_unsaved_artwork_and_avoids_counting_a_word_twice() {

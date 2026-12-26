@@ -22,6 +22,8 @@ pub(super) struct Layout {
     right: Placement,
     // The docked inspectors have different width ranges and internal IDs.
     widths: BTreeMap<String, f32>,
+    // Only opt-in, resizable utility windows. Never include a document or its name.
+    utilities: BTreeMap<String, UtilityPlacement>,
 }
 
 fn layout<R>(ctx: &egui::Context, f: impl FnOnce(&mut Layout) -> R) -> R {
@@ -35,6 +37,56 @@ impl Layout {
 
     pub(super) fn capture(ctx: &egui::Context) -> Self {
         layout(ctx, |current| current.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct UtilityPlacement {
+    position: [f32; 2],
+    inner: [f32; 2],
+}
+
+/// Save the *inner* size. Saving the outer frame as the next inner size would
+/// grow a window by one title bar on every launch. The area stays movable.
+pub(super) fn utility(
+    ctx: &egui::Context,
+    name: &'static str,
+    window: egui::Window<'_>,
+    body: impl FnOnce(&mut Ui),
+) {
+    let bounds = ctx.content_rect();
+    let max = (bounds.size() - vec2(48., 112.)).max(vec2(240., 140.));
+    let mut window = window.max_size(max);
+    // Anchor at the top left. The first pass uses estimated chrome, so
+    // centering on the stored position would drift by a pixel on each launch.
+    if let Some(saved) = layout(ctx, |l| l.utilities.get(name).copied()) {
+        let size = Vec2::from(saved.inner).clamp(vec2(200., 100.), max);
+        let position = bounds.min
+            + Vec2::from(saved.position).clamp(Vec2::ZERO, Vec2::splat(1.)) * bounds.size();
+        let rect = fit(Rect::from_min_size(position, size), bounds);
+        window = window.default_pos(rect.min).default_size(size);
+    }
+    let shown = window.show(ctx, |ui| {
+        let size = ui.available_size();
+        ui::window_escape(ui);
+        body(ui);
+        (!ui.is_sizing_pass()).then_some(size)
+    });
+    if let Some(response) = shown
+        && let Some(Some(inner)) = response.inner
+        && bounds.is_positive()
+        && inner.is_finite()
+    {
+        let pos = (response.response.rect.min - bounds.min) / bounds.size();
+        let saved = UtilityPlacement {
+            position: [pos.x, pos.y],
+            inner: [inner.x, inner.y],
+        };
+        layout(ctx, |l| {
+            if l.utilities.get(name) != Some(&saved) {
+                l.utilities.insert(name.into(), saved);
+            }
+        });
     }
 }
 
@@ -659,5 +711,59 @@ fn resize_handles(ui: &mut Ui, side: Side, rect: Rect) {
                 Stroke::new(1.2_f32, color),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod utility_tests {
+    use super::*;
+
+    #[test]
+    fn resizable_window_remembers_placement_and_reopens_on_smaller_displays() {
+        let key = "utility_fixture";
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.));
+        let show = |previous: Layout, bounds: Rect| {
+            let ctx = egui::Context::default();
+            editing::install_annotation_font(&ctx);
+            ui::install_theme(&ctx);
+            previous.restore(&ctx);
+            let mut outer = Rect::NOTHING;
+            for _ in 0..5 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let mut open = true;
+                        let window = ui::window(ctx, key)
+                            .open(&mut open)
+                            .default_size(vec2(300., 200.));
+                        utility(ctx, key, window, |ui| {
+                            ui.label("Utility");
+                        });
+                        outer = ctx.memory(|m| m.area_rect(Id::new(key))).unwrap();
+                    },
+                );
+            }
+            assert!(bounds.expand(1.).contains_rect(outer), "{outer:?}");
+            let saved = serde_json::to_vec(&Layout::capture(&ctx)).unwrap();
+            serde_json::from_slice::<Layout>(&saved).unwrap()
+        };
+        let mut previous: Layout = serde_json::from_str("{}").unwrap();
+        previous.utilities.insert(
+            key.into(),
+            UtilityPlacement {
+                position: [0.5, 0.4],
+                inner: [540., 372.],
+            },
+        );
+        let reopened = show(previous, screen);
+        let again = show(reopened.clone(), screen);
+        assert_eq!(again.utilities, reopened.utilities);
+        assert_eq!(again.utilities[key].inner, [540., 372.]);
+        assert!((again.utilities[key].position[0] - 0.5).abs() < 0.005);
+        let small = show(again, Rect::from_min_size(Pos2::ZERO, vec2(720., 480.)));
+        assert!(small.utilities[key].inner[1] < 372.);
     }
 }

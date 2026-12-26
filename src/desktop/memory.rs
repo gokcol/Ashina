@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 mod charts;
 mod diagnostics;
+mod latency;
+pub(super) use latency::Frame as FrameTiming;
 pub(super) mod process;
 
 const QUIET: Duration = Duration::from_secs(8);
@@ -12,6 +14,7 @@ const SLEEP: Duration = Duration::from_secs(12);
 
 #[derive(Default)]
 pub(super) struct Activity {
+    pub(super) delays: latency::Delays,
     view: Option<(u64, usize, f32)>,
     deadline: Option<Instant>,
     pub(super) idle: bool,

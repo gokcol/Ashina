@@ -29,6 +29,16 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test file runs, so one failure does not hide the others.
       - run: cargo test --locked --no-fail-fast
+      - name: Compare desktop dialog screenshots with reviewed references
+        env:
+          ASHINA_UI_CAPTURES: ${{ runner.temp }}/ashina-dialogs
+        run: cargo test --locked --bin ashina reviewed_dialog_screenshots -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: dialog-screenshots-${{ matrix.os }}
+          path: ${{ runner.temp }}/ashina-dialogs
+          if-no-files-found: ignore
       - name: Check Android and iPad bridge contracts on the host
         run: |
           cargo test --locked --manifest-path android/core/Cargo.toml --target-dir target --lib

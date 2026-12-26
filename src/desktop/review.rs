@@ -24,6 +24,17 @@ struct PendingImport {
     conflicts: usize,
 }
 impl State {
+    #[cfg(test)]
+    pub(super) fn preview_import(&mut self, tab: &Tab) {
+        self.pending = Some(PendingImport {
+            tab: tab.id,
+            revision: tab.session.as_ref().unwrap().revision(),
+            incoming: Vec::new(),
+            added: 1,
+            conflicts: 0,
+        });
+    }
+
     pub(super) fn owns_input(&self) -> bool {
         self.pending.is_some()
     }
@@ -315,76 +326,79 @@ impl Viewer {
         let mut jump = None;
         let mut export = None;
         let max_size = (ctx.content_rect().size() - vec2(48., 112.)).max(vec2(480., 270.));
-        egui::Window::new("Review comments")
+        let initial = vec2(700., 480.).min(max_size);
+        let window = ui::window(ctx, "Review comments")
             .open(&mut open)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .frame(egui::Frame::window(&ctx.style()).inner_margin(12))
-            .default_size(vec2(700., 480.).min(max_size))
+            .default_pos(ctx.content_rect().center() - (initial + vec2(26., 74.)) * 0.5)
+            .frame(ui::title_frame(
+                ctx,
+                egui::Frame::window(&ctx.style()).inner_margin(12),
+            ))
+            .default_size(initial)
             .min_size(vec2(480., 320.).min(max_size))
-            .max_size(max_size)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8., 6.);
-                let actions = self.review.filters(ui, marks);
-                let filtered = self.review.comments(ui, marks);
-                if let Some(action) = review_actions(&actions, editable, filtered.len()) {
-                    export = Some((action, filtered.iter().copied().cloned().collect()));
-                }
-                if self.review.job.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak("Processing comments…");
-                    });
-                }
-                if let Some(e) = &self.review.error {
-                    ui.colored_label(theme::danger(), e);
-                }
-                if filtered.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(24.);
-                        if self.review.has_filters() {
-                            ui::title(ui, "No matching comments", 16.);
-                            ui.weak("Clear filters to show all comments.");
-                        } else {
-                            ui::title(ui, "No comments yet", 16.);
-                            ui.weak("Choose Annotate → Comment to add the first one.");
-                        }
-                    });
-                    return;
-                }
-                // The detail pane and exports must always refer to the same list.
-                // Keep the preferred ID so clearing a filter restores its draft.
-                let mut selected = filtered
-                    .iter()
-                    .copied()
-                    .find(|a| Some(&a.id) == self.review.selected.as_ref())
-                    .unwrap_or(filtered[0]);
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                ui.columns(2, |cols| {
-                    let row_height = ui::target_size(51.);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("review_list", id))
-                        .auto_shrink([false, false])
-                        .show_rows(&mut cols[0], row_height, filtered.len(), |ui, range| {
-                            for &a in &filtered[range] {
-                                if comment_row(ui, a, selected.id == a.id, row_height).clicked() {
-                                    self.review.selected = Some(a.id.clone());
-                                    selected = a;
-                                    jump = Some(a.page);
-                                }
-                            }
-                        });
-                    if let Some(action) = thread(
-                        &mut cols[1],
-                        &mut self.editor.comment_thread,
-                        id,
-                        selected,
-                        editable,
-                    ) {
-                        change = Some((selected.id.clone(), action));
+            .max_size(max_size);
+        panels::utility(ctx, "review", window, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8., 6.);
+            let actions = self.review.filters(ui, marks);
+            let filtered = self.review.comments(ui, marks);
+            if let Some(action) = review_actions(&actions, editable, filtered.len()) {
+                export = Some((action, filtered.iter().copied().cloned().collect()));
+            }
+            if self.review.job.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Processing comments…");
+                });
+            }
+            if let Some(e) = &self.review.error {
+                ui.colored_label(theme::danger(), e);
+            }
+            if filtered.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.);
+                    if self.review.has_filters() {
+                        ui::title(ui, "No matching comments", 16.);
+                        ui.weak("Clear filters to show all comments.");
+                    } else {
+                        ui::title(ui, "No comments yet", 16.);
+                        ui.weak("Choose Annotate → Comment to add the first one.");
                     }
                 });
+                return;
+            }
+            // The detail pane and exports must always refer to the same list.
+            // Keep the preferred ID so clearing a filter restores its draft.
+            let mut selected = filtered
+                .iter()
+                .copied()
+                .find(|a| Some(&a.id) == self.review.selected.as_ref())
+                .unwrap_or(filtered[0]);
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            ui.columns(2, |cols| {
+                let row_height = ui::target_size(51.);
+                egui::ScrollArea::vertical()
+                    .id_salt(("review_list", id))
+                    .auto_shrink([false, false])
+                    .show_rows(&mut cols[0], row_height, filtered.len(), |ui, range| {
+                        for &a in &filtered[range] {
+                            if comment_row(ui, a, selected.id == a.id, row_height).clicked() {
+                                self.review.selected = Some(a.id.clone());
+                                selected = a;
+                                jump = Some(a.page);
+                            }
+                        }
+                    });
+                if let Some(action) = thread(
+                    &mut cols[1],
+                    &mut self.editor.comment_thread,
+                    id,
+                    selected,
+                    editable,
+                ) {
+                    change = Some((selected.id.clone(), action));
+                }
             });
+        });
         self.review.open = open;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id)
             && let Some(page) = jump
@@ -516,8 +530,10 @@ impl Viewer {
         };
         let mut import = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("review_import_preview")).frame(ui::modal_frame()).show(ctx,|ui|{
-            ui.set_width(400.);ui.heading("Import review comments");
+        let modal = egui::Modal::new(egui::Id::new("review_import_preview")).frame(ui::modal_frame()).show(ctx,|ui|{
+            ui.set_width(400.);
+            ui::modal_close(ui, true);
+            ui.heading("Import review comments");
             ui.label(format!("{} new comments · {} changed versions kept as separate comments",pending.added,pending.conflicts));
             ui.weak("Exact duplicates are skipped. Your existing comments stay unchanged. You can undo the entire import.");
             ui.horizontal(|ui|{cancel=ui.button("Cancel").clicked();import=ui.add_enabled(pending.added>0,ActionButton::new(Icon::Open,"Import comments").primary()).clicked();});
@@ -550,7 +566,7 @@ impl Viewer {
                 Ok(()) => self.status = Some(("Review comments imported".into(), false)),
                 Err(e) => self.review.error = Some(e.to_string()),
             }
-        } else if cancel {
+        } else if cancel || ui::cancelled(&modal) {
             self.review.pending = None;
         }
     }

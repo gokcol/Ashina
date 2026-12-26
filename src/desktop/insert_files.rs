@@ -147,43 +147,46 @@ impl Viewer {
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::new("insert_files")).frame(ui::modal_frame()).show(ctx, |ui| {
             ui.set_width(ui::dialog_width(ctx, 480.));
+            ui::modal_close(ui, true);
             ui.heading(if draft.target.is_some() {"Insert files"} else {"Create PDF from files"});
-            if let Some((id, _)) = draft.target && let Some(tab) = self.tabs.iter().find(|t| t.id == id) { ui.label(tab.name()); }
-            ui.add_space(8.);
-            let mut move_item = None;
-            egui::ScrollArea::vertical().max_height(170.).show(ui, |ui| {
-                for (i, path) in draft.paths.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(i > 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() { move_item = Some((i, i-1)); }
-                        if ui.add_enabled(i+1 < draft.paths.len(), egui::Button::new("↓")).on_hover_text("Move later").clicked() { move_item = Some((i, i+1)); }
-                        ui.label(path.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(path.display().to_string());
-                    });
+            ui::dialog_scroll(ui, "insert_options", 550., 170., |ui| {
+                if let Some((id, _)) = draft.target && let Some(tab) = self.tabs.iter().find(|t| t.id == id) { ui.label(tab.name()); }
+                ui.add_space(8.);
+                let mut move_item = None;
+                egui::ScrollArea::vertical().max_height(170.).show(ui, |ui| {
+                    for (i, path) in draft.paths.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(i > 0, egui::Button::new("↑")).on_hover_text("Move earlier").clicked() { move_item = Some((i, i-1)); }
+                            if ui.add_enabled(i+1 < draft.paths.len(), egui::Button::new("↓")).on_hover_text("Move later").clicked() { move_item = Some((i, i+1)); }
+                            ui.label(path.file_name().unwrap_or_default().to_string_lossy()).on_hover_text(path.display().to_string());
+                        });
+                    }
+                });
+                if let Some((a,b)) = move_item { draft.paths.swap(a,b); }
+                ui.separator();
+                if draft.target.is_some() {
+                    if draft.all_images {
+                        ui.radio_value(&mut draft.images, true, format!("Place on page {} · editable images", draft.page+1));
+                        ui.radio_value(&mut draft.images, false, "Insert as new pages");
+                    }
+                    if !draft.images {
+                        ui.horizontal(|ui| {
+                            ui.label("Before page");
+                            ui.add(egui::DragValue::new(&mut draft.before).range(1..=draft.count+1));
+                            ui.small(format!("{} = append", draft.count+1));
+                        });
+                        if draft.blank { ui.checkbox(&mut draft.replace_blank, "Replace the empty page"); }
+                    }
+                } else { ui.label("Each file becomes one or more pages, in the order above."); }
+                if draft.paths.iter().any(|p| matches!(import_files::extension(p).as_str(), "gif"|"webp"|"tif"|"tiff")) {
+                    ui.small("GIF and WebP use the first frame. TIFF includes all pages.");
                 }
+                if import_files::needs_office(&draft.paths) && draft.error.is_none() {
+                    ui.small("DOCX and RTF use installed Microsoft Word or LibreOffice. Fonts and layout follow the installed application.");
+                }
+                if let Some(error) = &draft.error { ui.add_space(8.); ui.label(error); }
+                if !current { ui.label("The document changed. Cancel and insert again to use the latest version."); }
             });
-            if let Some((a,b)) = move_item { draft.paths.swap(a,b); }
-            ui.separator();
-            if draft.target.is_some() {
-                if draft.all_images {
-                    ui.radio_value(&mut draft.images, true, format!("Place on page {} · editable images", draft.page+1));
-                    ui.radio_value(&mut draft.images, false, "Insert as new pages");
-                }
-                if !draft.images {
-                    ui.horizontal(|ui| {
-                        ui.label("Before page");
-                        ui.add(egui::DragValue::new(&mut draft.before).range(1..=draft.count+1));
-                        ui.small(format!("{} = append", draft.count+1));
-                    });
-                    if draft.blank { ui.checkbox(&mut draft.replace_blank, "Replace the empty page"); }
-                }
-            } else { ui.label("Each file becomes one or more pages, in the order above."); }
-            if draft.paths.iter().any(|p| matches!(import_files::extension(p).as_str(), "gif"|"webp"|"tif"|"tiff")) {
-                ui.small("GIF and WebP use the first frame. TIFF includes all pages.");
-            }
-            if import_files::needs_office(&draft.paths) && draft.error.is_none() {
-                ui.small("DOCX and RTF use installed Microsoft Word or LibreOffice. Fonts and layout follow the installed application.");
-            }
-            if let Some(error) = &draft.error { ui.add_space(8.); ui.label(error); }
-            if !current { ui.label("The document changed. Cancel and insert again to use the latest version."); }
             ui.add_space(10.);
             ui.horizontal(|ui| {
                 insert = ui.add_enabled(current && draft.error.is_none() && !self.organizer.busy && !self.content.busy, egui::Button::new(if draft.target.is_some() {"Insert"} else {"Create PDF"})).clicked();
@@ -192,7 +195,7 @@ impl Viewer {
         });
         if insert {
             self.start_file_insert(draft, ctx);
-        } else if !cancel && !modal.should_close() {
+        } else if !cancel && !ui::cancelled(&modal) {
             self.file_insert.draft = Some(draft);
         }
     }

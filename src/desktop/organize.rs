@@ -1190,12 +1190,14 @@ impl Viewer {
         }
         let count = self.tabs.get(self.active).map_or(0, |t| t.pages.len());
         let mut action = "";
-        egui::Window::new("Insert pages").open(&mut open).collapsible(false).resizable(false).show(ctx,|ui| {
+        ui::window(ctx, "Insert pages").open(&mut open).collapsible(false).resizable(false).show(ctx,|ui| {
+            ui::window_escape(ui);
             ui.horizontal(|ui|{ui.label("Before page");ui.add(egui::DragValue::new(&mut self.organizer.before).range(1..=count+1));ui.label(format!("({} = append)",count+1));});
             ui.add_space(10.0);
             if ui.add(ActionButton::new(Icon::Plus,"Blank page · A4")).clicked(){action="blank";}
             if ui.add(ActionButton::new(Icon::Import,"Pages from files…")).clicked(){action="pdf";}
             ui.label(RichText::new("Imported pages keep their contents and annotations.\nDocument-level bookmarks are not merged.").small().color(theme::muted()));
+            if ui.button("Cancel").clicked() { ui.close_kind(egui::UiKind::Window); }
         });
         if !action.is_empty() {
             open = false;

@@ -175,37 +175,40 @@ impl Viewer {
         let modal = egui::Modal::new(egui::Id::new("copy_region_preview"))
             .frame(ui::modal_frame()).show(ctx, |ui| {
                 ui.set_width(460.);
+                ui::modal_close(ui, true);
                 ui.heading("Copy region as image");
-                ui.label("Everything inside the rectangle becomes one editable image layer.");
-                ui.add_space(12.);
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 220.), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 8., theme::surface());
-                if let Some((_, texture, size)) = &draft.preview {
-                    let scale = (rect.width() / texture.size_vec2().x).min(rect.height() / texture.size_vec2().y);
-                    ui.painter().image(texture.id(), Rect::from_center_size(rect.center(), texture.size_vec2() * scale),
-                        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
-                    ui.weak(format!("{} × {} pixels · raster copy", size[0], size[1]));
-                }
-                ui.add_enabled_ui(draft.pending.is_none(), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Quality");
-                        for (label, dpi) in [("150 DPI", 150.), ("200 DPI", 200.), ("300 DPI", 300.)] {
-                            ui.selectable_value(&mut draft.dpi, dpi, label);
-                        }
+                ui::dialog_scroll(ui, "region_options", 630., 185., |ui| {
+                    ui.label("Everything inside the rectangle becomes one editable image layer.");
+                    ui.add_space(12.);
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ctx.content_rect().height() - 430.).clamp(120., 220.)), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 8., theme::surface());
+                    if let Some((_, texture, size)) = &draft.preview {
+                        let scale = (rect.width() / texture.size_vec2().x).min(rect.height() / texture.size_vec2().y);
+                        ui.painter().image(texture.id(), Rect::from_center_size(rect.center(), texture.size_vec2() * scale),
+                            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+                        ui.weak(format!("{} × {} pixels · raster copy", size[0], size[1]));
+                    }
+                    ui.add_enabled_ui(draft.pending.is_none(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Quality");
+                            for (label, dpi) in [("150 DPI", 150.), ("200 DPI", 200.), ("300 DPI", 300.)] {
+                                ui.selectable_value(&mut draft.dpi, dpi, label);
+                            }
+                        });
                     });
+                    ui.add_space(8.);
+                    ui.checkbox(&mut draft.cover, "Cover the original area when adding here");
+                    if draft.cover {
+                        ui.horizontal(|ui| { ui.label("Cover color"); ui::color_swatch_srgb(ui, &mut draft.color, "Cover color"); });
+                        ui.weak("Adds a separate rectangle behind the copy. The cover stays in place when you move the image; delete it to reveal the original.");
+                        ui.weak("This is a visual cover, not redaction. Underlying content remains in the PDF.");
+                    } else {
+                        ui.weak("The original stays visible when you move the copy or remove its background.");
+                    }
+                    if draft.pending.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Preparing preview…"); }); }
+                    if let Some(error) = &draft.error { ui.colored_label(theme::danger(), error); }
+                    if !valid { ui.colored_label(theme::danger(), "The document or page changed. Cancel and select the region again."); }
                 });
-                ui.add_space(8.);
-                ui.checkbox(&mut draft.cover, "Cover the original area when adding here");
-                if draft.cover {
-                    ui.horizontal(|ui| { ui.label("Cover color"); ui::color_swatch_srgb(ui, &mut draft.color, "Cover color"); });
-                    ui.weak("Adds a separate rectangle behind the copy. The cover stays in place when you move the image; delete it to reveal the original.");
-                    ui.weak("This is a visual cover, not redaction. Underlying content remains in the PDF.");
-                } else {
-                    ui.weak("The original stays visible when you move the copy or remove its background.");
-                }
-                if draft.pending.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Preparing preview…"); }); }
-                if let Some(error) = &draft.error { ui.colored_label(theme::danger(), error); }
-                if !valid { ui.colored_label(theme::danger(), "The document or page changed. Cancel and select the region again."); }
                 ui.add_space(12.);
                 ui.horizontal(|ui| {
                     let ready = valid && draft.preview.is_some() && draft.pending.is_none()
@@ -275,7 +278,7 @@ impl Viewer {
                     false,
                 ));
             }
-        } else if cancel || modal.should_close() {
+        } else if cancel || ui::cancelled(&modal) {
             self.content.region.draft = None;
         }
     }

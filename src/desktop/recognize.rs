@@ -106,45 +106,84 @@ impl Viewer {
         let mut show_page = None;
         let mut save = false;
         let available = self.tabs.iter().any(|tab| tab.id == result.tab);
-        egui::Window::new("Recognized text")
+        let window = ui::window(ctx, "Recognized text")
             .id(egui::Id::new("ocr_results"))
             .open(&mut open)
             .default_size(vec2(560., 420.))
-            .min_width(320.)
-            .show(ctx, |ui| {
-                ui.strong(&result.name);
-                ui.label(format!("Text recognized on {} page{} ({} lines).", result.report.pages, if result.report.pages == 1 { "" } else { "s" }, result.report.lines));
-                ui.label("The page appearance is unchanged. The added text lets you search, select and copy words from the scan.");
-                if result.report.skipped > 0 {
-                    ui.small(format!("{} page(s) already had text and were left unchanged.", result.report.skipped));
-                }
-                ui.small("Check recognition accuracy. Save the PDF to keep its searchable text.");
-                ui.separator();
-                if let Some((page, _)) = result.report.text.get(result.selected) {
-                    egui::ComboBox::from_id_salt("ocr_result_page")
-                        .selected_text(format!("Page {}", page + 1))
-                        .show_ui(ui, |ui| {
-                            for (index, (page, _)) in result.report.text.iter().enumerate() {
-                                ui.selectable_value(&mut result.selected, index, format!("Page {}", page + 1));
-                            }
-                        });
-                }
-                if let Some((page, text)) = result.report.text.get(result.selected) {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Copy page text").clicked() { ctx.copy_text(text.clone()); }
-                        if ui.button("Copy all text").clicked() {
-                            ctx.copy_text(result.report.text.iter().map(|(page, text)| format!("Page {}\n{text}", page + 1)).collect::<Vec<_>>().join("\n\n"));
+            .min_width(320.);
+        panels::utility(ctx, "ocr", window, |ui| {
+            ui.add(egui::Label::new(RichText::new(&result.name).strong()).truncate());
+            ui.label(format!(
+                "Text recognized on {} page{} ({} lines).",
+                result.report.pages,
+                if result.report.pages == 1 { "" } else { "s" },
+                result.report.lines
+            ));
+            ui.label("The page appearance is unchanged. The added text lets you search, select and copy words from the scan.");
+            if result.report.skipped > 0 {
+                ui.small(format!(
+                    "{} page(s) already had text and were left unchanged.",
+                    result.report.skipped
+                ));
+            }
+            ui.small("Check recognition accuracy. Save the PDF to keep its searchable text.");
+            ui.separator();
+            if let Some((page, _)) = result.report.text.get(result.selected) {
+                egui::ComboBox::from_id_salt("ocr_result_page")
+                    .selected_text(format!("Page {}", page + 1))
+                    .show_ui(ui, |ui| {
+                        for (index, (page, _)) in result.report.text.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut result.selected,
+                                index,
+                                format!("Page {}", page + 1),
+                            );
                         }
-                        if ui.add_enabled(available, egui::Button::new("Show page in PDF")).clicked() { show_page = Some((result.tab, *page)); }
-                        if ui.add_enabled(available, egui::Button::new("Save PDF…")).clicked() { save = true; }
                     });
-                    egui::ScrollArea::vertical().id_salt("ocr_result_text").max_height(360.).show(ui, |ui| {
+            }
+            if let Some((page, text)) = result.report.text.get(result.selected) {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy page text").clicked() {
+                        ctx.copy_text(text.clone());
+                    }
+                    if ui.button("Copy all text").clicked() {
+                        ctx.copy_text(
+                            result
+                                .report
+                                .text
+                                .iter()
+                                .map(|(page, text)| format!("Page {}\n{text}", page + 1))
+                                .collect::<Vec<_>>()
+                                .join("\n\n"),
+                        );
+                    }
+                    if ui
+                        .add_enabled(available, egui::Button::new("Show page in PDF"))
+                        .clicked()
+                    {
+                        show_page = Some((result.tab, *page));
+                    }
+                    if ui
+                        .add_enabled(available, egui::Button::new("Save PDF…"))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("ocr_result_text")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                         // An immutable str lets TextEdit select/copy without editing the result.
                         let mut preview = text.as_str();
-                        ui.add(egui::TextEdit::multiline(&mut preview).desired_width(f32::INFINITY).desired_rows(12));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut preview)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(12),
+                        );
                     });
-                }
-            });
+            }
+        });
         let tab_id = result.tab;
         if let Some((id, page)) = show_page {
             if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
@@ -225,6 +264,7 @@ impl Viewer {
                     .frame(ui::modal_frame())
                     .show(ctx, |ui| {
                         ui.set_width(420.);
+                        ui::modal_close(ui, true);
                         ui.heading("Recognize text");
                         ui.label("Choose pages to make searchable, selectable and copyable. Pages that already have text are left unchanged.");
                         ui.add_space(8.);
@@ -296,12 +336,15 @@ impl Viewer {
                     },
                     false,
                 ));
-                egui::Window::new("Recognizing text")
+                let mut open = true;
+                ui::window(ctx, "Recognizing text")
+                    .open(&mut open)
                     .id(egui::Id::new("ocr_progress"))
                     .anchor(egui::Align2::RIGHT_BOTTOM, [-20., -52.])
                     .collapsible(false)
                     .resizable(false)
                     .show(ctx, |ui| {
+                        ui::window_escape(ui);
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(message);
@@ -313,6 +356,9 @@ impl Viewer {
                             progress.cancellation.cancel();
                         }
                     });
+                if !open && !cancelled {
+                    progress.cancellation.cancel();
+                }
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             } else {
                 self.ocr_progress = None;

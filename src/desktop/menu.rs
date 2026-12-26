@@ -229,6 +229,7 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
             &MenuItem::with_id("workspace", "Workspace…", true, None),
             &item("save", "Save", Code::KeyS, Modifiers::empty()),
             &item("save_as", "Save As…", Code::KeyS, Modifiers::SHIFT),
+            &MenuItem::with_id("save_all", "Save All", true, None),
             &P::separator(),
             &item("print", "Print…", Code::KeyP, Modifiers::empty()),
             &MenuItem::with_id("nup", "Multiple Pages per Sheet…", true, None),
@@ -401,6 +402,7 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
     let tools = Submenu::new("Tools", true);
     if let Err(e) = tools.append_items(&[
         &MenuItem::with_id("compare", "Compare Documents…", true, None),
+        &MenuItem::with_id("compare_saved", "Compare with Last Saved", true, None),
         &P::separator(),
     ]) {
         eprintln!("Could not install Tools menu: {e}");
@@ -429,6 +431,8 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
             &MenuItem::with_id("sign_manage", "Manage signatures…", true, None),
             &MenuItem::with_id("sign", "Sign with Options…", true, None),
             &MenuItem::with_id("validate", "Validate Signatures…", true, None),
+            &P::separator(),
+            &MenuItem::with_id("document_health", "Document Health…", true, None),
         ],
     );
     let Ok(edit) = edit else {
@@ -598,12 +602,12 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "open_recent" => "clock.arrow.circlepath",
         "reopen_closed" | "recovery" => "arrow.clockwise",
         "workspace" => "rectangle.3.group",
-        "save" => "square.and.arrow.down",
+        "save" | "save_all" => "square.and.arrow.down",
         "save_as" | "sharing_copy" => "square.and.arrow.down.on.square",
         "print" | "nup" => "printer",
         "edit_navigation" => "list.bullet.indent",
         "review_comments" => "text.bubble",
-        "compare" => "rectangle.split.2x1",
+        "compare" | "compare_saved" => "rectangle.split.2x1",
         "protect" => "lock",
         "unprotect" => "lock.open",
         "shrink" => "arrow.down.right.and.arrow.up.left",
@@ -655,6 +659,7 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "automations" => "bolt.circle",
         "record_workflow" => "record.circle",
         "workflow_settings" | "settings" => "gearshape",
+        "document_health" => "checkmark.circle",
         "quick_sign" | "sign" | "sign_manage" | "validate" => "signature",
         _ => match label {
             "Translation" => "character.bubble",

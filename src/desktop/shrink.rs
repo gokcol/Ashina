@@ -407,6 +407,7 @@ impl Viewer {
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 76.).clamp(270., 390.));
+                ui::modal_close(ui, true);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), egui::Sense::hover());
                     ui::badge(

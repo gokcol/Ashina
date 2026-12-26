@@ -149,6 +149,10 @@ fn unchanged_objects(before: &Document, bytes: &[u8], expected: Option<&str>) ->
 }
 
 fn check_semantics(bytes: &[u8]) -> Result<()> {
+    check_filled_semantics(bytes, "AB-123")
+}
+
+fn check_filled_semantics(bytes: &[u8], code: &str) -> Result<()> {
     let outline = navigation::outline(bytes)?;
     assert_eq!(outline.len(), 1);
     assert_eq!(outline[0].title, "Appendix");
@@ -159,14 +163,93 @@ fn check_semantics(bytes: &[u8]) -> Result<()> {
     let fields = forms::fields(bytes)?;
     assert_eq!(fields.len(), 1);
     let f = &fields[0];
-    assert_eq!(
-        (&*f.name, &*f.value, f.widgets.len()),
-        ("Code", "AB-123", 1)
-    );
+    assert_eq!((&*f.name, &*f.value, f.widgets.len()), ("Code", code, 1));
     assert!(f.has_field_rules());
     assert!(forms::fill(bytes, f.id, "wrong").is_err());
     let filled = forms::fill(bytes, f.id, "tr-035")?;
     assert_eq!(forms::fields(&filled)?[0].value, "TR-035");
+    Ok(())
+}
+
+#[test]
+fn recovery_keeps_same_named_forms_separate_through_review_and_repeat_saves() -> Result<()> {
+    use mypdf_milestone0::{health, viewer};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("recovery");
+    let source = original()?;
+    let original_path = temp.path().join("reference.pdf");
+    file_save::write_new(&original_path, &source)?;
+    let appendix = viewer::render_page(&source, 1, 1.0)?;
+    let forms = [
+        (
+            temp.path().join("a/report.pdf"),
+            "İnceleme – 東京",
+            "TR-035",
+        ),
+        (
+            temp.path().join("b/report.pdf"),
+            "Bericht – مراجعة",
+            "DE-456",
+        ),
+    ];
+    let store = recovery::Store::new(&root)?;
+    for (i, (path, title, code)) in forms.iter().enumerate() {
+        fs::create_dir_all(path.parent().unwrap())?;
+        file_save::write_new(path, &source)?;
+        let field = forms::fields(&source)?[0].id;
+        let filled = forms::fill(&source, field, &code.to_lowercase())?;
+        let mut info = properties::read(&filled)?.metadata;
+        info.fields[0] = title.to_string();
+        let updated = properties::update(&filled, &info)?;
+        store.write(i as u64 + 1, path.clone(), 17, 1, &updated)?;
+    }
+    drop(store);
+    let mut restored = recovery::Store::new(&root)?;
+    let (entries, errors) = restored.scan()?;
+    assert!(errors.is_empty());
+    assert_eq!(entries.len(), forms.len());
+    for (path, title, code) in forms {
+        let entry = entries
+            .iter()
+            .find(|e| e.metadata.original == path)
+            .unwrap();
+        let recovered = restored.read(entry)?;
+        let mut bytes = recovered.clone();
+        let mut expected = file_save::fingerprint(&source);
+        assert!(fs::read(&path)? == source);
+        for _ in 0..3 {
+            let marks = annotations::load(&Document::load_mem(&bytes)?);
+            let session = annotations::Session::new(bytes.into(), marks, true);
+            let pages = [
+                viewer::PageSize {
+                    width: 400.,
+                    height: 500.,
+                },
+                viewer::PageSize {
+                    width: 460.,
+                    height: 380.,
+                },
+            ];
+            let report = health::Report::current(&session.annotations, &pages, false)
+                .inspect(session.source.clone(), |_| true)
+                .unwrap();
+            assert!(
+                !report
+                    .findings
+                    .iter()
+                    .any(|f| f.check == health::Check::Required)
+            );
+            expected = file_save::write(&path, &session.snapshot_bytes()?, Some(expected))?;
+            bytes = fs::read(&path)?;
+            assert_eq!(properties::read(&bytes)?.metadata.fields[0], title);
+            check_filled_semantics(&bytes, code)?;
+            assert!(viewer::render_page(&bytes, 1, 1.0)? == appendix);
+        }
+        assert!(restored.read(entry)? == recovered);
+        if std::env::var_os("ASHINA_CHECK_POPPLER").is_some() {
+            assert!(render(&path, 2)? == render(&original_path, 2)?);
+        }
+    }
     Ok(())
 }
 

@@ -12,6 +12,10 @@ impl View {
         Self { preview, reflow }
     }
 
+    pub(super) fn show_pdf_pages(&mut self) {
+        self.reflow = false;
+    }
+
     fn bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.strong(if self.preview.dynamic {

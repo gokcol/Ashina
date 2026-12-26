@@ -24,6 +24,7 @@ const MENUS: &[(&str, &[Entry])] = &[
             S,
             C("save", "Save"),
             C("save_as", "Save As…"),
+            C("save_all", "Save All"),
             C("document_properties", "Document Properties…"),
             S,
             C("print", "Print…"),
@@ -165,6 +166,8 @@ const MENUS: &[(&str, &[Entry])] = &[
             S,
             C("sign_manage", "Manage signatures…"),
             C("validate", "Validate Signatures…"),
+            S,
+            C("document_health", "Document Health…"),
         ],
     ),
     (
@@ -172,6 +175,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         &[
             C("tool_search", "Find a Tool…"),
             C("compare", "Compare Documents…"),
+            C("compare_saved", "Compare with Last Saved"),
             S,
             C("templates", "Document Templates…"),
             M(
@@ -230,7 +234,7 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
     if id == "ocr" && !mypdf_milestone0::ocr::available() {
         return false;
     }
-    if matches!(id, "save" | "save_as") {
+    if matches!(id, "save" | "save_as" | "save_all") {
         return document && !saving;
     }
     document

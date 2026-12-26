@@ -819,6 +819,17 @@ impl EditorState {
         }
     }
     #[cfg(test)]
+    pub(super) fn preview_asset_details(&mut self) {
+        self.asset_details = Some(
+            self.builtins
+                .iter()
+                .find(|entry| entry.asset.stamp)
+                .unwrap()
+                .asset
+                .clone(),
+        );
+    }
+    #[cfg(test)]
     pub(super) fn svg_preview_close(&mut self) {
         self.svg.open = false;
     }
@@ -5033,15 +5044,16 @@ impl Viewer {
                     .tabs
                     .get(self.active)
                     .is_some_and(|t| t.session.as_ref().is_some_and(|s| s.editable));
-            egui::Window::new("Handwritten signature")
+            ui::window(ctx, "Handwritten signature")
                 .collapsible(false)
                 .open(&mut open)
                 .resizable([true, false])
                 .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .frame(ui::modal_frame().inner_margin(16))
+                .frame(ui::title_frame(ctx, ui::modal_frame().inner_margin(16)))
                 .default_width(ui::dialog_width(ctx, 552.))
                 .max_width(ui::dialog_width(ctx, 640.))
                 .show(ctx, |ui| {
+                    ui::window_escape(ui);
                     let scroll_id = if self.editor.signature_picker {
                         "signature_picker_body"
                     } else {
@@ -5302,12 +5314,6 @@ impl Viewer {
                         }
                     });
                 });
-            if self.editor.background.is_none()
-                && !egui::Popup::is_any_open(ctx)
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            {
-                cancel = true;
-            }
             self.editor.signature_open = open && !cancel;
             if !self.editor.signature_open {
                 self.editor.signature_placement = None;
@@ -5447,6 +5453,17 @@ impl Viewer {
     }
 
     pub(super) fn unfinished_edit(&mut self, target: Option<u64>) -> bool {
+        if self
+            .content
+            .queued_image_move()
+            .is_some_and(|id| target.is_none_or(|t| t == id))
+        {
+            self.status = Some((
+                "Wait for the image to finish moving, then try again.".into(),
+                false,
+            ));
+            return true;
+        }
         if self.pending_table(target) {
             return true;
         }
@@ -5484,6 +5501,10 @@ impl Viewer {
         false
     }
     pub(super) fn request_close(&mut self, id: Option<u64>, ctx: &egui::Context) {
+        if self.save_batch.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
         self.remember_reading(ctx, true);
         if let Some(pending) = self
             .tabs
@@ -5535,38 +5556,46 @@ impl Viewer {
             ));
             return;
         }
-        let dirty = self.tabs.iter().any(|t| {
-            id.is_none_or(|id| t.id == id)
-                && (t.unsaved_on_load || t.session.as_ref().is_some_and(|s| s.dirty()))
-        });
-        if dirty {
+        let modified = self
+            .tabs
+            .iter()
+            .filter(|t| id.is_none_or(|id| t.id == id) && save::modified(t))
+            .count();
+        if modified > 1 {
+            self.begin_save_batch(save::Purpose::Quit, ctx);
+        } else if modified == 1 {
             self.close_intent = Some(id);
         } else if let Some(id) = id {
             if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
                 self.close(index);
             }
         } else {
-            self.exit_approved = true;
-            #[cfg(target_os = "macos")]
-            if super::mac_updater::resume_installation() {
-                return;
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.approve_exit(ctx);
         }
     }
+    pub(super) fn approve_exit(&mut self, ctx: &egui::Context) {
+        self.exit_approved = true;
+        #[cfg(target_os = "macos")]
+        if super::mac_updater::resume_installation() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     pub(super) fn close_dialog(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.exit_approved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request_close(None, ctx);
         }
+        if self.save_batch.is_some() {
+            self.save_batch_dialog(ctx);
+            return;
+        }
         if let Some(intent) = self.close_intent {
             let names: Vec<_> = self
                 .tabs
                 .iter()
-                .filter(|t| {
-                    intent.is_none_or(|id| t.id == id)
-                        && (t.unsaved_on_load || t.session.as_ref().is_some_and(|s| s.dirty()))
-                })
+                .filter(|t| intent.is_none_or(|id| t.id == id) && save::modified(t))
                 .map(|t| t.name())
                 .collect();
             let title = if names.len() == 1 {
@@ -5580,10 +5609,7 @@ impl Viewer {
             let first_save = self
                 .tabs
                 .iter()
-                .find(|t| {
-                    intent.is_none_or(|id| t.id == id)
-                        && (t.unsaved_on_load || t.session.as_ref().is_some_and(|s| s.dirty()))
-                })
+                .find(|t| intent.is_none_or(|id| t.id == id) && save::modified(t))
                 .is_some_and(|t| !t.has_destination);
             let decision = ui::confirmation(
                 ctx,
@@ -5603,10 +5629,11 @@ impl Viewer {
             );
             match decision {
                 Some(0) => {
-                    if let Some(index) = self.tabs.iter().position(|t| {
-                        intent.is_none_or(|id| t.id == id)
-                            && (t.unsaved_on_load || t.session.as_ref().is_some_and(|s| s.dirty()))
-                    }) {
+                    if let Some(index) = self
+                        .tabs
+                        .iter()
+                        .position(|t| intent.is_none_or(|id| t.id == id) && save::modified(t))
+                    {
                         self.active = index;
                         self.close_intent = None;
                         self.close_after_save = Some(intent);
@@ -5621,17 +5648,11 @@ impl Viewer {
                             self.close(index);
                         }
                     } else {
-                        self.exit_approved = true;
-                        #[cfg(target_os = "macos")]
-                        if super::mac_updater::resume_installation() {
-                            return;
-                        }
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        self.approve_exit(ctx);
                     }
                 }
                 Some(2) => {
                     self.close_intent = None;
-                    self.cancel_tab_closes();
                 }
                 _ => {}
             }
@@ -5649,10 +5670,11 @@ impl Viewer {
         let mut replace = false;
         let mut edit = false;
         let mut cancel = false;
-        egui::Window::new(if asset.stamp { "Edit stamp" } else { "Manage asset" }).id(egui::Id::new("asset_details")).open(&mut open).collapsible(false)
+        ui::window(ctx, if asset.stamp { "Edit stamp" } else { "Manage asset" }).id(egui::Id::new("asset_details")).open(&mut open).collapsible(false)
             .resizable([true, false])
             .default_width(ui::dialog_width(ctx, 380.))
             .max_width(ui::dialog_width(ctx, 640.)).show(ctx, |ui| {
+                ui::window_escape(ui);
             ui::dialog_body(ui, "manage_asset_body", 400., |ui| {
             if asset.stamp {
                 stamp_properties::preview(ui, &mut self.editor, &asset);
@@ -5680,11 +5702,6 @@ impl Viewer {
                 cancel=ui.add(ActionButton::new(Icon::Close,"Cancel")).clicked();
             });
         });
-        if !egui::Popup::is_any_open(ctx)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            cancel = true;
-        }
         open &= !cancel;
         if save {
             match self.editor.add_asset(asset.clone()) {
@@ -5770,7 +5787,7 @@ impl Viewer {
         let mut save = false;
         let mut cancel = false;
         let before_source = self.editor.svg.source.clone();
-        egui::Window::new(if self.editor.svg.stamp { "Edit stamp artwork" } else { "Artwork editor" })
+        ui::window(ctx, if self.editor.svg.stamp { "Edit stamp artwork" } else { "Artwork editor" })
             .id(egui::Id::new("svg_studio_v2"))
             .open(&mut open)
             .collapsible(false)
@@ -5779,6 +5796,7 @@ impl Viewer {
             .default_width(ui::dialog_width(ctx, 960.))
             .max_width(ui::dialog_width(ctx, 1050.))
             .show(ctx, |ui| {
+                ui::window_escape(ui);
                 ui::dialog_body(ui, "svg_studio_body", 550., |ui| {
                 ui.label(
                     RichText::new(
@@ -5891,11 +5909,6 @@ impl Viewer {
                 .get_or_insert_with(std::time::Instant::now);
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
             save = false;
-        }
-        if !egui::Popup::is_any_open(ctx)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            cancel = true;
         }
         if save {
             let svg = &self.editor.svg;

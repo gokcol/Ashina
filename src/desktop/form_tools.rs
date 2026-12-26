@@ -1300,7 +1300,7 @@ impl Viewer {
             title,
             body,
             &[
-                (label, ui::DialogTone::Primary),
+                (label, ui::DialogTone::Destructive),
                 ("Cancel", ui::DialogTone::Secondary),
             ],
             1,
@@ -2283,7 +2283,7 @@ impl Viewer {
         let mut place = false;
         let mut cancel = false;
         let mut focus = false;
-        egui::Window::new(format!("Add {}", layout.title().to_lowercase()))
+        ui::window(ctx, format!("Add {}", layout.title().to_lowercase()))
             .id(egui::Id::new("form_layout_dialog"))
             .open(&mut open)
             .collapsible(false)
@@ -2291,6 +2291,7 @@ impl Viewer {
             .default_width(ui::dialog_width(ctx, 440.))
             .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
             .show(ctx, |ui| {
+                ui::window_escape(ui);
                 ui.spacing_mut().item_spacing.y = 10.;
                 ui::dialog_body(ui, "form_layout_body", 480., |ui| {
                 let lines = |ui: &mut egui::Ui, list: &mut Vec<String>, hint: &str, focus: &mut bool| {
@@ -2439,7 +2440,6 @@ impl Viewer {
                     cancel = ui.add(ActionButton::new(Icon::Close, "Cancel")).clicked();
                 });
             });
-        cancel |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         self.editor.text_editing |= focus;
         if place && let Some(layout) = self.forms.layout_dialog.take() {
             self.forms

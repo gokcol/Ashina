@@ -1502,12 +1502,13 @@ impl Viewer {
         let mut open = true;
         let mut place = false;
         let mut choose = None;
-        egui::Window::new("Table")
+        ui::window(ctx, "Table")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(330.)
             .show(ctx, |ui| {
+                ui::window_escape(ui);
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.table.layer_mode, true, "Movable layer");
                     ui.add_enabled_ui(self.editor.mode == editing::Mode::Edit, |ui| {
@@ -1520,9 +1521,6 @@ impl Viewer {
                     ui.add(egui::DragValue::new(&mut self.table.rows).range(1..=60));
                     ui.label("Columns");
                     ui.add(egui::DragValue::new(&mut self.table.columns).range(1..=12));
-                    place = ui
-                        .add(ActionButton::new(Icon::Table, "Place").primary())
-                        .clicked();
                 });
                 ui.small("Drag on the page to size the new table.");
                 ui.separator();
@@ -1550,7 +1548,7 @@ impl Viewer {
                             .map(|t| (t, "Detected table")),
                     );
                 egui::ScrollArea::vertical()
-                    .max_height(220.)
+                    .max_height((ctx.content_rect().height() - 320.).clamp(64., 220.))
                     .show(ui, |ui| {
                         for (i, (t, kind)) in all.enumerate() {
                             if ui
@@ -1577,6 +1575,14 @@ impl Viewer {
                 if let Some(error) = &self.table.error {
                     ui.colored_label(theme::muted(), error);
                 }
+                ui::dialog_footer(ui, |ui| {
+                    place = ui
+                        .add(ActionButton::new(Icon::Table, "Place").primary())
+                        .clicked();
+                    if ui.button("Cancel").clicked() {
+                        ui.close_kind(egui::UiKind::Window);
+                    }
+                });
             });
         self.table.chooser = open;
         if place {

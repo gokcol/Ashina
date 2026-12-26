@@ -25,6 +25,7 @@ mod editing;
 mod footer_tests;
 mod form_tools;
 mod header_footer;
+mod health;
 mod home;
 pub mod icon;
 mod insert_files;
@@ -184,6 +185,7 @@ struct Tab {
     query: String,
     search_options: viewer::SearchOptions,
     hits: Vec<SearchHit>,
+    hit_limit_reached: bool,
     hit: usize,
     indexed: usize,
     index_done: bool,
@@ -249,11 +251,13 @@ impl Tab {
         if self.hits.is_empty() {
             return;
         }
-        self.push_history();
         self.hit = hit % self.hits.len();
         let found = &self.hits[self.hit];
-        let y = found.rects.first().map(|r| r[1]);
-        self.page = found.page;
+        self.jump_to_match(found.page, found.rects.first().map(|r| r[1]));
+    }
+    fn jump_to_match(&mut self, page: usize, y: Option<f32>) {
+        self.push_history();
+        self.page = page;
         self.page_input = (self.page + 1).to_string();
         self.jump = Some((self.page, y));
     }
@@ -261,7 +265,16 @@ impl Tab {
     // supplied their visible pages so thumbnails cannot fill the worker
     // queue before the page under the cursor gets a chance to render.
     fn want_raster(&mut self, key: RasterKey, priority: RasterPriority) {
-        if !self.rasters.contains_key(&key) && !self.render_errors.contains_key(&key.page) {
+        // Completed work wakes the UI. Avoid collecting and sorting a viewport
+        // of requests that cannot be sent before that next repaint.
+        if self.pending.len() < 2
+            && !self.rasters.contains_key(&key)
+            && !self.render_errors.contains_key(&key.page)
+            && !self
+                .pending
+                .iter()
+                .any(|p| p.page == key.page && p.thumbnail == key.thumbnail)
+        {
             self.frame_rasters.push((priority, key));
         }
     }
@@ -274,6 +287,39 @@ impl Tab {
                 .map(|r| r.bytes)
                 .sum()
         })
+    }
+
+    // Keep one previous zoom for fast toggling. Intermediate pinch scales must
+    // not evict other open pages from the shared budget. Thumbnails are separate.
+    fn retire_old_scales(&mut self, incoming: RasterKey) {
+        if incoming.thumbnail || self.rasters.len() < 2 {
+            return;
+        }
+        let mut versions = self
+            .rasters
+            .iter()
+            .filter(|(key, _)| !key.thumbnail && key.page == incoming.page && **key != incoming);
+        let Some((first, a)) = versions.next() else {
+            return;
+        };
+        let Some((second, b)) = versions.next() else {
+            return;
+        };
+        // The map starts empty. Each arrival replaces at most one of two
+        // entries. On ties keep the nearest fallback for the new scale.
+        let rank = |key: &RasterKey, raster: &Raster| {
+            (
+                raster.used,
+                std::cmp::Reverse(key.scale.abs_diff(incoming.scale)),
+            )
+        };
+        let old = if rank(first, a) < rank(second, b) {
+            *first
+        } else {
+            *second
+        };
+        self.rasters.remove(&old);
+        self.raster_bytes = None;
     }
 
     fn submit_rasters(&mut self) {
@@ -315,6 +361,7 @@ impl Tab {
             && let Ok((generation, hits)) = worker.results.try_recv()
             && generation == worker.generation()
         {
+            self.hit_limit_reached = search_results::hit_limit_reached(&hits, |hit| hit.page);
             self.hits = hits;
             self.hit = self.hit.min(self.hits.len().saturating_sub(1));
             self.searching = false;
@@ -396,11 +443,13 @@ pub struct Viewer {
     accessible_text: bool,
     recovery: recovery::Recovery,
     search: bool,
+    scoped_search: search_results::Search,
     /// The sidebar shows the document's outline.
     outline: bool,
     focus_search: bool,
     status: Option<(String, bool)>,
     saving_tab: Option<u64>,
+    save_batch: Option<save::Batch>,
     #[cfg(target_os = "windows")]
     printing: print::State,
     about_open: bool,
@@ -424,6 +473,7 @@ pub struct Viewer {
     ocr_progress: Option<Arc<recognize::Progress>>,
     ocr_result: Option<recognize::Results>,
     document_properties: Option<properties::Draft>,
+    health: Option<health::CheckWindow>,
     file_insert: insert_files::State,
     ocr_draft: Option<recognize::Draft>,
     ocr_error: Option<String>,
@@ -499,6 +549,7 @@ impl Viewer {
             accessible_text: false,
             recovery: recovery::Recovery::new(&cc.egui_ctx),
             search: false,
+            scoped_search: Default::default(),
             outline: false,
             save_intent: save::Intent::Automatic,
             link_confirm: None,
@@ -513,12 +564,14 @@ impl Viewer {
             ocr_progress: None,
             ocr_result: None,
             document_properties: None,
+            health: None,
             file_insert: insert_files::State::default(),
             ocr_draft: None,
             ocr_error: None,
             focus_search: false,
             status: None,
             saving_tab: None,
+            save_batch: None,
             #[cfg(target_os = "windows")]
             printing: print::State::new(cc),
             about_open: false,
@@ -567,11 +620,25 @@ impl Viewer {
         self.open_tab(path, Some(bytes), ctx);
     }
     fn open_tab(&mut self, path: PathBuf, memory: Option<Vec<u8>>, ctx: &egui::Context) {
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
-        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
+        // A recovered or imported document has a suggested name, not a disk
+        // identity. Never redirect its bytes or recovery state into another tab.
+        let disk_path = memory.is_none().then(|| path.canonicalize().ok()).flatten();
+        // Opening a virtual tab by its name is still allowed at the tab
+        // limit. An actual file with that name must open independently.
+        let virtual_name = disk_path.is_none();
+        let path = disk_path.unwrap_or(path);
+        if memory.is_none()
+            && let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| (t.has_destination || virtual_name) && t.path == path)
+        {
             self.active = i;
             self.home.visible = false;
-            if self.tabs[i].bytes.is_some() && self.tabs[i].path.is_file() {
+            if self.tabs[i].has_destination
+                && self.tabs[i].bytes.is_some()
+                && self.tabs[i].path.is_file()
+            {
                 self.home.remember(&self.tabs[i].path);
             }
             return;
@@ -580,6 +647,14 @@ impl Viewer {
             self.status = Some((self.workspace.limit_message(), true));
             return;
         }
+        let tab = self.load_tab(path, memory, ctx);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.home.visible = false;
+        self.status = None;
+    }
+
+    fn load_tab(&mut self, path: PathBuf, memory: Option<Vec<u8>>, ctx: &egui::Context) -> Tab {
         self.next_id += 1;
         let wake = ctx.clone();
         // A new, imported or recovered tab already has bytes. Its display name
@@ -590,15 +665,18 @@ impl Viewer {
             Some(bytes) => Worker::from_bytes(bytes.clone(), move || wake.request_repaint()),
             None => Worker::open(path.clone(), move || wake.request_repaint()),
         };
-        let saved_view = self
-            .reading_memory
-            .pending
-            .get(&path)
-            .map(|s| s.for_reopen())
-            .or_else(|| self.home.reading(&path));
+        let saved_view = if from_disk {
+            self.reading_memory
+                .pending
+                .get(&path)
+                .map(|s| s.for_reopen())
+                .or_else(|| self.home.reading(&path))
+        } else {
+            None
+        };
         let restore_view = saved_view.is_some();
         let view_preferences = saved_view.unwrap_or_default();
-        self.tabs.push(Tab {
+        Tab {
             last_used: workspace::timestamp(),
             document_group: self.tab_controls.current_group,
             placement_guides: None,
@@ -653,6 +731,7 @@ impl Viewer {
             query: String::new(),
             search_options: Default::default(),
             hits: vec![],
+            hit_limit_reached: false,
             hit: 0,
             indexed: 0,
             index_done: false,
@@ -669,10 +748,7 @@ impl Viewer {
             pending: HashSet::new(),
             frame_rasters: Vec::new(),
             render_errors: HashMap::new(),
-        });
-        self.active = self.tabs.len() - 1;
-        self.home.visible = false;
-        self.status = None;
+        }
     }
     fn native_pick(&self, dialog: rfd::FileDialog) -> Option<PathBuf> {
         menu::with_file_dialog(self._native_menu.as_ref(), || dialog.pick_file())
@@ -758,7 +834,18 @@ impl Viewer {
         if self.saving_tab.is_some() {
             return;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
+        self.write_document(self.active, ctx, change);
+    }
+
+    // Use the same conflict checks, signature handling and verified write for
+    // both single saves and batches. Saving a background PDF never activates it.
+    fn write_document(
+        &mut self,
+        index: usize,
+        ctx: &egui::Context,
+        change: Option<(String, Option<mypdf_milestone0::security::Protection>)>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
         let Some(bytes) = tab
@@ -782,6 +869,7 @@ impl Viewer {
             None => (None, tab.protection.clone()),
         };
         let current_path = tab.path.clone();
+        let has_destination = tab.has_destination;
         let baseline = tab.disk_fingerprint;
         let direct = self.save_intent.destination(tab);
         // A missing open-time baseline must never turn an ordinary Save
@@ -792,7 +880,6 @@ impl Viewer {
                 true,
             ));
             self.close_after_save = None;
-            self.cancel_tab_closes();
             return;
         }
         let destination = if let Some(path) = direct.filter(|_| name.is_none()) {
@@ -805,13 +892,30 @@ impl Viewer {
                 .set_directory(tab.path.parent().unwrap_or(std::path::Path::new(".")));
             let Some(path) = self.native_save(dialog) else {
                 self.close_after_save = None;
-                self.cancel_tab_closes();
+                self.status = Some(("Save cancelled. Your changes are still open.".into(), false));
                 self.save_intent = save::Intent::Automatic;
                 return;
             };
             path
         };
         self.save_intent = save::Intent::Automatic;
+        if !has_destination || destination != current_path {
+            let resolved = destination
+                .canonicalize()
+                .unwrap_or_else(|_| destination.clone());
+            if self
+                .tabs
+                .iter()
+                .any(|other| other.id != tab_id && other.has_destination && other.path == resolved)
+            {
+                self.close_after_save = None;
+                self.status = Some((
+                    "That file is already open in another tab. Choose a different name.".into(),
+                    true,
+                ));
+                return;
+            }
+        }
         self.saving_tab = Some(tab_id);
         self.status = Some((
             format!(
@@ -925,11 +1029,24 @@ impl Viewer {
         }
     }
     fn action(&mut self, action: &str, ctx: &egui::Context) {
+        if self.save_batch.is_some() {
+            return;
+        }
         #[cfg(target_os = "windows")]
         if self.printing.previewing() {
             return;
         }
-        if self.content.context.bookmark.is_some()
+        let blocked_in_comparison =
+            self.comparison.is_some() && !comparison::allows_command(action);
+        if blocked_in_comparison && !ctx.wants_keyboard_input() {
+            self.status = Some((
+                "Choose Done to leave comparison before using this command.".into(),
+                true,
+            ));
+            return;
+        }
+        if blocked_in_comparison
+            || self.content.context.bookmark.is_some()
             || self.workflow_owns_input()
                 && !matches!(
                     action,
@@ -1085,6 +1202,7 @@ impl Viewer {
             "home" => self.show_home(),
             "new" => self.new_blank(ctx),
             "open" => self.open_dialog(ctx),
+            "save_all" => self.begin_save_batch(save::Purpose::All, ctx),
             "save" | "save_as" => {
                 if self.content.busy || self.organizer.busy {
                     self.status = Some((
@@ -1131,6 +1249,7 @@ impl Viewer {
             "flatten" => self.request_flatten(),
             "print" => self.print_document(ctx),
             "compare" => self.request_compare(),
+            "compare_saved" => self.compare_last_saved(ctx),
             "zen" => self.toggle_zen(ctx),
             "form_fill_details" => {
                 self.inspector = true;
@@ -1245,7 +1364,11 @@ impl Viewer {
         if let Some(status) = self.printing.poll() {
             self.status = Some(status);
         }
-        for tab in &mut self.tabs {
+        let snapshot = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.saved.as_deref_mut());
+        for tab in self.tabs.iter_mut().chain(snapshot) {
             for _ in 0..16 {
                 let Ok(event) = tab.worker.events.try_recv() else {
                     break;
@@ -1349,6 +1472,7 @@ impl Viewer {
                         tab.raster_bytes = None;
                         tab.pending.remove(&key);
                         if !key.thumbnail {
+                            tab.retire_old_scales(key);
                             tab.stale.remove(&key.page);
                         }
                         let bytes = image.pixels.len() * std::mem::size_of::<Color32>();
@@ -1427,10 +1551,12 @@ impl Viewer {
                 }
                 Err(e) => {
                     self.close_after_save = None;
-                    self.cancel_tab_closes();
+                    self.save_batch = None;
                     (e, true)
                 }
             });
+            // The batch dialog processes this frame's Cancel, X and Escape
+            // before continuing a successful write or discarding any edits.
         }
         let actions: Vec<_> = self.menu_events.try_iter().collect();
         for action in actions {
@@ -1443,7 +1569,7 @@ impl Viewer {
                 .filter_map(|f| f.path.clone())
                 .collect::<Vec<_>>()
         });
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && self.comparison.is_none() {
             self.prepare_file_insert(dropped, None, ctx);
         }
     }
@@ -1459,11 +1585,18 @@ impl Viewer {
         if self.printing.previewing() {
             return;
         }
-        if self.workflow_owns_input() || self.content.context.bookmark.is_some() {
+        if ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.workflow_owns_input()
+            || self.content.context.bookmark.is_some()
+        {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.action("settings", ctx);
+            return;
+        }
+        if self.comparison.is_some() {
+            self.navigation_shortcuts(ctx);
             return;
         }
         if self.editor.signature_open {
@@ -1583,6 +1716,9 @@ impl Viewer {
         }) {
             self.toggle_zen(ctx);
         }
+        self.navigation_shortcuts(ctx);
+    }
+    fn navigation_shortcuts(&mut self, ctx: &egui::Context) {
         // macOS menu accelerators own these shortcuts to prevent duplicate dialogs.
         if !cfg!(target_os = "macos") || self._native_menu.is_none() {
             if ctx.input_mut(|i| {
@@ -1641,7 +1777,6 @@ impl Viewer {
     }
 
     fn toolbar(&mut self, ctx: &egui::Context) -> Option<sharing::Action> {
-        self.advance_tab_closes(ctx);
         self.tab_group_dialog(ctx);
         if self.zen.is_some() {
             return None;
@@ -1655,6 +1790,8 @@ impl Viewer {
                 .frame(ui::modal_frame())
                 .show(ctx, |ui| {
                     ui.set_width(ui::dialog_width(ctx, 420.));
+                    ui::modal_close(ui, true);
+                    ui.add_space(ui::control_height() - 8.);
                     ui::dialog_body(ui, "about_body", 440., |ui| {
                         ui.vertical_centered(|ui| {
                             ui.add_space(12.);
@@ -2267,7 +2404,6 @@ impl Viewer {
         }
         let mut thumbnail_action = None;
         let thumbnail_blocked = self.organizer.busy || self.content.busy;
-        let tab = &mut self.tabs[self.active];
         let tick = self.tick;
         panels::left(220.).show(ctx, |ui| {
             match panels::navigation(ui, &Self::SIDEBAR_TABS, current) {
@@ -2279,65 +2415,13 @@ impl Viewer {
             }
             ui.add_space(4.);
             if self.search {
-                let mut response = ui.add(egui::TextEdit::singleline(&mut tab.query).hint_text("Find in document…").margin(egui::Margin { left: 10, right: if theme::comfortable() { 54 } else { 34 }, top: 7, bottom: 7 }).min_size(vec2(0., ui::target_size(28.))).vertical_align(egui::Align::Center).desired_width(f32::INFINITY));
-                if !tab.query.is_empty() {
-                    let clear_rect = Rect::from_center_size(pos2(response.rect.right() - ui::target_size(24.) / 2. - 5., response.rect.center().y), vec2(ui::target_size(24.), ui::target_size(24.)));
-                    let clear = ui.interact(clear_rect, response.id.with("clear"), egui::Sense::click()).on_hover_text("Clear search").on_hover_cursor(egui::CursorIcon::PointingHand);
-                    clear.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Clear search"));
-                    if clear.hovered() || clear.has_focus() {
-                        ui.painter().rect_filled(clear_rect, 4., theme::hover());
-                    }
-                    if clear.has_focus() {
-                        ui.painter().rect_stroke(clear_rect, 4., Stroke::new(1., theme::accent()), egui::StrokeKind::Inside);
-                    }
-                    ui::draw_icon(ui.painter(), Rect::from_center_size(clear_rect.center(), vec2(12., 12.)), Icon::Close, theme::muted());
-                    if clear.clicked() {
-                        tab.query.clear();
-                        response.mark_changed();
-                        response.request_focus();
-                    }
-                }
-                self.editor.text_editing |= response.has_focus();
-                if self.focus_search { response.request_focus(); self.focus_search = false; }
-                let mut options_changed = false;
-                ui.horizontal(|ui| {
-                    options_changed |= ui.toggle_value(&mut tab.search_options.case_sensitive, "Aa").on_hover_text("Match case").changed();
-                    options_changed |= ui.checkbox(&mut tab.search_options.whole_word, "Whole words").changed();
-                });
-                if response.changed() || options_changed {
-                    if let Some(worker) = &tab.search_worker { worker.invalidate(); }
-                    tab.search_dirty = true;
-                    tab.search_at = Some(std::time::Instant::now());
-                    tab.hits.clear();
-                    tab.hit = 0;
-                    tab.jump_to_first_hit = true;
-                    tab.search(ctx);
-                }
-                if (response.has_focus() || response.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) { let next = if ui.input(|i| i.modifiers.shift) { tab.hit + tab.hits.len().saturating_sub(1) } else { tab.hit + 1 }; tab.select_hit(next); response.request_focus(); }
-                ui.horizontal(|ui| {
-                    let message = if tab.hits.is_empty() { "0 matches".into() } else { format!("{} of {}", tab.hit + 1, tab.hits.len()) };
-                    ui.label(RichText::new(message).color(theme::muted()).size(12.0));
-                    if ui.add_enabled(!tab.hits.is_empty(), ActionButton::new(Icon::Left, "Previous page").compact()).on_hover_text("Previous match • Shift+Enter").clicked() { tab.select_hit(tab.hit + tab.hits.len().saturating_sub(1)); }
-                    if ui.add_enabled(!tab.hits.is_empty(), ActionButton::new(Icon::Right, "Next page").compact()).on_hover_text("Next match • Enter").clicked() { tab.select_hit(tab.hit + 1); }
-                });
-                if !tab.index_done { ui.label(RichText::new(format!("Indexing {}/{} pages…", tab.indexed, tab.pages.len())).color(theme::muted()).size(11.0)); }
-                if tab.searching || tab.search_dirty && !tab.query.is_empty() { ui.label(RichText::new("Searching…").color(theme::muted()).size(11.0)); }
-                if tab.search_limited { ui.label(RichText::new("Search is partial: this document reached the text index limit.").color(theme::muted()).size(12.0)); }
-                if !tab.query.is_empty() && tab.hits.is_empty() && tab.index_done && !tab.search_limited && !tab.searching && !tab.search_dirty {
-                    ui.label(RichText::new("No matches. If this is a scan, its words need to be recognized first.").color(theme::muted()).size(12.0));
-                    if ui.add(ActionButton::new(Icon::Ocr, "Recognize Text…")).clicked() { self.ocr_confirm = true; }
-                }
-                let mut chosen = None;
-                egui::ScrollArea::vertical().id_salt((tab.id, "search_results")).show(ui, |ui| {
-                    for (i, hit) in tab.hits.iter().enumerate().take(1000) {
-                        if search_results::row(ui, hit, &tab.query, tab.search_options, i == tab.hit).clicked() { chosen = Some(i); }
-                    }
-                });
-                if let Some(index) = chosen { tab.select_hit(index); }
+                self.search_sidebar(ui);
             } else if self.outline {
+                let tab = &mut self.tabs[self.active];
                 if ui.add(ActionButton::new(Icon::Outline,"Edit bookmarks & labels…")).clicked(){self.workbench.request=Some("edit_navigation".into());}
                     navigate::outline_list(tab, ui, ctx);
             } else {
+                let tab = &mut self.tabs[self.active];
                 self.organizer.use_tab(tab);
                 thumbnails::header(ui, tab, &mut self.organizer).on_hover_text("↑/↓ or Page Up/Down to browse · ⌘/Ctrl-click to select pages · Shift-click for a range · right-click for page actions");
                 self.organizer.thumbnail_area(tab.id, ui.available_rect_before_wrap().intersect(ui.clip_rect()));
@@ -2641,28 +2725,8 @@ impl Viewer {
                         }
                         let image_layer = (self.editor.mode == editing::Mode::Edit)
                             .then(|| content::ImageLayer::reserve(ui, page_rect, scale));
-                        if self.search && !tab.query.is_empty() {
-                            for (index, hit) in
-                                tab.hits.iter().enumerate().filter(|(_, h)| h.page == page)
-                            {
-                                for r in &hit.rects {
-                                    let highlight = Rect::from_min_max(
-                                        page_rect.min + vec2(r[0], r[1]) * scale,
-                                        page_rect.min + vec2(r[2], r[3]) * scale,
-                                    )
-                                    .expand(1.5)
-                                    .intersect(page_rect);
-                                    ui.painter().rect_filled(
-                                        highlight,
-                                        1.0,
-                                        if index == tab.hit {
-                                            Color32::from_rgba_unmultiplied(244, 151, 29, 115)
-                                        } else {
-                                            Color32::from_rgba_unmultiplied(248, 213, 70, 85)
-                                        },
-                                    );
-                                }
-                            }
+                        if self.search {
+                            self.scoped_search.paint_matches(ui.painter(), tab, page, page_rect, scale);
                         }
                         if tab.page_layout==reading::PageLayout::Book {
                             reading::book::binding(ui.painter(),page_rect,page_rect.center().x>canvas.center().x);
@@ -2805,11 +2869,22 @@ impl Viewer {
         } else {
             64 * 1024 * 1024
         });
-        let mut total: usize = self.tabs.iter_mut().map(Tab::raster_storage).sum();
+        // Last Saved owns a read-only, temporary view within the same raster budget.
+        let mut snapshot = self
+            .comparison
+            .as_mut()
+            .and_then(|c| c.saved.as_deref_mut());
+        let mut total: usize = self
+            .tabs
+            .iter_mut()
+            .chain(snapshot.as_deref_mut())
+            .map(Tab::raster_storage)
+            .sum();
         if total > CACHE_BUDGET {
             let mut candidates: Vec<_> = self
                 .tabs
                 .iter()
+                .chain(snapshot.as_deref())
                 .enumerate()
                 .flat_map(|(i, t)| {
                     t.rasters
@@ -2827,11 +2902,14 @@ impl Viewer {
                 if total <= CACHE_BUDGET {
                     break;
                 }
-                self.tabs[tab].raster_bytes = None;
+                let Some(tab) = self.tabs.get_mut(tab).or(snapshot.as_deref_mut()) else {
+                    continue;
+                };
+                tab.raster_bytes = None;
                 if let Some(key) = key {
-                    self.tabs[tab].rasters.remove(&key);
+                    tab.rasters.remove(&key);
                 } else {
-                    self.tabs[tab].stale.remove(&page);
+                    tab.stale.remove(&page);
                 }
                 total -= bytes;
             }
@@ -2880,6 +2958,7 @@ impl eframe::App for Viewer {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let mut timing = memory::FrameTiming::start();
         self.voice_tick(ctx);
         theme::sync(ctx.theme());
         touch_tools::observe(ctx);
@@ -2921,6 +3000,9 @@ impl eframe::App for Viewer {
         self.table_tick(ctx);
         self.page_events(ctx);
         self.events(ctx);
+        if !self.search || self.tabs.is_empty() {
+            self.scoped_search.reset();
+        }
         self.content
             .check_text_commit(self.tabs.get(self.active), self.editor.mode);
         self.content
@@ -2940,6 +3022,7 @@ impl eframe::App for Viewer {
         {
             self.inspect_content(ctx);
         }
+        timing.end_stage("Input and events");
         self.editor.text_editing = false;
         self.sync_status_context();
         if let Some(action) = self.toolbar(ctx) {
@@ -2991,6 +3074,7 @@ impl eframe::App for Viewer {
                 self.status = None;
             }
         }
+        timing.end_stage("Toolbars");
         self.note_reader_requests(ctx);
         let digital_docked = self.digital_docked();
         if digital_docked && self.inspector {
@@ -3040,6 +3124,7 @@ impl eframe::App for Viewer {
             }
         }
         panels::apply_minimize(ctx, self);
+        timing.end_stage("Page and panels");
         self.finish_new_text(ctx);
         if let Some(text) = content::context::take_translation_text(ctx) {
             self.translate_text(ctx, text, "Selected text".into());
@@ -3091,18 +3176,23 @@ impl eframe::App for Viewer {
         }
         self.recovery_window(ctx);
         if self.accessible_text {
-            egui::Window::new("Accessible page text")
+            let window = ui::window(ctx, "Accessible page text")
                 .open(&mut self.accessible_text)
                 .collapsible(false)
-                .default_size(vec2(520., 420.))
-                .show(ctx, |ui| {
-                    if let Some(tab) = self.tabs.get(self.active) {
-                        ui.label(format!("{} · Page {}", tab.name(), tab.page + 1));
-                        if let Some(text) = tab.text.get(tab.page).and_then(Option::as_ref) {
-                            if text.text.trim().is_empty() {
-                                ui.label("This page contains no extractable text.");
-                            }
-                            egui::ScrollArea::vertical().show(ui, |ui| {
+                .default_size(vec2(520., 420.));
+            panels::utility(ctx, "page_text", window, |ui| {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    ui.add(
+                        egui::Label::new(format!("{} · Page {}", tab.name(), tab.page + 1))
+                            .truncate(),
+                    );
+                    if let Some(text) = tab.text.get(tab.page).and_then(Option::as_ref) {
+                        if text.text.trim().is_empty() {
+                            ui.label("This page contains no extractable text.");
+                        }
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                                 let mut value = text.text.as_str();
                                 ui.add(
                                     egui::TextEdit::multiline(&mut value)
@@ -3118,18 +3208,20 @@ impl eframe::App for Viewer {
                                     )
                                 });
                             });
-                        } else {
-                            ui.label("Page text is being indexed…");
-                        }
+                    } else {
+                        ui.label("Page text is being indexed…");
                     }
-                });
+                }
+            });
         }
+        timing.end_stage("Dialogs and recovery");
         self.remember_reading(ctx, self.exit_approved);
         self.update_tab_activity(ctx);
         self.remember_workspace(ctx);
         self.publish_shell_menu();
         self.workspace_window(ctx);
         self.review_window(ctx);
+        self.health_window(ctx);
         self.navigation_editor_window(ctx);
         if became_idle {
             self.release_idle_memory(ctx);
@@ -3171,6 +3263,8 @@ impl eframe::App for Viewer {
                 theme::muted(),
             );
         }
+        timing.end_stage("Workspace and caches");
+        timing.finish(&mut self.memory.delays);
     }
     #[cfg(target_os = "windows")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -3233,6 +3327,7 @@ fn toolbar_file_button(
                 ("new", "New Blank PDF", true),
                 ("save", "Save", can_save),
                 ("save_as", "Save As…", can_save),
+                ("save_all", "Save All", can_save),
             ];
             let width = ui::menu_width(
                 ui,
@@ -3284,6 +3379,7 @@ fn toolbar_file_button(
 
 #[cfg(test)]
 mod tests {
+    mod dialogs;
     mod reliability;
     use super::*;
     use eframe::App;

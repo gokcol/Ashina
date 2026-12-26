@@ -13,8 +13,11 @@ fn timings(label: &str, mut sample: impl FnMut(usize)) {
     }
     times.sort_unstable();
     println!(
-        "{label} samples=200 p50_us={} p95_us={} max_us={}",
-        times[99], times[189], times[199]
+        "{label} samples=200 p50_us={} p95_us={} max_us={} over_100ms={}",
+        times[99],
+        times[189],
+        times[199],
+        times.iter().filter(|&&us| us > 100_000).count()
     );
 }
 
