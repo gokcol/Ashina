@@ -2,6 +2,12 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.8.8",
+      "changes": [
+        "In Edit Table, Place and Cancel stay in position while Ashina scans the page. Both buttons respond even if the scan finishes during your click."
+      ]
+    },
+    {
       "version": "3.8.7",
       "changes": [
         "Draw short dashes, zigzags and cross ticks. Zigzag has sharper peaks and Wavy has broader curves.",
