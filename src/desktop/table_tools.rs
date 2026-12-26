@@ -1524,10 +1524,6 @@ impl Viewer {
                 });
                 ui.small("Drag on the page to size the new table.");
                 ui.separator();
-                if self.table.rx.is_some() {
-                    ui.spinner();
-                    ui.label("Checking page borders…");
-                }
                 let all = self
                     .table
                     .layers
@@ -1547,9 +1543,27 @@ impl Viewer {
                             .filter(|_| self.editor.mode == editing::Mode::Edit)
                             .map(|t| (t, "Detected table")),
                     );
+                // The scan can complete between pointer down and up. Keep its
+                // changing widgets inside one fixed area so neither the footer
+                // positions nor the button IDs depend on the scan state.
                 egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 320.).clamp(64., 220.))
+                    .max_height((ctx.content_rect().height() - 420.).clamp(48., 120.))
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if self.table.rx.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Checking page borders…");
+                            });
+                        } else if self.table.layers.is_empty()
+                            && self.table.owned.is_empty()
+                            && self.table.detected.is_empty()
+                        {
+                            ui.weak("No complete bordered tables found on this page.");
+                        }
+                        if let Some(error) = &self.table.error {
+                            ui.colored_label(theme::muted(), error);
+                        }
                         for (i, (t, kind)) in all.enumerate() {
                             if ui
                                 .button(format!(
@@ -1565,16 +1579,6 @@ impl Viewer {
                             }
                         }
                     });
-                if self.table.layers.is_empty()
-                    && self.table.owned.is_empty()
-                    && self.table.detected.is_empty()
-                    && self.table.rx.is_none()
-                {
-                    ui.weak("No complete bordered tables found on this page.");
-                }
-                if let Some(error) = &self.table.error {
-                    ui.colored_label(theme::muted(), error);
-                }
                 ui::dialog_footer(ui, |ui| {
                     place = ui
                         .add(ActionButton::new(Icon::Table, "Place").primary())
@@ -3674,6 +3678,73 @@ mod tests {
         );
         assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
         assert!(app.status.as_ref().is_some_and(|(_, error)| *error));
+    }
+    #[test]
+    fn table_scan_finishing_during_a_click_keeps_the_footer_active() {
+        use super::super::tests::click_event;
+        for (place, pressed_before_scan_finishes) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (mut app, ctx) = fixture();
+            ctx.enable_accesskit();
+            let screen = Rect::from_min_size(pos2(0., 0.), vec2(720., 480.));
+            let render = |app: &mut Viewer, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+                )
+            };
+            let footer = |out: egui::FullOutput| {
+                let tree = out.platform_output.accesskit_update.unwrap();
+                ["Place", "Cancel"].map(|label| {
+                    let (_, node) = tree
+                        .nodes
+                        .iter()
+                        .find(|(_, n)| {
+                            n.role() == egui::accesskit::Role::Button && n.label() == Some(label)
+                        })
+                        .unwrap();
+                    let r = node.bounds().unwrap();
+                    Rect::from_min_max(
+                        pos2(r.x0 as f32, r.y0 as f32),
+                        pos2(r.x1 as f32, r.y1 as f32),
+                    )
+                })
+            };
+            let tab = &app.tabs[0];
+            let revision = tab.session.as_ref().unwrap().revision();
+            let key = (tab.id, revision, tab.page);
+            // Deliver the result on a specific frame without relying on thread timing.
+            let (tx, rx) = mpsc::channel();
+            app.table.mode = Some(editing::Mode::Edit);
+            app.table.key = Some(key);
+            app.table.rx = Some(rx);
+            app.table.chooser = true;
+            for _ in 0..5 {
+                render(&mut app, vec![]);
+            }
+            let buttons = footer(render(&mut app, vec![]));
+            assert!(buttons.iter().all(|r| screen.contains_rect(*r)));
+            let [place_button, cancel_button] = buttons;
+            let at = if place { place_button } else { cancel_button }.center();
+            if pressed_before_scan_finishes {
+                render(&mut app, click_event(at, true));
+            }
+            tx.send((key, Ok((vec![], vec![])))).unwrap();
+            assert_eq!(footer(render(&mut app, vec![])), buttons);
+            assert!(app.table.rx.is_none());
+            if !pressed_before_scan_finishes {
+                render(&mut app, click_event(at, true));
+            }
+            render(&mut app, click_event(at, false));
+            assert!(!app.table.chooser);
+            assert_eq!(app.table.placing, place);
+            assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+        }
     }
     #[test]
     fn table_tool_reclick_cancels_placement_without_creating_a_table() {

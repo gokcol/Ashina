@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.7** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.8.8** · macOS (Apple Silicon, build 333) and Windows (x64 and ARM64) · Microsoft Store (x64, 3.8.8.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -47,7 +47,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - In **Edit → Image**, select a supported image on the page or in the list to replace, move, resize, rotate or delete it. The image follows its outline as you drag.
 - Reapply opacity, blur and border settings from the original image until you save. At 0% opacity, select the invisible image in the list to bring it back before saving. After Save or Save As, the saved appearance becomes the starting point for new edits. Use Redact for sensitive material.
 - Insert images with proportional page fitting; use opacity, image borders, blur and local background removal where supported.
-- Create and edit tables, including detected bordered tables: cells, rows, columns, merged cells, sizing, formatting, templates and spreadsheet paste.
+- In **Edit → Table**, create a table or select a detected bordered table. **Place** and **Cancel** stay in position while Ashina checks the page. Edit cells, resize rows and columns, merge cells, apply templates or paste from a spreadsheet.
 - Inspect and change PDF title, author, subject, keywords, creator and producer; synchronize supported Info/XMP metadata.
 
 **Mode separation:** Edit works on document content. Annotation text boxes, comments, stamps and drawings remain annotation objects; Edit does not modify them. Text created in Edit is not an annotation text box in Annotate.
@@ -124,7 +124,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Insert supported files by drag-and-drop or Insert, including into an empty document.
 - Supported import families: PDF; PNG/JPEG, TIFF, HEIC/HEIF, WebP, GIF and other supported raster images; SVG; TXT, Markdown, DOCX and RTF.
 - DOCX/RTF layout conversion requires a supported installed converter such as Microsoft Word or LibreOffice; Ashina explains the requirement if none is available.
-- Page numbers, headers, footers, Bates-style numbering and text/image watermarks, with page-range and appearance controls.
+- Page numbers, headers, footers, Bates-style numbering and text/image watermarks, with page-range and appearance controls. Preview a watermark in front of or behind the page content.
 - Multiple-pages-per-sheet output with margins, headers/footers and watermarks.
 
 ## Forms

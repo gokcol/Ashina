@@ -2,7 +2,19 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.8.3** (Mac build **316**) adds view-only support for XFA forms and improves image editing.
+**Ashina** is a native PDF reader and editor for macOS and Windows. In **Ashina 3.8.8** (Mac build **333**), **Place** and **Cancel** stay in position while **Edit → Table** checks the page for tables.
+
+[Download Ashina 3.8.8](https://github.com/gokcol/Ashina/releases/tag/v3.8.8) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
+
+## Recent improvements
+
+- In **Draw**, snap connectors to shapes, adjust Bézier curves and double-click a line to add a label. Choose **Follow path** to bend the text along a curve. Calibrate a known distance to measure a drawing.
+- Preview a text or image watermark in front of or behind page content without moving the controls.
+- Search across a tab group or all open PDFs. Use **File → Save All** to save changes across tabs.
+- Compare edits with the last saved version or preview recovery copies before restoring them.
+- Check **Document health** for missing required fields and unresolved comments before sharing.
+
+**Ashina 3.8.3** (Mac build **316**) adds view-only support for XFA forms and improves image editing.
 
 - Open a fixed XFA form to see its PDF pages. On supported dynamic forms, **Text view** shows questions and saved answers. Choose **PDF pages** to check the original layout.
 - In **Edit → Image**, the image follows its outline as you drag it. Adjust opacity, blur and borders as often as you like before saving. If an image is invisible at 0% opacity, select it in the image list and raise its opacity before saving.
@@ -24,9 +36,7 @@
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
-[Latest public downloads · Ashina 3.8.3](https://github.com/gokcol/Ashina/releases/tag/v3.8.3) · [Feature guide](FEATURES.md)
-
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.8.3/Ashina-3.8.3.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.8.8/Ashina-3.8.8.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -80,10 +90,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.8.3) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.8.8) includes two Windows architectures.
 
-- **ARM64** · `Ashina-3.8.3-Setup-arm64.exe` or `Ashina-3.8.3-windows-arm64.zip` for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · `Ashina-3.8.3-Setup.exe` or `Ashina-3.8.3-windows-x64.zip` for Intel/AMD PCs.
+- **ARM64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.8.8/Ashina-3.8.8-Setup-arm64.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.8.8/Ashina-3.8.8-windows-arm64.zip) for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.8.8/Ashina-3.8.8-Setup.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.8.8/Ashina-3.8.8-windows-x64.zip) for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 

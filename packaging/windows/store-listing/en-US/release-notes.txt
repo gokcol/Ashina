@@ -1,12 +1,3 @@
-Ashina 3.8.7
+Ashina 3.8.8
 
-• Draw short dashes, zigzags and cross ticks. Zigzag has sharper peaks and Wavy has broader curves.
-• Drag the pattern preview sideways for spacing or vertically for height. Double-click to reset.
-• Patterned lines meet arrowheads cleanly at both ends, including on curved connectors.
-• Try hollow triangles, filled circles and two dimension arrow styles. Set each end’s size and color independently or swap the ends in one click.
-• Round elbows, shape curves and S-curves, or add custom bends. Drag a diamond on the page to adjust the path.
-• Choose Bézier under Path to shape lines and arrows. Add points, drag handles and reuse your curves from the library.
-• With snapping on, attach a line or arrow to the edge of a shape. The connector follows when you move or resize the shape.
-• Double-click a line or arrow to label it. Follow path bends the letters along curves as you drag the label. You can also keep text horizontal or choose an angle.
-• Show length or angle and calibrate distances using a known length. Each measurement keeps its scale when you save.
-• Watermark previews now show text and pictures in front of or behind page content. The controls stay in place when you switch.
+• In Edit Table, Place and Cancel stay in position while Ashina scans the page. Both buttons respond even if the scan finishes during your click.
