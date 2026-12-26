@@ -828,6 +828,7 @@ pub enum Event {
 
 enum RenderCommand {
     Page(RasterKey),
+    Layer(RasterKey, mpsc::Sender<epaint::ColorImage>),
     ReleaseCache,
 }
 
@@ -947,6 +948,17 @@ impl Worker {
     }
     pub fn request(&self, key: RasterKey) -> bool {
         self.commands.try_send(RenderCommand::Page(key)).is_ok()
+    }
+
+    /// Render the page's ink without the paper, for compositing a preview.
+    /// Keep the result out of the opaque page and thumbnail caches. A full
+    /// queue means retry later; a closed reply channel means rendering failed.
+    pub fn request_layer(&self, key: RasterKey) -> Option<mpsc::Receiver<epaint::ColorImage>> {
+        let (reply, image) = mpsc::channel();
+        match self.commands.try_send(RenderCommand::Layer(key, reply)) {
+            Err(mpsc::TrySendError::Full(_)) => None,
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => Some(image),
+        }
     }
 
     /// Keep the parsed PDF and original file fingerprint. Only disposable
@@ -1154,9 +1166,13 @@ fn run_worker(
             Some(command)
         };
         if let Some(command) = request {
-            let RenderCommand::Page(key) = command else {
-                render_cache = hayro::RenderCache::new();
-                continue;
+            let (key, layer) = match command {
+                RenderCommand::Page(key) => (key, None),
+                RenderCommand::Layer(key, reply) => (key, Some(reply)),
+                RenderCommand::ReleaseCache => {
+                    render_cache = hayro::RenderCache::new();
+                    continue;
+                }
             };
             let Some(page) = pdf.pages().get(key.page) else {
                 continue;
@@ -1169,17 +1185,23 @@ fn run_worker(
                 .min(8192.0 / size.width.max(size.height))
                 .max(0.001);
             if size.width * scale < 1.0 || size.height * scale < 1.0 {
-                send(Event::RasterFailed {
-                    key,
-                    error: "Page dimensions exceed the render limit.".into(),
-                });
+                if layer.is_none() {
+                    send(Event::RasterFailed {
+                        key,
+                        error: "Page dimensions exceed the render limit.".into(),
+                    });
+                }
                 continue;
             }
-            let image = render_display_page(page, &render_cache, scale);
+            let image = render_display_layer(page, &render_cache, scale, None, layer.is_some());
             if !alive.load(Ordering::Relaxed) {
                 break;
             }
-            send(Event::Raster { key, image });
+            if let Some(reply) = layer {
+                let _ = reply.send(image);
+            } else {
+                send(Event::Raster { key, image });
+            }
         } else if !index_finished {
             if batch.is_empty() {
                 batch_start = std::time::Instant::now();
@@ -1216,14 +1238,6 @@ fn run_worker(
 /// Render into the final premultiplied RGBA buffer instead of allocating a
 /// pixmap and a second full-size copy for egui. Match Hayro's render() scale,
 /// page transform, crop and background exactly (see the pixel parity test).
-fn render_display_page<'a>(
-    page: &'a hayro::hayro_syntax::page::Page<'a>,
-    cache: &hayro::RenderCache<'a>,
-    scale: f32,
-) -> epaint::ColorImage {
-    render_display_layer(page, cache, scale, None, false)
-}
-
 pub(crate) fn render_display_layer<'a>(
     page: &'a hayro::hayro_syntax::page::Page<'a>,
     cache: &hayro::RenderCache<'a>,

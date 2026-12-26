@@ -1549,6 +1549,7 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
         }
     }
     if collection == "Watermark" {
+        ctx.enable_accesskit();
         app.link_confirm = None;
         app.editor.mode = editing::Mode::Edit;
         app.preview_watermark();
@@ -1748,6 +1749,7 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     while !app.tabs[0].pending.is_empty()
         || app.content.loading
         || app.nup_preview_pending()
+        || app.watermark_preview_pending()
         || (app.home.visible && app.home.preview_pending())
     {
         assert!(std::time::Instant::now() < deadline);
@@ -2124,6 +2126,18 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
             output,
             &root.join(format!("{}.png", collection.to_lowercase())),
         );
+        if collection == "Watermark" {
+            use super::tests::{click_event, test_button_center};
+            let out = preview.capture(&mut app, &ctx);
+            let at = test_button_center(&out, "Behind the page");
+            for pressed in [true, false] {
+                preview.capture_with(&mut app, &ctx, click_event(at, pressed));
+            }
+            preview.settle(&mut app, &ctx);
+            let behind = preview.capture(&mut app, &ctx);
+            assert_eq!(test_button_center(&behind, "Behind the page"), at);
+            preview.save(&ctx, behind, &root.join("watermark-behind.png"));
+        }
     }
 }
 
