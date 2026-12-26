@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Duplicate a selection without connecting its groups to the original objects.
 pub fn duplicate(marks: &[Annotation]) -> Vec<Annotation> {
     let mut groups = std::collections::HashMap::new();
-    marks
+    let mut copies: Vec<_> = marks
         .iter()
         .map(|a| {
             let mut copy = a.duplicate();
@@ -18,7 +18,35 @@ pub fn duplicate(marks: &[Annotation]) -> Vec<Annotation> {
             });
             copy
         })
-        .collect()
+        .collect();
+    // Duplicate links only when both sides were copied. A new connector
+    // must never pull on the original diagram.
+    if marks
+        .iter()
+        .any(|m| m.object.connector.as_ref().is_some_and(|c| c.linked()))
+    {
+        let ids: std::collections::HashMap<_, _> = marks
+            .iter()
+            .zip(&copies)
+            .map(|(old, new)| (old.id.as_str(), new.id.clone()))
+            .collect();
+        for (old, new) in marks.iter().zip(&mut copies) {
+            if let (Some(original), Some(copy)) = (&old.object.connector, &mut new.object.connector)
+            {
+                for (anchor, slot) in original.targets.iter().zip(&mut copy.targets) {
+                    if let Some(anchor) = anchor
+                        && let Some(id) = ids.get(anchor.id.as_str())
+                    {
+                        *slot = Some(crate::annotations::connector::Anchor {
+                            id: id.clone(),
+                            at: anchor.at,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    copies
 }
 
 /// Expand a clicked member to its visible siblings on the same page.

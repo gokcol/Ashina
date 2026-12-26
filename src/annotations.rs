@@ -1,5 +1,10 @@
 //! Standard PDF annotations, revision history, and geometry in displayed-page points.
 mod corners;
+mod line_style;
+
+pub use line_style::LineOptions;
+pub mod connector;
+pub mod line_label;
 
 pub use crate::fill::{FillPattern, Gradient};
 pub use crate::stroke::StrokeStyle;
@@ -41,19 +46,27 @@ pub enum LineEnd {
     OpenArrow,
     ClosedArrow,
     FilledArrow,
+    HollowTriangle,
+    Dimension,
+    EngineeringDimension,
     Circle,
+    FilledCircle,
     Square,
     Diamond,
     Bar,
     Slash,
 }
 impl LineEnd {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::None,
         Self::OpenArrow,
         Self::ClosedArrow,
         Self::FilledArrow,
+        Self::HollowTriangle,
+        Self::Dimension,
+        Self::EngineeringDimension,
         Self::Circle,
+        Self::FilledCircle,
         Self::Square,
         Self::Diamond,
         Self::Bar,
@@ -65,7 +78,11 @@ impl LineEnd {
             Self::OpenArrow => "Open arrow",
             Self::ClosedArrow => "Closed arrow",
             Self::FilledArrow => "Filled arrow",
+            Self::HollowTriangle => "Hollow triangle",
+            Self::Dimension => "Dimension arrow",
+            Self::EngineeringDimension => "Engineering dimension",
             Self::Circle => "Circle",
+            Self::FilledCircle => "Filled circle",
             Self::Square => "Square",
             Self::Diamond => "Diamond",
             Self::Bar => "Bar",
@@ -76,8 +93,12 @@ impl LineEnd {
         match self {
             Self::None => "None",
             Self::OpenArrow => "OpenArrow",
-            Self::ClosedArrow | Self::FilledArrow => "ClosedArrow",
-            Self::Circle => "Circle",
+            Self::ClosedArrow
+            | Self::FilledArrow
+            | Self::HollowTriangle
+            | Self::Dimension
+            | Self::EngineeringDimension => "ClosedArrow",
+            Self::Circle | Self::FilledCircle => "Circle",
             Self::Square => "Square",
             Self::Diamond => "Diamond",
             Self::Bar => "Butt",
@@ -556,6 +577,8 @@ pub struct Style {
     pub stroke: StrokeStyle,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_endings: Option<LineEndings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_options: Option<Box<LineOptions>>,
     pub font_size: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<Box<crate::text_style::AnnotationFont>>,
@@ -577,6 +600,7 @@ impl Default for Style {
             corner_rounding: 0,
             stroke: StrokeStyle::Solid,
             line_endings: None,
+            line_options: None,
             font_size: 14.0,
             font: None,
             image_blur: 0.,
@@ -587,6 +611,10 @@ impl Default for Style {
 /// Editable object metadata travels with the artwork, including through the clipboard.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ObjectProperties {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector: Option<Box<connector::Connector>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_label: Option<Box<line_label::LineLabel>>,
     /// Preserve stamp identity independently of the local asset library.
     #[serde(default)]
     pub stamp: bool,
@@ -678,6 +706,16 @@ impl Annotation {
             );
             voice.validate()?;
         }
+        if let Some(label) = &self.object.line_label {
+            ensure!(
+                self.line_endings().is_some(),
+                "Only lines and arrows have labels"
+            );
+            label.validate()?;
+        }
+        if let Some(connector) = &self.object.connector {
+            connector.validate(self)?;
+        }
         if let Some(layer) = &self.object.text {
             ensure!(
                 matches!(self.kind, Kind::Text { .. }),
@@ -729,6 +767,11 @@ impl Annotation {
                     .hatch_spacing
                     .is_none_or(|s| crate::fill::SPACING.contains(&s))
                 && self.style.gradient.as_ref().is_none_or(Gradient::valid)
+                && self
+                    .style
+                    .line_options
+                    .as_deref()
+                    .is_none_or(LineOptions::valid)
                 && (1.0..=144.0).contains(&self.style.font_size),
             "Invalid annotation style"
         );
@@ -838,6 +881,11 @@ impl Annotation {
                     points.extend(extra)
                 }
                 Primitive::Dot { center } => points.push(center),
+                // Line captions remain upright in page coordinates.
+                Primitive::Text { rect, .. } if self.object.line_label.is_some() => {
+                    points.push(self.untransformed([rect[0], rect[1]]));
+                    points.push(self.untransformed([rect[2], rect[3]]));
+                }
                 _ => {}
             }
         }
@@ -858,9 +906,13 @@ impl Annotation {
         if self.object.hidden {
             return false;
         }
+        let page_point = p;
         let p = self.untransformed(p);
         let tolerance = tolerance + self.style.width / 2.;
-        let paths = if self.style.stroke == StrokeStyle::Wave {
+        let paths = if matches!(
+            self.style.stroke,
+            StrokeStyle::Wave | StrokeStyle::Zigzag | StrokeStyle::CrossTicks
+        ) {
             styled_primitives(self, FillDetail::Outline)
         } else {
             raw_primitives(self, FillDetail::Outline)
@@ -900,6 +952,11 @@ impl Annotation {
             }
             Primitive::Dot { center } => (p[0] - center[0]).hypot(p[1] - center[1]) <= tolerance,
             Primitive::Text { rect, .. } | Primitive::Image { rect, .. } => {
+                let p = if self.object.line_label.is_some() {
+                    page_point
+                } else {
+                    p
+                };
                 p[0] >= rect[0] && p[0] <= rect[2] && p[1] >= rect[1] && p[1] <= rect[3]
             }
         })
@@ -909,6 +966,7 @@ impl Annotation {
         next.id = format!("{:032x}", rand::random::<u128>());
         next.object.locked = false;
         next.object.group = None;
+        connector::detach(&mut next);
         next.rect[0] += 12.0;
         next.rect[1] += 12.0;
         next.rect[2] += 12.0;
@@ -1026,7 +1084,7 @@ impl Session {
     /// Every frame still gets a fresh revision for autosave and in-flight Save safety.
     pub fn commit_live(
         &mut self,
-        annotations: Vec<Annotation>,
+        mut annotations: Vec<Annotation>,
         previous: Option<u64>,
     ) -> Result<()> {
         ensure!(
@@ -1037,6 +1095,7 @@ impl Session {
             annotations.len() <= 5000,
             "A document can contain at most 5,000 managed annotations"
         );
+        connector::sync(&self.annotations, &mut annotations);
         for a in &annotations {
             a.validate()?;
         }
@@ -1295,6 +1354,15 @@ impl Session {
                     kind => kind.text().map_or(0, str::len),
                 };
                 total = total.saturating_add(owned);
+                if let Some(path) = &annotation.object.connector {
+                    total = total.saturating_add(path.retained_bytes());
+                }
+                if let Some(label) = annotation.object.line_label.as_deref() {
+                    total = total.saturating_add(std::mem::size_of_val(label) + label.text.len());
+                }
+                if let Some(options) = annotation.style.line_options.as_deref() {
+                    total = total.saturating_add(std::mem::size_of_val(options));
+                }
                 if let Some(gradient) = &annotation.style.gradient {
                     total = total.saturating_add(std::mem::size_of_val(gradient.stops.as_slice()));
                 }
@@ -1879,12 +1947,13 @@ pub enum Primitive {
         closed: bool,
         fill: bool,
     },
-    /// Explicit line endings use the stroke color for both their outline and
-    /// fill. They bypass dash/wave processing so heads remain recognizable.
+    /// An optional terminal color overrides the shaft color for both outline
+    /// and fill. Heads bypass dash/wave processing so they stay recognizable.
     Head {
         points: Vec<Point2>,
         closed: bool,
         fill: bool,
+        color: Option<[f32; 3]>,
     },
     Text {
         text: String,
@@ -1987,7 +2056,7 @@ fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                     points,
                     closed,
                     fill: true,
-                } if a.style.stroke == StrokeStyle::Wave
+                } if matches!(a.style.stroke, StrokeStyle::Wave | StrokeStyle::Zigzag)
                     && !a.style.fill_pattern.has_spacing()
                     && matches!(
                         a.kind,
@@ -1997,7 +2066,8 @@ fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                             | Kind::Shape { .. }
                     ) =>
                 {
-                    crate::stroke::path(points, closed, a.style.width, a.style.stroke)
+                    a.style
+                        .stroke_path(points, closed)
                         .into_iter()
                         .map(|p| match p {
                             Primitive::Path { points, closed, .. } => Primitive::Path {
@@ -2016,14 +2086,14 @@ fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                 } => {
                     // Preserve arrowheads and comment glyphs as recognizable
                     // icons, even when a drawing stroke style was selected.
-                    let style = if matches!(
+                    if matches!(
                         a.kind,
                         Kind::Note { .. }
                             | Kind::Markup {
                                 kind: Markup::Squiggly,
                                 ..
                             }
-                    ) || a.style.line_endings.is_none()
+                    ) || !uses_line_geometry(a)
                         && index > 0
                         && matches!(
                             a.kind,
@@ -2034,11 +2104,14 @@ fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                         )
                         || index == 1 && !closed && matches!(a.kind, Kind::Callout { .. })
                     {
-                        StrokeStyle::Solid
+                        vec![Primitive::Path {
+                            points,
+                            closed,
+                            fill: false,
+                        }]
                     } else {
-                        a.style.stroke
-                    };
-                    crate::stroke::path(points, closed, a.style.width, style)
+                        a.style.stroke_path(points, closed)
+                    }
                 }
                 Primitive::Path {
                     points,
@@ -2047,17 +2120,26 @@ fn styled_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
                 } if a.style.stroke != StrokeStyle::Solid
                     && matches!(a.kind, Kind::Vector { .. } | Kind::Symbol(_)) =>
                 {
-                    crate::stroke::path(points, closed, a.style.width, a.style.stroke)
+                    a.style.stroke_path(points, closed)
                 }
                 other => vec![other],
             }
         })
         .collect()
 }
+fn uses_line_geometry(a: &Annotation) -> bool {
+    a.style.line_endings.is_some()
+        || a.style.line_options.is_some()
+        || a.object.connector.is_some()
+        || a.object.line_label.is_some()
+}
 fn raw_primitives(a: &Annotation, detail: FillDetail) -> Vec<Primitive> {
-    if a.style.line_endings.is_some()
-        && let Some(primitives) = ended_line_primitives(a)
+    if uses_line_geometry(a)
+        && let Some(mut primitives) = ended_line_primitives(a)
     {
+        if a.object.line_label.is_some() {
+            line_label::decorate(a, &mut primitives);
+        }
         return primitives;
     }
     let r = a.rect;
@@ -2487,38 +2569,55 @@ fn line_center_path(a: &Annotation) -> Option<Vec<Point2>> {
         Kind::RoutedLine { start, end, route }
         | Kind::RoutedArrow { start, end, route }
         | Kind::RoutedDoubleArrow { start, end, route } => {
-            Some(routed_arrow(a.local(start), a.local(end), route))
+            Some(connector::path(a, a.local(start), a.local(end), route))
         }
         _ => None,
     }
 }
 fn ended_line_primitives(a: &Annotation) -> Option<Vec<Primitive>> {
     let endings = line_endings(&a.kind, &a.style)?;
-    let center = line_center_path(a)?;
+    let options = a.style.line_options();
+    let start_size = options.start_size.unwrap_or(endings.size);
+    let end_size = options.end_size.unwrap_or(endings.size);
+    let mut center = line_center_path(a)?;
     let offset = if matches!(a.kind, Kind::DoubleLine { .. }) {
         a.style.width
     } else {
         0.
     };
-    let mut primitives: Vec<_> = line_paths(a)?
-        .into_iter()
-        .map(|path| Primitive::Path {
-            points: trim_line_path(
-                &path,
-                ending_setback(endings.start, endings.size, offset),
-                ending_setback(endings.end, endings.size, offset),
-            ),
+    let start_trim = ending_setback(endings.start, start_size, offset);
+    let end_trim = ending_setback(endings.end, end_size, offset);
+    let mut primitives = Vec::with_capacity(4);
+    let mut shaft = |path: &[Point2]| {
+        primitives.push(Primitive::Path {
+            points: trim_line_path(path, start_trim, end_trim),
             closed: false,
             fill: false,
-        })
-        .collect();
-    if let Some(head) = line_head(&center, endings.end, endings.size) {
-        primitives.push(head);
+        });
+    };
+    if matches!(a.kind, Kind::DoubleLine { .. }) {
+        for path in double_line(center[0], center[1], offset) {
+            shaft(&path);
+        }
+    } else {
+        // Reuse the same routed center for shaft, tangents and marker tips.
+        shaft(&center);
     }
-    let reversed: Vec<_> = center.into_iter().rev().collect();
-    if let Some(head) = line_head(&reversed, endings.start, endings.size) {
-        primitives.push(head);
-    }
+    line_head(
+        &mut primitives,
+        &center,
+        endings.end,
+        end_size,
+        options.end_color,
+    );
+    center.reverse();
+    line_head(
+        &mut primitives,
+        &center,
+        endings.start,
+        start_size,
+        options.start_color,
+    );
     Some(primitives)
 }
 fn ending_setback(ending: LineEnd, size: f32, offset: f32) -> f32 {
@@ -2526,7 +2625,11 @@ fn ending_setback(ending: LineEnd, size: f32, offset: f32) -> f32 {
     match ending {
         LineEnd::OpenArrow if offset > 0. => (offset / 0.45_f32.tan()).min(size * 0.45_f32.cos()),
         LineEnd::ClosedArrow | LineEnd::FilledArrow => size * 0.45_f32.cos(),
-        LineEnd::Circle => (radius * radius - offset * offset).max(0.).sqrt(),
+        LineEnd::HollowTriangle => size * 0.866_025_4,
+        LineEnd::Dimension | LineEnd::EngineeringDimension => size,
+        LineEnd::Circle | LineEnd::FilledCircle => {
+            (radius * radius - offset * offset).max(0.).sqrt()
+        }
         LineEnd::Square => {
             if offset <= radius {
                 radius
@@ -2541,11 +2644,14 @@ fn ending_setback(ending: LineEnd, size: f32, offset: f32) -> f32 {
 /// Leave an open stroke between terminal bodies. Trims are bounded so very
 /// large symbols on a short line remain editable rather than reversing a path.
 fn trim_line_path(path: &[Point2], mut start: f32, mut end: f32) -> Vec<Point2> {
+    if start + end == 0. {
+        return path.to_vec();
+    }
     let length: f32 = path
         .windows(2)
         .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]))
         .sum();
-    if length < 0.0001 || start + end == 0. {
+    if length < 0.0001 {
         return path.to_vec();
     }
     if start + end > length * 0.9 {
@@ -2580,16 +2686,25 @@ fn trim_line_path(path: &[Point2], mut start: f32, mut end: f32) -> Vec<Point2> 
     result.push(at(last));
     result
 }
-fn line_head(path: &[Point2], ending: LineEnd, size: f32) -> Option<Primitive> {
+fn line_head(
+    out: &mut Vec<Primitive>,
+    path: &[Point2],
+    ending: LineEnd,
+    size: f32,
+    color: Option<[f32; 3]>,
+) {
     if ending == LineEnd::None {
-        return None;
+        return;
     }
-    let tip = *path.last()?;
-    let from = *path
+    let Some(&tip) = path.last() else { return };
+    let Some(&from) = path
         .iter()
         .rev()
         .skip(1)
-        .find(|p| (tip[0] - p[0]).hypot(tip[1] - p[1]) > 0.0001)?;
+        .find(|p| (tip[0] - p[0]).hypot(tip[1] - p[1]) > 0.0001)
+    else {
+        return;
+    };
     let delta = [tip[0] - from[0], tip[1] - from[1]];
     let length = delta[0].hypot(delta[1]);
     let forward = [delta[0] / length, delta[1] / length];
@@ -2601,8 +2716,8 @@ fn line_head(path: &[Point2], ending: LineEnd, size: f32) -> Option<Primitive> {
         ]
     };
     let radius = size / 2.;
-    let (points, closed, fill) = match ending {
-        LineEnd::None => return None,
+    let (points, closed) = match ending {
+        LineEnd::None => return,
         LineEnd::OpenArrow | LineEnd::ClosedArrow | LineEnd::FilledArrow => (
             vec![
                 point(-size * 0.45_f32.cos(), -size * 0.45_f32.sin()),
@@ -2610,9 +2725,30 @@ fn line_head(path: &[Point2], ending: LineEnd, size: f32) -> Option<Primitive> {
                 point(-size * 0.45_f32.cos(), size * 0.45_f32.sin()),
             ],
             ending != LineEnd::OpenArrow,
-            ending == LineEnd::FilledArrow,
         ),
-        LineEnd::Circle => (
+        LineEnd::HollowTriangle => (
+            vec![
+                point(-size * 0.866_025_4, -radius),
+                tip,
+                point(-size * 0.866_025_4, radius),
+            ],
+            true,
+        ),
+        LineEnd::Dimension | LineEnd::EngineeringDimension => {
+            if ending == LineEnd::EngineeringDimension {
+                out.push(Primitive::Head {
+                    points: vec![point(0., -size * 0.75), point(0., size * 0.75)],
+                    closed: false,
+                    fill: false,
+                    color,
+                });
+            }
+            (
+                vec![point(-size, -size * 0.2), tip, point(-size, size * 0.2)],
+                true,
+            )
+        }
+        LineEnd::Circle | LineEnd::FilledCircle => (
             (0..48)
                 .map(|i| {
                     let angle = i as f32 / 48. * std::f32::consts::TAU;
@@ -2620,7 +2756,6 @@ fn line_head(path: &[Point2], ending: LineEnd, size: f32) -> Option<Primitive> {
                 })
                 .collect(),
             true,
-            false,
         ),
         LineEnd::Square => (
             vec![
@@ -2630,7 +2765,6 @@ fn line_head(path: &[Point2], ending: LineEnd, size: f32) -> Option<Primitive> {
                 point(-radius, radius),
             ],
             true,
-            false,
         ),
         LineEnd::Diamond => (
             vec![
@@ -2640,23 +2774,22 @@ fn line_head(path: &[Point2], ending: LineEnd, size: f32) -> Option<Primitive> {
                 point(0., radius),
             ],
             true,
-            false,
         ),
-        LineEnd::Bar => (vec![point(0., -radius), point(0., radius)], false, false),
+        LineEnd::Bar => (vec![point(0., -radius), point(0., radius)], false),
         LineEnd::Slash => (
             vec![
                 point(-radius * 0.5, -radius * 0.866_025_4),
                 point(radius * 0.5, radius * 0.866_025_4),
             ],
             false,
-            false,
         ),
     };
-    Some(Primitive::Head {
+    out.push(Primitive::Head {
         points,
         closed,
-        fill,
-    })
+        fill: ending.filled(),
+        color,
+    });
 }
 
 /// Parallel centerlines have a one-stroke clear gap. The separation is in page
@@ -2713,6 +2846,10 @@ pub fn routed_arrow(start: Point2, end: Point2, route: Route) -> Vec<Point2> {
         }
     };
     result.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.0001);
+    // Even a collapsed PDF PolyLine must declare its two endpoints.
+    if result.len() == 1 {
+        result.push(end);
+    }
     result
 }
 
@@ -2862,7 +2999,10 @@ pub fn appearance(
             .map(|face| {
                 crate::pdf_font::PdfFont::embed_file(
                     doc,
-                    a.kind.text().unwrap_or_default(),
+                    line_label::caption(a)
+                        .as_deref()
+                        .or_else(|| a.kind.text())
+                        .unwrap_or_default(),
                     &face.path,
                 )
             })
@@ -2870,7 +3010,14 @@ pub fn appearance(
     } else {
         None
     };
-    let font = chosen_font.as_ref().or(font);
+    let caption_font = if chosen_font.is_none() && font.is_none() {
+        line_label::caption(a)
+            .map(|text| crate::pdf_font::PdfFont::embed(doc, &text))
+            .transpose()?
+    } else {
+        None
+    };
+    let font = chosen_font.as_ref().or(font).or(caption_font.as_ref());
     let mut normal = a.bounds();
     let margin = a.style.width / 2.0 + 0.5;
     normal[0] -= margin;
@@ -3015,10 +3162,12 @@ pub fn appearance(
                 points,
                 closed,
                 fill,
+                color: head_color,
             } => {
                 if let Some(first) = points.first() {
+                    let color = head_color.unwrap_or(color);
                     content.push_str(&format!(
-                        "q {} {} {} rg {} {} m\n",
+                        "q {0} {1} {2} rg {0} {1} {2} RG {3} {4} m\n",
                         color[0], color[1], color[2], first[0], first[1]
                     ));
                     for p in &points[1..] {
@@ -3039,7 +3188,13 @@ pub fn appearance(
             } => {
                 let color = text_color.unwrap_or(color);
                 let font = font.context("Text appearance needs an embedded font")?;
-                let galley = font.annotation_layout(&text, size, text_rect[2] - text_rect[0] - 8.);
+                let upright = a.object.line_label.is_some();
+                let wrap = if upright {
+                    f32::INFINITY
+                } else {
+                    text_rect[2] - text_rect[0] - 8.
+                };
+                let galley = font.annotation_layout(&text, size, wrap);
                 let origin = if centered {
                     [
                         (text_rect[0] + text_rect[2] - galley.size().x) / 2.,
@@ -3052,7 +3207,15 @@ pub fn appearance(
                 // in the PDF too, without changing its editable box or font size.
                 // Expand the appearance clip in page space, including rotation.
                 let ink = galley.rect.union(galley.mesh_bounds);
-                let painted = (inverse * rotation).transform_rect_bbox(Rect::new(
+                let text_transform = if upright {
+                    // The line caption is already laid out in page coordinates.
+                    let [a, b, c, d, e, f] = rotation.inverse().as_coeffs();
+                    content.push_str(&format!("q {a} {b} {c} {d} {e} {f} cm\n"));
+                    inverse
+                } else {
+                    inverse * rotation
+                };
+                let painted = text_transform.transform_rect_bbox(Rect::new(
                     (origin[0] + ink.min.x - 1.) as f64,
                     (origin[1] + ink.min.y - 1.) as f64,
                     (origin[0] + ink.max.x + 1.) as f64,
@@ -3080,6 +3243,9 @@ pub fn appearance(
                     }
                 }
                 content.push_str("ET\n");
+                if upright {
+                    content.push_str("Q\n");
+                }
             }
             Primitive::Image { png, rect } => {
                 let id = image_resource(doc, &png)?;
@@ -3204,7 +3370,7 @@ fn encode_annotations(
     {
         doc.version = "1.5".into();
     }
-    let text: String = annotations
+    let mut text: String = annotations
         .iter()
         .filter(|a| {
             matches!(
@@ -3214,12 +3380,16 @@ fn encode_annotations(
         })
         .filter_map(|a| a.kind.text())
         .collect();
-    let font = if annotations.iter().any(|a| {
-        matches!(
-            a.kind,
-            Kind::Text { .. } | Kind::Stamp { .. } | Kind::Callout { .. }
-        )
-    }) {
+    for caption in annotations.iter().filter_map(line_label::caption) {
+        text.push_str(&caption);
+    }
+    let font = if !text.is_empty()
+        || annotations.iter().any(|a| {
+            matches!(
+                a.kind,
+                Kind::Text { .. } | Kind::Stamp { .. } | Kind::Callout { .. }
+            )
+        }) {
         // Empty text boxes and callouts remain valid editable geometry. Their
         // appearance still uses the text primitive even before text is entered.
         Some(crate::pdf_font::PdfFont::embed(&mut doc, &text)?)
@@ -3312,15 +3482,20 @@ fn encode_annotations(
             d.set("Subtype", "FileAttachment");
             d.set("FS", file);
         }
-        if let Some(dash) = a.style.stroke.dash_array(a.style.width).filter(|_| {
-            !matches!(
-                a.kind,
-                Kind::Markup {
-                    kind: Markup::Squiggly,
-                    ..
-                }
-            )
-        }) {
+        if let Some(dash) = a
+            .style
+            .stroke
+            .dash_array_with_spacing(a.style.width, a.style.line_options().spacing)
+            .filter(|_| {
+                !matches!(
+                    a.kind,
+                    Kind::Markup {
+                        kind: Markup::Squiggly,
+                        ..
+                    }
+                )
+            })
+        {
             d.set(
                 "BS",
                 dictionary! { "W" => a.style.width, "S" => "D", "D" => pdf_numbers(dash) },
@@ -3328,6 +3503,8 @@ fn encode_annotations(
         }
         if let Some(text) = a.kind.text() {
             d.set("Contents", text_string(text));
+        } else if let Some(text) = line_label::caption(a) {
+            d.set("Contents", text_string(&text));
         }
         if !a.object.review.author.is_empty() {
             d.set("T", text_string(&a.object.review.author));
@@ -3429,7 +3606,7 @@ fn encode_annotations(
                 d.set(
                     "Vertices",
                     pdf_numbers(
-                        routed_arrow(a.local(*start), a.local(*end), *route)
+                        connector::path(a, a.local(*start), a.local(*end), *route)
                             .into_iter()
                             .flat_map(point),
                     ),
@@ -3440,7 +3617,7 @@ fn encode_annotations(
                 d.set(
                     "Vertices",
                     pdf_numbers(
-                        routed_arrow(a.local(*start), a.local(*end), *route)
+                        connector::path(a, a.local(*start), a.local(*end), *route)
                             .into_iter()
                             .flat_map(point),
                     ),
@@ -3552,8 +3729,16 @@ fn encode_annotations(
                         Object::Name(endings.end.pdf_name().as_bytes().to_vec()),
                     ],
                 );
-                if endings.start == LineEnd::FilledArrow || endings.end == LineEnd::FilledArrow {
-                    d.set("IC", pdf_numbers(a.style.color));
+                if endings.start.filled() || endings.end.filled() {
+                    // PDF has only one fallback interior color. The appearance
+                    // stream retains both colors exactly.
+                    let options = a.style.line_options();
+                    let fill = if endings.end.filled() {
+                        options.end_color
+                    } else {
+                        options.start_color
+                    };
+                    d.set("IC", pdf_numbers(fill.unwrap_or(a.style.color)));
                 }
             }
         }

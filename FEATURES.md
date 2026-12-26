@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.6** · macOS (Apple Silicon) and Windows (x64 and ARM64)
+**Release 3.8.7** · macOS (Apple Silicon) and Windows (x64 and ARM64)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -74,8 +74,11 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Freehand pen, polylines and polygons. The eraser appears only in Draw, including on the floating touch toolbar. **Ink** trims freehand strokes. **Objects** previews drawing objects in red and removes them on release. Press Esc to cancel or Undo to restore the whole gesture. Original page artwork, text, images and locked objects stay intact.
 - Revision clouds for outlining areas that need review.
 - Rectangle, square, diamond, triangle, pentagon and hexagon shapes; ellipse, circle and semicircle variations.
-- Straight, dashed, dotted, dash-dot, wavy, double, elbow, stepped and curved line options.
-- Single/double arrows and routed arrow variations, with configurable start/end heads and head size.
+- Choose solid, dashed, short dash, dotted, dash-dot, wavy, zigzag or cross-tick strokes. Adjust pattern spacing and amplitude where available. Line and Arrow remember separate appearances.
+- Mix start and end markers, including hollow triangles, filled circles and two dimension presets. Reverse the ends, set their colors and sizes independently, or reuse a saved style.
+- Choose a straight, elbow, stepped, curved, S-shaped or custom path in the inspector. Drag a diamond to adjust a bend or curve. Round corners, flip an elbow or add and remove bends. Parallel double lines are also available.
+- With snapping on, drag an endpoint onto the edge of a closed shape to link it. Moving or resizing the shape updates the connector. Drag an end away to detach it.
+- Double-click a line or arrow to add a label above, below or within the line. **Label & measurement** shows the length along the path and the angle between endpoints. Calibrate against a known distance for new measurements in that tab. Each saved measurement retains its own scale.
 - Adjust **Corners** on rectangles, squares, diamonds, triangles, pentagons, hexagons, semicircles, revision clouds and closed polygons. The original vertices remain editable after saving. Set **Corners** to **0%** to undo rounding.
 - Set stroke color, width and opacity. Fill shapes with a solid color, a linear gradient with two to four colors, or a hatch or dot pattern with automatic or custom spacing. Click the gradient bar to add a color. Drag an intermediate marker to move it or click it again to remove it. Right-click or hold a marker to edit its color. Adjust the angle or reverse the color order.
 - Select or Lasso from one grouped tool button.

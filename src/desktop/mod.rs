@@ -30,6 +30,7 @@ mod home;
 pub mod icon;
 mod insert_files;
 mod interface;
+mod line_labels;
 #[cfg(target_os = "macos")]
 mod mac_touch;
 #[cfg(target_os = "macos")]
@@ -3117,12 +3118,21 @@ impl eframe::App for Viewer {
                 self.show_inspector(ctx);
             }
             self.document(ctx);
+            if std::mem::take(&mut self.editor.reveal_label) {
+                // A double-click explicitly requests editing even if a
+                // floating Inspector was minimized or displaying another tool.
+                self.inspector = true;
+                self.translation.open = false;
+                touch_tools::close_settings_panel(ctx);
+                ctx.request_repaint();
+            }
         }
         for tab in &mut self.tabs {
             if !tab.frame_rasters.is_empty() {
                 tab.submit_rasters();
             }
         }
+        self.flush_line_defaults(ctx);
         panels::apply_minimize(ctx, self);
         timing.end_stage("Page and panels");
         self.finish_new_text(ctx);

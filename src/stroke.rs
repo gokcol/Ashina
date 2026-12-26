@@ -10,14 +10,20 @@ pub enum StrokeStyle {
     Dotted,
     DashDot,
     Wave,
+    ShortDash,
+    Zigzag,
+    CrossTicks,
 }
 impl StrokeStyle {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Solid,
         Self::Dashed,
+        Self::ShortDash,
         Self::Dotted,
         Self::DashDot,
         Self::Wave,
+        Self::Zigzag,
+        Self::CrossTicks,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -26,15 +32,42 @@ impl StrokeStyle {
             Self::Dotted => "Dotted",
             Self::DashDot => "Dash-dot",
             Self::Wave => "Wave",
+            Self::ShortDash => "Short dash",
+            Self::Zigzag => "Zigzag",
+            Self::CrossTicks => "Cross ticks",
+        }
+    }
+    /// Gap between dashes, distance between dots or ticks, or one wavelength.
+    pub fn default_spacing(self, width: f32) -> f32 {
+        let u = width.max(0.6);
+        match self {
+            Self::Solid => 0.,
+            Self::Dashed => 2.5 * u,
+            Self::ShortDash | Self::DashDot => 2. * u,
+            Self::Dotted => 3. * u,
+            Self::Wave | Self::Zigzag | Self::CrossTicks => 8. * u,
+        }
+    }
+    pub fn default_amplitude(self, width: f32) -> f32 {
+        let u = width.max(0.6);
+        match self {
+            Self::CrossTicks => 2. * u,
+            Self::Wave | Self::Zigzag => 1.2 * u,
+            _ => 0.,
         }
     }
     /// Standard PDF fallback for readers that regenerate an annotation's appearance.
     pub fn dash_array(self, width: f32) -> Option<Vec<f32>> {
+        self.dash_array_with_spacing(width, None)
+    }
+    pub fn dash_array_with_spacing(self, width: f32, spacing: Option<f32>) -> Option<Vec<f32>> {
         let u = width.max(0.6);
+        let gap = spacing.unwrap_or_else(|| self.default_spacing(width));
         match self {
-            Self::Dashed => Some(vec![4. * u, 2.5 * u]),
-            Self::Dotted => Some(vec![0., 3. * u]),
-            Self::DashDot => Some(vec![4. * u, 2. * u, 0., 2. * u]),
+            Self::Dashed => Some(vec![4. * u, gap]),
+            Self::ShortDash => Some(vec![1.75 * u, gap]),
+            Self::Dotted => Some(vec![0., gap]),
+            Self::DashDot => Some(vec![4. * u, gap, 0., gap]),
             _ => None,
         }
     }
@@ -43,6 +76,17 @@ impl StrokeStyle {
 /// Continue the pattern across vertices instead of restarting at each segment.
 /// Geometry is expressed in page points, so zoom and export have identical spacing.
 pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -> Vec<Primitive> {
+    path_with_options(points, closed, width, style, None, None)
+}
+
+pub fn path_with_options(
+    points: Vec<Point2>,
+    closed: bool,
+    width: f32,
+    style: StrokeStyle,
+    spacing: Option<f32>,
+    amplitude: Option<f32>,
+) -> Vec<Primitive> {
     if style == StrokeStyle::Solid || points.len() < 2 {
         return vec![Primitive::Path {
             points,
@@ -73,6 +117,11 @@ pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -
         return vec![];
     }
     let sample = |d: f32| {
+        // A final tiny segment can disappear when accumulated into a long
+        // f32 path. Return the exact end instead of dividing by a zero length.
+        if d >= total {
+            return (p.len() - 2, 1., p[p.len() - 1]);
+        }
         let i = lengths
             .partition_point(|v| *v <= d)
             .saturating_sub(1)
@@ -89,8 +138,44 @@ pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -
     };
     // Bound generated geometry even for unusually long paths with very thin strokes.
     let u = width.max(0.6).max(total / 12_000.);
+    let gap = spacing
+        .unwrap_or_else(|| style.default_spacing(u))
+        .max(total / 6000.);
+    let amplitude = amplitude.unwrap_or_else(|| style.default_amplitude(width));
     let mut result = vec![];
-    if style == StrokeStyle::Wave {
+    if style == StrokeStyle::CrossTicks {
+        // Center ticks as a group so an open line never ends on a partial
+        // tick. At vertices use the tangent through both adjacent segments.
+        let count = (total / gap).floor().clamp(1., 6000.) as usize;
+        let first = (total - (count - 1) as f32 * gap) / 2.;
+        let reach = (width * 0.5).max(0.01).min(gap * 0.25);
+        for index in 0..count {
+            let d = first + index as f32 * gap;
+            let q = sample(d).2;
+            let a = sample((d - reach).max(0.)).2;
+            let b = sample((d + reach).min(total)).2;
+            let len = distance(a, b);
+            if len > 0.0001 {
+                let dx = (a[1] - b[1]) / len * amplitude;
+                let dy = (b[0] - a[0]) / len * amplitude;
+                result.push(Primitive::Path {
+                    points: vec![[q[0] - dx, q[1] - dy], [q[0] + dx, q[1] + dy]],
+                    closed: false,
+                    fill: false,
+                });
+            }
+        }
+        result.insert(
+            0,
+            Primitive::Path {
+                points: p,
+                closed,
+                fill: false,
+            },
+        );
+        return result;
+    }
+    if matches!(style, StrokeStyle::Wave | StrokeStyle::Zigzag) {
         let normal = |a: Point2, b: Point2| {
             let len = distance(a, b);
             [-(b[1] - a[1]) / len, (b[0] - a[0]) / len]
@@ -124,18 +209,30 @@ pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -
             })
             .collect();
         // Whole waves meet cleanly at the endpoints and at a closed path's seam.
-        let cycles = (total / (8. * u)).round().max(1.);
-        let steps = (cycles as usize * 16).clamp(16, 24_000);
+        let steps_per_cycle = if style == StrokeStyle::Zigzag { 4 } else { 16 };
+        let cycles = (total / gap)
+            .round()
+            .clamp(1., (24_000 / steps_per_cycle) as f32);
+        let steps = cycles as usize * steps_per_cycle;
         let mut distances = lengths.clone();
-        distances.extend((0..=steps).map(|i| total * i as f32 / steps as f32));
+        distances.extend((1..steps).map(|i| total * (i as f32 / steps as f32)));
         distances.sort_unstable_by(f32::total_cmp);
         distances.dedup_by(|a, b| (*a - *b).abs() < 0.0001);
+        // The last interior sample can be closer than the dedup threshold.
+        *distances.last_mut().unwrap() = total;
         let points = distances
             .into_iter()
             .map(|d| {
                 let (i, t, q) = sample(d);
-                let offset =
-                    (d / total * cycles * std::f32::consts::TAU).sin() * width.max(0.6) * 1.2;
+                let phase = d / total * cycles;
+                let offset = if d == 0. || d >= total {
+                    0.
+                } else if style == StrokeStyle::Zigzag {
+                    // Triangular wave with exact corners at the quarter periods.
+                    1. - 4. * ((phase + 0.25).fract() - 0.5).abs()
+                } else {
+                    (phase * std::f32::consts::TAU).sin()
+                } * amplitude;
                 [
                     q[0] + (normals[i][0] * (1. - t) + normals[i + 1][0] * t) * offset,
                     q[1] + (normals[i][1] * (1. - t) + normals[i + 1][1] * t) * offset,
@@ -149,10 +246,15 @@ pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -
         });
         return result;
     }
+    let dash = if style == StrokeStyle::ShortDash {
+        1.75 * u
+    } else {
+        4. * u
+    };
     let cycle = match style {
-        StrokeStyle::Dashed => 6.5 * u,
-        StrokeStyle::Dotted => 3. * u,
-        _ => 8. * u,
+        StrokeStyle::Dotted => gap,
+        StrokeStyle::DashDot => dash + 2. * gap,
+        _ => dash + gap,
     };
     let mut start = 0.;
     while start < total {
@@ -161,7 +263,7 @@ pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -
                 center: sample(start).2,
             });
         } else {
-            let end = (start + 4. * u).min(total);
+            let end = (start + dash).min(total);
             let mut points = vec![sample(start).2];
             let first = lengths.partition_point(|v| *v <= start);
             let last = lengths.partition_point(|v| *v < end);
@@ -172,9 +274,9 @@ pub fn path(points: Vec<Point2>, closed: bool, width: f32, style: StrokeStyle) -
                 closed: false,
                 fill: false,
             });
-            if style == StrokeStyle::DashDot && start + 6. * u < total {
+            if style == StrokeStyle::DashDot && start + dash + gap < total {
                 result.push(Primitive::Dot {
-                    center: sample(start + 6. * u).2,
+                    center: sample(start + dash + gap).2,
                 });
             }
         }

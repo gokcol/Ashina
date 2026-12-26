@@ -7,17 +7,7 @@ use mypdf_milestone0::{
 };
 use std::sync::Arc;
 
-const ENDINGS: [LineEnd; 9] = [
-    LineEnd::None,
-    LineEnd::OpenArrow,
-    LineEnd::ClosedArrow,
-    LineEnd::FilledArrow,
-    LineEnd::Circle,
-    LineEnd::Square,
-    LineEnd::Diamond,
-    LineEnd::Bar,
-    LineEnd::Slash,
-];
+const ENDINGS: [LineEnd; LineEnd::ALL.len()] = LineEnd::ALL;
 
 fn line_kinds(start: Point2, end: Point2) -> Vec<Kind> {
     let mut kinds = vec![
@@ -99,6 +89,7 @@ fn old_saved_styles_keep_legacy_heads_until_endings_are_explicitly_changed() {
     json.as_object_mut().unwrap().remove("line_endings");
     let old_style: Style = serde_json::from_value(json).unwrap();
     assert!(old_style.line_endings.is_none());
+    assert_eq!(old_style.line_options(), ann::LineOptions::default());
     for (kind, legacy_paths) in [
         (
             Kind::Line {
@@ -152,6 +143,186 @@ fn old_saved_styles_keep_legacy_heads_until_endings_are_explicitly_changed() {
                 1
             }
         );
+    }
+}
+
+#[test]
+fn independent_marker_sizes_and_colors_reverse_and_round_trip() {
+    let mut a = annotation(
+        Kind::Line {
+            start: [0., 0.5],
+            end: [1., 0.5],
+            arrow: false,
+        },
+        LineEnd::FilledCircle,
+        LineEnd::HollowTriangle,
+        12.,
+    );
+    let red = [1., 0., 0.];
+    let blue = [0., 0., 1.];
+    a.style.stroke = StrokeStyle::ShortDash;
+    a.style.set_line_options(ann::LineOptions {
+        start_size: Some(10.),
+        end_size: Some(30.),
+        start_color: Some(red),
+        end_color: Some(blue),
+        spacing: Some(7.),
+        ..Default::default()
+    });
+    let original = a.clone();
+    let source = convert::blank(300., 220.).unwrap();
+    for reversed in [false, true] {
+        let primitives = ann::primitives(&a);
+        let heads: Vec<_> = primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Head {
+                    points,
+                    color,
+                    fill,
+                    ..
+                } => Some((points, *color, *fill)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heads.len(), 2);
+        let (circle, triangle) = if reversed {
+            (heads[0], heads[1])
+        } else {
+            (heads[1], heads[0])
+        };
+        assert_eq!((circle.1, circle.2), (Some(red), true));
+        assert_eq!((triangle.1, triangle.2), (Some(blue), false));
+        assert_eq!(triangle.0.len(), 3);
+        assert_eq!((triangle.0[2][1] - triangle.0[0][1]).abs(), 30.);
+        assert_eq!(triangle.0[1][0], if reversed { 45. } else { 245. });
+        assert_eq!(
+            (circle.0[0][0] - circle.0[circle.0.len() / 2][0]).abs(),
+            10.
+        );
+        let bytes = ann::export(&source, std::slice::from_ref(&a)).unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(ann::load(&doc), vec![a.clone()]);
+        let d = managed(&doc);
+        assert_eq!(numbers(d.get(b"IC").unwrap()), red);
+        let bs = d.get(b"BS").unwrap().as_dict().unwrap();
+        assert_eq!(numbers(bs.get(b"D").unwrap()), [3.5, 7.]);
+        let operators = appearance(&doc);
+        for (operator, expected) in [("rg", red), ("RG", blue)] {
+            assert!(operators.operations.iter().any(|op| {
+                op.operator == operator
+                    && op
+                        .operands
+                        .iter()
+                        .map(|v| v.as_float().unwrap())
+                        .eq(expected)
+            }));
+        }
+        a.style.reverse_line(&a.kind);
+    }
+    assert_eq!(a, original);
+    a.style.set_line_options(ann::LineOptions::default());
+    assert!(a.style.line_options.is_none());
+    assert!(
+        serde_json::to_value(&a.style)
+            .unwrap()
+            .get("line_options")
+            .is_none()
+    );
+}
+
+#[test]
+fn dimension_presets_preserve_the_span_and_keep_extension_lines_solid() {
+    let mut a = annotation(
+        Kind::Line {
+            start: [0., 0.5],
+            end: [1., 0.5],
+            arrow: false,
+        },
+        LineEnd::None,
+        LineEnd::None,
+        12.,
+    );
+    a.style.stroke = StrokeStyle::Dotted;
+    for engineering in [false, true] {
+        a.style.line_endings = Some(LineEndings::dimension(engineering, 20.));
+        let mut tips = vec![];
+        let mut bars = vec![];
+        for p in ann::primitives(&a) {
+            match p {
+                Primitive::Head {
+                    points,
+                    fill: true,
+                    closed: true,
+                    ..
+                } => {
+                    assert_eq!(points.len(), 3);
+                    tips.push(points[1]);
+                }
+                Primitive::Head {
+                    points,
+                    fill: false,
+                    closed: false,
+                    ..
+                } => {
+                    assert_eq!(points.len(), 2);
+                    assert_eq!(points[0][0], points[1][0]);
+                    assert_eq!((points[1][1] - points[0][1]).abs(), 30.);
+                    bars.push(points[0][0]);
+                }
+                Primitive::Dot { center } => assert!((65.0..=225.).contains(&center[0])),
+                _ => panic!("Only the shaft should become dots"),
+            }
+        }
+        assert_eq!(tips, [[245., 105.], [45., 105.]]);
+        if engineering {
+            assert_eq!(bars, [245., 45.]);
+        } else {
+            assert!(bars.is_empty());
+        }
+    }
+}
+
+#[test]
+fn invalid_marker_and_pattern_overrides_rejected() {
+    let mut a = annotation(
+        Kind::DoubleArrow {
+            start: [0., 0.],
+            end: [1., 1.],
+        },
+        LineEnd::Dimension,
+        LineEnd::FilledCircle,
+        9.,
+    );
+    use ann::LineOptions;
+    for options in [
+        LineOptions {
+            start_color: Some([0., f32::NAN, 0.]),
+            ..Default::default()
+        },
+        LineOptions {
+            end_color: Some([1.01, 0., 0.]),
+            ..Default::default()
+        },
+        LineOptions {
+            start_size: Some(0.),
+            ..Default::default()
+        },
+        LineOptions {
+            end_size: Some(257.),
+            ..Default::default()
+        },
+        LineOptions {
+            spacing: Some(-1.),
+            ..Default::default()
+        },
+        LineOptions {
+            amplitude: Some(f32::INFINITY),
+            ..Default::default()
+        },
+    ] {
+        a.style.set_line_options(options);
+        assert!(a.validate().is_err());
     }
 }
 
@@ -230,7 +401,11 @@ fn every_line_kind_exports_each_ending_as_editable_vector_geometry() {
                 .collect();
             assert_eq!(
                 heads.len(),
-                if ending == LineEnd::None { 0 } else { 2 },
+                match ending {
+                    LineEnd::None => 0,
+                    LineEnd::EngineeringDimension => 4,
+                    _ => 2,
+                },
                 "{} / {:?}",
                 kind.label(),
                 ending
@@ -240,18 +415,36 @@ fn every_line_kind_exports_each_ending_as_editable_vector_geometry() {
                     points,
                     closed,
                     fill,
+                    ..
                 } = head
                 else {
                     unreachable!()
                 };
                 assert!(points.iter().flatten().all(|v| v.is_finite()));
-                assert_eq!(*fill, ending == LineEnd::FilledArrow);
+                if ending == LineEnd::EngineeringDimension && points.len() == 2 {
+                    assert!(!closed && !fill, "Engineering extension bars stay open");
+                    continue;
+                }
+                assert_eq!(
+                    *fill,
+                    matches!(
+                        ending,
+                        LineEnd::FilledArrow
+                            | LineEnd::FilledCircle
+                            | LineEnd::Dimension
+                            | LineEnd::EngineeringDimension
+                    )
+                );
                 assert_eq!(
                     *closed,
                     matches!(
                         ending,
                         LineEnd::ClosedArrow
                             | LineEnd::FilledArrow
+                            | LineEnd::HollowTriangle
+                            | LineEnd::Dimension
+                            | LineEnd::EngineeringDimension
+                            | LineEnd::FilledCircle
                             | LineEnd::Circle
                             | LineEnd::Square
                             | LineEnd::Diamond
@@ -266,8 +459,12 @@ fn every_line_kind_exports_each_ending_as_editable_vector_geometry() {
                 let native = match ending {
                     LineEnd::None => b"None".as_slice(),
                     LineEnd::OpenArrow => b"OpenArrow",
-                    LineEnd::ClosedArrow | LineEnd::FilledArrow => b"ClosedArrow",
-                    LineEnd::Circle => b"Circle",
+                    LineEnd::ClosedArrow
+                    | LineEnd::FilledArrow
+                    | LineEnd::HollowTriangle
+                    | LineEnd::Dimension
+                    | LineEnd::EngineeringDimension => b"ClosedArrow",
+                    LineEnd::Circle | LineEnd::FilledCircle => b"Circle",
                     LineEnd::Square => b"Square",
                     LineEnd::Diamond => b"Diamond",
                     LineEnd::Bar => b"Butt",
@@ -282,7 +479,7 @@ fn every_line_kind_exports_each_ending_as_editable_vector_geometry() {
                 !operators.operations.iter().any(|o| o.operator == "Do"),
                 "Ending markers must stay vector"
             );
-            if ending == LineEnd::FilledArrow {
+            if ending.filled() {
                 assert!(operators.operations.iter().any(|o| o.operator == "f"));
                 if !matches!(kind, Kind::DoubleLine { .. }) {
                     let fill = numbers(d.get(b"IC").unwrap());
@@ -378,7 +575,7 @@ fn filled_endings_use_the_stroke_color_even_with_dashed_shaft_and_old_shape_fill
             "The shaft pattern must not fragment the head"
         );
         assert!(
-            matches!(&heads[0], Primitive::Head { closed: true, fill: true, points } if points.len() == 3)
+            matches!(&heads[0], Primitive::Head { closed: true, fill: true, points, .. } if points.len() == 3)
         );
         let bytes = ann::export(&source, std::slice::from_ref(&a)).unwrap();
         let doc = lopdf::Document::load_mem(&bytes).unwrap();

@@ -367,6 +367,9 @@ pub(super) enum Icon {
     Circle,
     Semicircle,
     Line,
+    ShortDashLine,
+    ZigzagLine,
+    CrossTicksLine,
     DashedLine,
     DottedLine,
     DashDotLine,
@@ -1435,6 +1438,26 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.circle_stroke(rect.center(), rect.width() * 0.37, stroke);
         }
         Icon::Line => line(&[[0.14, 0.86], [0.86, 0.14]]),
+        Icon::ShortDashLine => {
+            for i in 0..5 {
+                let x = 0.1 + i as f32 * 0.18;
+                line(&[[x, 1. - x], [x + 0.08, 0.92 - x]]);
+            }
+        }
+        Icon::ZigzagLine => line(&[
+            [0.09, 0.75],
+            [0.19, 0.41],
+            [0.42, 0.62],
+            [0.55, 0.26],
+            [0.76, 0.45],
+            [0.9, 0.1],
+        ]),
+        Icon::CrossTicksLine => {
+            line(&[[0.1, 0.9], [0.9, 0.1]]);
+            for x in [0.3, 0.5, 0.7] {
+                line(&[[x - 0.1, 0.9 - x], [x + 0.1, 1.1 - x]]);
+            }
+        }
         Icon::DashedLine => {
             line(&[[0.14, 0.86], [0.3, 0.7]]);
             line(&[[0.42, 0.58], [0.58, 0.42]]);

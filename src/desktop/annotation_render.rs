@@ -83,6 +83,8 @@ pub(super) fn paint_text(
     }
     let ink = editing::color(text_color.unwrap_or(a.style.color), a.style.opacity);
     let resolution = text_resolution(scale);
+    // Captions are positioned in page space, upright even on a flipped line.
+    let upright = a.object.line_label.is_some();
     let galley = if a.object.text.is_some() {
         layer_layout(ctx, a, &text, resolution)
     } else {
@@ -91,7 +93,11 @@ pub(super) fn paint_text(
                 text.replace('\t', "    "),
                 FontId::new(size * resolution, font_family(&a.style)),
                 ink,
-                ((rect[2] - rect[0] - 8.) * resolution).max(1.),
+                if upright {
+                    f32::INFINITY
+                } else {
+                    ((rect[2] - rect[0] - 8.) * resolution).max(1.)
+                },
             )
         })
     };
@@ -107,10 +113,10 @@ pub(super) fn paint_text(
         ];
     }
     let point = |p| {
-        let p = a.rotated(p);
+        let p = if upright { p } else { a.rotated(p) };
         page_rect.min + vec2(p[0], p[1]) * scale
     };
-    if a.flip_x || a.flip_y {
+    if !upright && (a.flip_x || a.flip_y) {
         let atlas = ctx.fonts(|f| f.font_image_size());
         for row in &galley.rows {
             let mut mesh = row.visuals.mesh.clone();
@@ -128,7 +134,7 @@ pub(super) fn paint_text(
         }
     } else {
         let mut shape = egui::epaint::TextShape::new(egui::Pos2::ZERO, galley, ink)
-            .with_angle(a.rotation.to_radians());
+            .with_angle(if upright { 0. } else { a.rotation.to_radians() });
         shape.transform(egui::emath::TSTransform::from_scaling(scale / resolution));
         shape.pos = point(origin);
         painter.add(shape);

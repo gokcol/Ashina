@@ -1,7 +1,7 @@
-Ashina 3.8.6
+Ashina 3.8.7
 
-• Save All updates edited PDFs. When closing several documents, choose which changes to save in one place.
-• Compare your current PDF with its last saved version and preview recovery copies before opening them.
-• Search the current document, the current tab group or all open PDFs from the same search panel.
-• Use Document health to review potential issues before signing or sharing. Jump to a flagged page to inspect it.
-• Dialog buttons stay within reach on smaller screens. Review comments, document history and text windows remember their placement.
+• Draw short dashes, zigzags and cross ticks. Adjust spacing and amplitude, preview styles and reuse your recent choices.
+• Try hollow triangles, filled circles and two dimension arrow styles. Set each end’s size and color independently or swap the ends in one click.
+• Round elbows, shape curves and S-curves, or add custom bends. Drag a diamond on the page to adjust the path.
+• With snapping on, attach a line or arrow to the edge of a shape. The connector follows when you move or resize the shape.
+• Double-click a line to label it. Show length or angle, and calibrate distances using a known length. Each measurement keeps its scale when you save.

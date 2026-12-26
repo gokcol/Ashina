@@ -3,9 +3,15 @@ use super::*;
 mod background;
 #[path = "callout_properties.rs"]
 mod callout_properties;
+#[path = "connectors.rs"]
+mod connectors;
 #[path = "drawing_properties.rs"]
 mod drawing_properties;
-pub(super) use drawing_properties::{fill_choices, paint as paint_drawing_preview};
+#[path = "line_defaults.rs"]
+mod line_defaults;
+pub(super) use drawing_properties::{
+    fill_choices, line_style_options, paint as paint_drawing_preview, stroke_picker,
+};
 #[path = "note_reader.rs"]
 mod note_reader;
 #[path = "placement_sizes.rs"]
@@ -173,6 +179,9 @@ impl Tool {
             StrokeStyle::Dashed => "Dashed line",
             StrokeStyle::Dotted => "Dotted line",
             StrokeStyle::DashDot => "Dash-dot line",
+            StrokeStyle::ShortDash => "Short dash line",
+            StrokeStyle::Zigzag => "Zigzag line",
+            StrokeStyle::CrossTicks => "Cross ticks line",
             StrokeStyle::Wave => "Wavy line",
         }
     }
@@ -185,6 +194,9 @@ impl Tool {
             StrokeStyle::Dashed => Icon::DashedLine,
             StrokeStyle::Dotted => Icon::DottedLine,
             StrokeStyle::DashDot => Icon::DashDotLine,
+            StrokeStyle::ShortDash => Icon::ShortDashLine,
+            StrokeStyle::Zigzag => Icon::ZigzagLine,
+            StrokeStyle::CrossTicks => Icon::CrossTicksLine,
             StrokeStyle::Wave => Icon::WavyLine,
         }
     }
@@ -244,7 +256,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum ToolFamily {
     Selection,
     Rectangle,
@@ -289,6 +301,9 @@ impl ToolFamily {
                 (Tool::Line, Some(StrokeStyle::Dashed)),
                 (Tool::Line, Some(StrokeStyle::Dotted)),
                 (Tool::Line, Some(StrokeStyle::DashDot)),
+                (Tool::Line, Some(StrokeStyle::ShortDash)),
+                (Tool::Line, Some(StrokeStyle::Zigzag)),
+                (Tool::Line, Some(StrokeStyle::CrossTicks)),
                 (Tool::Line, Some(StrokeStyle::Wave)),
                 (Tool::DoubleLine, None),
                 (Tool::ElbowLine, None),
@@ -357,22 +372,45 @@ fn hover_tool_group(
         .gap(0.)
         .open_memory(open)
         .show(|ui| {
-            for (index, &choice) in family.choices().iter().enumerate() {
-                if matches!(family, ToolFamily::Line | ToolFamily::Arrow) && index == 5 {
-                    ui.separator();
-                }
-                if ui
-                    .add(button(choice).selected(
-                        selected
-                            && choice.0 == current.0
-                            && (choice.1.is_none() || choice.1 == current.1),
-                    ))
-                    .clicked()
-                {
-                    chosen = Some(ToolGroupAction::Choose(choice));
-                    ui.close();
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height(
+                    (ui.ctx().content_rect().height() - response.rect.bottom() - 20.).max(130.),
+                )
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    let mut list = |ui: &mut egui::Ui, items: &[ToolChoice]| {
+                        for (index, &choice) in items.iter().enumerate() {
+                            if family == ToolFamily::Arrow && index == 5 {
+                                ui.separator();
+                            }
+                            if ui
+                                .add(button(choice).selected(
+                                    selected
+                                        && choice.0 == current.0
+                                        && (choice.1.is_none() || choice.1 == current.1),
+                                ))
+                                .clicked()
+                            {
+                                chosen = Some(ToolGroupAction::Choose(choice));
+                                ui.close();
+                            }
+                        }
+                    };
+                    if family == ToolFamily::Line && ui.ctx().content_rect().width() > 380. {
+                        let (styles, paths) = family.choices().split_at(StrokeStyle::ALL.len());
+                        ui.horizontal_top(|ui| {
+                            for (caption, items) in [("Strokes", styles), ("Paths", paths)] {
+                                ui.vertical(|ui| {
+                                    ui.set_width(156.);
+                                    ui::caption(ui, caption);
+                                    list(ui, items);
+                                });
+                            }
+                        });
+                    } else {
+                        list(ui, family.choices());
+                    }
+                });
         });
     if let Some(popup) = popup {
         ui.ctx()
@@ -573,6 +611,7 @@ pub(super) struct EditorState {
     pub(super) style: Style,
     pub text_editing: bool,
     pub(super) snapping: bool,
+    pub(super) reveal_label: bool,
     pub(super) eraser: pen_tools::State,
     selection_tool: Tool,
     selection_hover_blocked: bool,
@@ -580,7 +619,8 @@ pub(super) struct EditorState {
     arrow_hover_blocked: bool,
     line_tool: Tool,
     line_stroke: StrokeStyle,
-    ending_defaults: Option<(Tool, Option<ann::LineEndings>)>,
+    line_defaults: line_defaults::State,
+    path_override: Option<ann::connector::Routing>,
     line_hover_blocked: bool,
     rectangle_tool: Tool,
     rectangle_hover_blocked: bool,
@@ -719,6 +759,7 @@ impl EditorState {
         #[cfg(test)]
         let root =
             std::env::temp_dir().join(format!("mypdf-headless-{:016x}", rand::random::<u64>()));
+        let line_defaults = line_defaults::State::load(root.clone());
         let placement_sizes = placement_sizes::State::load(root.clone());
         let collections = asset_collections::State::load(root.clone());
         let comment_thread = super::comment_thread::State::load(root.clone());
@@ -726,6 +767,7 @@ impl EditorState {
             Ok(l) => (Some(l), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
+        let library_error = library_error.or_else(|| line_defaults.error.clone());
         let (import_tx, import_rx) = mpsc::channel();
         let (signature_tx, signature_rx) = mpsc::channel();
         Self {
@@ -738,14 +780,16 @@ impl EditorState {
             style: Style::default(),
             text_editing: false,
             snapping: true,
+            reveal_label: false,
             eraser: pen_tools::State::default(),
             selection_tool: Tool::Select,
             selection_hover_blocked: false,
             arrow_tool: Tool::Arrow,
             arrow_hover_blocked: false,
             line_tool: Tool::Line,
-            line_stroke: StrokeStyle::Solid,
-            ending_defaults: None,
+            line_stroke: line_defaults.stroke(),
+            line_defaults,
+            path_override: None,
             line_hover_blocked: false,
             rectangle_tool: Tool::Rectangle,
             rectangle_hover_blocked: false,
@@ -931,6 +975,8 @@ impl EditorState {
         Ok(())
     }
     pub(super) fn select_tool(&mut self, tool: Tool) {
+        self.path_override =
+            (tool.route() == Some(ann::Route::Curved)).then_some(ann::connector::Routing::Curve);
         self.suggestion = None;
         self.note_popup = None;
         self.grab_after_draw = None;
@@ -938,28 +984,14 @@ impl EditorState {
             self.selection_tool = tool;
         }
         self.eraser.finish();
-        // A reclick and rearm keeps this tool's custom heads. A different
-        // geometry starts with its own inferred ends, including arrowheads.
-        if self.tool.is_line() || self.tool.is_arrow() {
-            self.ending_defaults = Some((self.tool, self.style.line_endings));
-        }
-        if tool.is_line() || tool.is_arrow() {
-            self.style.line_endings = self
-                .ending_defaults
-                .filter(|(last, _)| *last == tool)
-                .and_then(|(_, endings)| endings);
-            self.ending_defaults = Some((tool, self.style.line_endings));
-        } else {
-            self.style.line_endings = None;
-        }
-        // The inspector can change a line's style, including Wave. Remember it
-        // before leaving or rearming instead of restoring a stale preset.
-        if self.tool.is_line() {
-            self.line_stroke = self.style.stroke;
+        if (self.tool.is_line() || self.tool.is_arrow())
+            && let Some(kind) = drawing_properties::tool_kind(self.tool)
+        {
+            self.line_defaults.remember(&kind, &self.style);
+            self.line_stroke = self.line_defaults.stroke();
         }
         if tool.is_line() {
             self.line_tool = tool;
-            self.style.stroke = self.line_stroke;
         }
         if tool.is_rectangle() {
             self.rectangle_tool = tool;
@@ -984,6 +1016,7 @@ impl EditorState {
                 self.style.color = DEFAULT_INK;
             }
         }
+        self.line_defaults.restore(tool, &mut self.style);
     }
     pub(super) fn start_signature_rectangle(&mut self) {
         self.tool = Tool::SignArea;
@@ -1169,6 +1202,12 @@ impl EditorState {
             _ => Kind::Rectangle,
         };
         let mut a = Annotation::new(page, r, kind, style);
+        if let Some(route) = self.path_override
+            && a.line_endings().is_some()
+            && (self.tool.is_line() || self.tool.is_arrow())
+        {
+            ann::connector::set_route(&mut a, route);
+        }
         if self.tool == Tool::Note
             && self.suggestion == Some(mypdf_milestone0::review::SuggestionKind::Insert)
         {
@@ -1375,69 +1414,7 @@ pub(super) fn property_slider(
 }
 
 fn stroke_styles(ui: &mut egui::Ui, current: &mut StrokeStyle) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Style").size(12.).color(theme::muted()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(current.label()).size(12.).color(theme::ink()));
-        });
-    });
-    let width = (ui.available_width() - ui.spacing().item_spacing.x * 4.) / 5.;
-    ui.horizontal(|ui| {
-        for style in StrokeStyle::ALL {
-            let (r, response) = ui.allocate_exact_size(vec2(width, 30.), egui::Sense::click());
-            let selected = *current == style;
-            let c = if selected {
-                theme::accent()
-            } else {
-                theme::ink()
-            };
-            ui.painter().rect_filled(
-                r,
-                6.,
-                if selected {
-                    theme::accent_soft()
-                } else if response.hovered() {
-                    theme::control_hover()
-                } else {
-                    theme::control()
-                },
-            );
-            for mark in mypdf_milestone0::stroke::path(
-                vec![
-                    [r.left() + 7., r.center().y],
-                    [r.right() - 7., r.center().y],
-                ],
-                false,
-                1.4,
-                style,
-            ) {
-                match mark {
-                    Primitive::Path { points, .. } => {
-                        ui.painter().add(egui::Shape::line(
-                            points.into_iter().map(|p| pos2(p[0], p[1])).collect(),
-                            Stroke::new(1.4, c),
-                        ));
-                    }
-                    Primitive::Dot { center } => {
-                        ui.painter()
-                            .circle_filled(pos2(center[0], center[1]), 0.9, c);
-                    }
-                    _ => {}
-                }
-            }
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
-                    ui.is_enabled(),
-                    selected,
-                    format!("{} stroke style", style.label()),
-                )
-            });
-            if response.on_hover_text(style.label()).clicked() {
-                *current = style;
-            }
-        }
-    });
+    let _ = stroke_picker(ui, current);
 }
 
 pub(super) fn install_annotation_font(ctx: &egui::Context) {
@@ -1599,6 +1576,7 @@ fn paint_annotation_impl(
                 points,
                 closed,
                 fill,
+                color: head_color,
             } => {
                 drawing_properties::paint_head(
                     painter,
@@ -1606,7 +1584,7 @@ fn paint_annotation_impl(
                     closed,
                     fill,
                     a.style.width * scale,
-                    color(a.style.color, a.style.opacity),
+                    color(head_color.unwrap_or(a.style.color), a.style.opacity),
                 );
             }
             text @ Primitive::Text { .. } => {
@@ -1848,6 +1826,7 @@ pub(super) fn page_object_interaction(
         }
         if let Some(points) = manipulation::endpoints(a) {
             handles.extend(points);
+            handles.extend(ann::connector::controls(a));
         }
         for (index, p) in handles.into_iter().enumerate() {
             let center = page_rect.min + vec2(p[0], p[1]) * scale;
@@ -2151,6 +2130,37 @@ pub(super) fn page_object_interaction(
                 selection::toggle(tab, editor, &a);
             } else {
                 selection::set(tab, editor, vec![a.id.clone()]);
+                if response.double_clicked()
+                    && editable
+                    && matches!(editor.mode, Mode::Draw | Mode::Annotate)
+                    && !a.object.locked
+                    && a.line_endings().is_some()
+                {
+                    if let Some(index) =
+                        manipulation::endpoint_at(&a, p, scale).and_then(|i| i.checked_sub(2))
+                        && !editor.hide_guides
+                        && ann::connector::routing(&a) == ann::connector::Routing::Segments
+                        && let Some(session) = &mut tab.session
+                    {
+                        let mut entries = session.annotations.clone();
+                        if let Some(line) = entries.iter_mut().find(|entry| entry.id == a.id) {
+                            if ann::connector::controls(line).len() == 1 {
+                                ann::connector::set_route(line, ann::connector::Routing::Straight);
+                            } else {
+                                ann::connector::edit_bends(line, Some(index));
+                            }
+                            if let Err(err) = session.commit(entries) {
+                                *status = Some((err.to_string(), true));
+                            } else {
+                                // Don't let the inspector reapply the old bends on the next frame.
+                                selection::set(tab, editor, vec![a.id.clone()]);
+                            }
+                        }
+                    } else {
+                        line_labels::focus(ctx, tab.id, &a.id);
+                        editor.reveal_label = true;
+                    }
+                }
                 if matches!(a.kind, Kind::Note { .. }) {
                     editor.note_requested = Some((tab.id, a.id.clone()));
                 }
@@ -2219,10 +2229,16 @@ pub(super) fn page_object_interaction(
         let endpoint = original
             .as_ref()
             .filter(|_| !editor.hide_guides)
-            .and_then(|a| manipulation::endpoint_at(a, p, scale));
-        let rotating = original.as_ref().is_some_and(|a| {
-            a.object.text.is_none() && !editor.hide_guides && manipulation::rotation_at(a, p, scale)
-        });
+            .and_then(|a| {
+                manipulation::endpoint_at(a, p, scale)
+                    .filter(|&index| index < 2 || tab.selected_annotation.as_ref() == Some(&a.id))
+            });
+        let rotating = endpoint.is_none()
+            && original.as_ref().is_some_and(|a| {
+                a.object.text.is_none()
+                    && !editor.hide_guides
+                    && manipulation::rotation_at(a, p, scale)
+            });
         let resize = original
             .as_ref()
             .filter(|a| Some(&a.id) == tab.selected_annotation.as_ref() && !editor.hide_guides)
@@ -2282,7 +2298,7 @@ pub(super) fn page_object_interaction(
             {
                 gesture.points.push(p);
             }
-            let preview = if let Some(original) = &gesture.original {
+            let mut preview = if let Some(original) = &gesture.original {
                 let mut next = original.clone();
                 if gesture.rotate {
                     next = manipulation::rotated_drag(
@@ -2370,6 +2386,21 @@ pub(super) fn page_object_interaction(
                 };
                 editor.base_annotation(tab, page, r, gesture.start, p, &points)
             };
+            if preview.line_endings().is_some() {
+                if gesture.original.is_some() && gesture.endpoint.is_none() {
+                    ann::connector::detach(&mut preview);
+                } else if editor.snapping
+                    && !ctx.input(|i| i.modifiers.command || i.modifiers.shift)
+                    && let Some(session) = &tab.session
+                {
+                    let tolerance = theme::handle_hit_radius(9.) / scale;
+                    for i in 0..2 {
+                        if gesture.original.is_none() || gesture.endpoint == Some(i) {
+                            ann::connector::snap(&mut preview, i, &session.annotations, tolerance);
+                        }
+                    }
+                }
+            }
             gesture.preview = Some(preview);
         }
         if gesture.tab == tab.id
@@ -2438,17 +2469,19 @@ pub(super) fn page_object_interaction(
         && s.editable
     {
         for a in s.annotations.iter().filter(|a| a.page == page) {
-            let preview = editor
-                .gesture
-                .as_ref()
-                .filter(|g| g.tab == tab.id && g.page == page && !g.duplicate)
-                .and_then(|g| g.preview.as_ref())
-                .filter(|p| p.id == a.id);
-            // Only a transient drag preview borrows the editor. Paint saved
-            // strokes and artwork directly from the session on every other frame.
-            let preview = selection::preview(editor, tab.id, page, &a.id)
-                .or(preview)
-                .cloned();
+            let live = |id: &str| {
+                selection::preview(editor, tab.id, page, id).or_else(|| {
+                    editor
+                        .gesture
+                        .as_ref()
+                        .filter(|g| g.tab == tab.id && g.page == page && !g.duplicate)
+                        .and_then(|g| g.preview.as_ref())
+                        .filter(|p| p.id == id)
+                })
+            };
+            let preview = live(&a.id)
+                .cloned()
+                .or_else(|| ann::connector::follow(a, live));
             paint_annotation_on_page(
                 editor,
                 ctx,
@@ -2475,6 +2508,9 @@ pub(super) fn page_object_interaction(
             sign_tools::paint_signature_region(ui, page_rect, rect, "Digital signature");
         } else {
             paint_annotation_on_page(editor, ctx, &painter, page_rect, scale, &a);
+            if a.object.connector.as_ref().is_some_and(|c| c.linked()) {
+                connectors::paint(&painter, page_rect, scale, &a);
+            }
         }
     }
     if let Some(g) = &editor.gesture
@@ -2508,6 +2544,7 @@ pub(super) fn page_object_interaction(
         if !a.object.locked
             && let Some(points) = manipulation::endpoints(a)
         {
+            connectors::paint(&painter, page_rect, scale, a);
             for point in points {
                 let p = page_rect.min + vec2(point[0], point[1]) * scale;
                 painter.circle_filled(p, theme::handle_radius(5.), Color32::WHITE);
@@ -2871,6 +2908,8 @@ fn commit_new(
         match s.commit(entries) {
             Ok(()) => {
                 if editor.mode == Mode::Draw {
+                    editor.line_defaults.remember(&a.kind, &a.style);
+                    editor.line_stroke = editor.line_defaults.stroke();
                     editor.grab_after_draw = Some((tab.id, a.page));
                 }
                 if explicitly_sized && editor.tool == Tool::Asset {
@@ -2955,6 +2994,13 @@ fn selected_handle(
         .cloned()
 }
 
+pub(super) fn pick_radius(a: &Annotation) -> f32 {
+    if a.line_endings().is_some() {
+        theme::handle_hit_radius(8.)
+    } else {
+        5.
+    }
+}
 pub(super) fn hit_annotation(
     tab: &Tab,
     page: usize,
@@ -2966,13 +3012,22 @@ pub(super) fn hit_annotation(
         .as_ref()
         .and_then(|s| {
             s.annotations.iter().rev().find(|a| {
-                a.page == page && selectable_in_mode(a, mode) && a.hit_test(point, 5. / scale)
+                a.page == page
+                    && selectable_in_mode(a, mode)
+                    && a.hit_test(point, pick_radius(a) / scale)
             })
         })
         .cloned()
 }
 
 impl Viewer {
+    pub(super) fn flush_line_defaults(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.any_down())
+            && let Some(message) = self.editor.line_defaults.flush()
+        {
+            self.status = Some((message, true));
+        }
+    }
     pub(super) fn selected_image_background(&mut self) {
         let Some(t) = self.tabs.get(self.active) else {
             return;
@@ -3572,7 +3627,7 @@ impl Viewer {
                                 let preview = marks.iter().find(|a| a.kind.supports_rounded_corners())
                                     .or_else(|| marks.iter().find(|a| a.kind.supports_pattern_fill())).unwrap_or(&first);
                                 let mut style = preview.style.clone();
-                                focus |= drawing_properties::controls(ui, &preview.kind, &mut style, false).is_some();
+                                focus |= drawing_properties::controls_with_path(ui, &preview.kind, &mut style, false, preview.object.connector.as_deref()).is_some();
                                 if style != preview.style {
                                     apply(&mut changed, &|a| {
                                         if style.color != preview.style.color { a.style.color = style.color; }
@@ -3888,6 +3943,7 @@ impl Viewer {
                             Tool::Eraser => "One Undo restores the entire gesture.",
                             Tool::Callout => "Click or drag to place a text box with a leader arrow.",
                             Tool::Polyline | Tool::Polygon => "Click to add corners. Double-click the last point to finish.",
+                            t if t.is_line() || t.is_arrow() => "Drag to draw. Drop an end on a shape to connect it. Double-click the line to label it.",
                             Tool::Asset => "Choose artwork from the library, then click or drag on the page to place it.",
                             Tool::Select | Tool::Lasso if drawing => "Click a drawing to select it, or drag across several.",
                             Tool::Select | Tool::Lasso => "Select an annotation on the page, or choose a tool above to add one.",
@@ -3911,7 +3967,18 @@ impl Viewer {
                             if let Kind::Callout { text_color, .. } = &mut kind { *text_color = self.editor.callout_text_color; }
                             if let Some(styles::Preset::Drawing(style)) = styles::panel(ui, styles::Preset::Drawing(self.editor.style.clone())) { self.editor.style = style; }
                             let generic = matches!(self.editor.tool, Tool::Select | Tool::Lasso);
-                            self.editor.text_editing |= drawing_properties::controls(ui, &kind, &mut self.editor.style, generic).is_some();
+                            if let Some(mode)=self.editor.path_override && (self.editor.tool.is_line() || self.editor.tool.is_arrow()) {
+                                let mut sample=Annotation::new(0,[0.,0.,150.,40.],kind.clone(),Style::default());
+                                ann::connector::set_route(&mut sample,mode);
+                                self.editor.text_editing |= drawing_properties::controls_with_path(ui,&sample.kind,&mut self.editor.style,false,sample.object.connector.as_deref()).is_some();
+                            }else{
+                                self.editor.text_editing |= drawing_properties::controls(ui, &kind, &mut self.editor.style, generic).is_some();
+                            }
+                            if self.editor.tool.is_line() || self.editor.tool.is_arrow() {
+                                self.editor.line_defaults.remember(&kind,&self.editor.style);
+                                connectors::new_path(ui,&mut self.editor);
+                                self.editor.line_stroke=self.editor.line_defaults.stroke();
+                            }
                             if self.editor.tool == Tool::Callout {
                                 let mut sample = Annotation::new(0, [0., 0., 240., 120.], kind, self.editor.style.clone());
                                 if let Kind::Callout { text_color, .. } = &mut sample.kind { *text_color = self.editor.callout_text_color; }
@@ -4018,7 +4085,11 @@ impl Viewer {
                                     background::Target::Annotation { tab: tab.id, id: a.id.clone(), revision: tab.session.as_ref().unwrap().revision() }, png.clone()));
                             }
                             if drawing_properties::supports(&a.kind) {
-                                property_focus = drawing_properties::controls(ui, &a.kind, &mut a.style, false).or(property_focus);
+                                property_focus = drawing_properties::controls_with_path(ui, &a.kind, &mut a.style, false, a.object.connector.as_deref()).or(property_focus);
+                                if a.line_endings().is_some(){
+                                    property_focus=connectors::controls(ui,a).or(property_focus);
+                                    property_focus=line_labels::controls(ui,tab.id,a).or(property_focus);
+                                }
                                 if matches!(a.kind, Kind::Callout { .. }) {
                                     property_focus = callout_properties::controls(ui, a).or(property_focus);
                                 }
@@ -4316,6 +4387,17 @@ impl Viewer {
                 self.status = None;
                 if let Some(draft) = self.editor.draft.clone() {
                     self.editor.remember_asset_resize(&selected, &draft);
+                    if draft.style != selected.style && draft.line_endings().is_some() {
+                        self.editor
+                            .line_defaults
+                            .remember(&draft.kind, &draft.style);
+                        self.editor.line_stroke = self.editor.line_defaults.stroke();
+                        if self.editor.tool.is_line() || self.editor.tool.is_arrow() {
+                            self.editor
+                                .line_defaults
+                                .restore(self.editor.tool, &mut self.editor.style);
+                        }
+                    }
                 }
                 self.editor.property_edit =
                     Some((tab.id, selected.id.clone(), s.revision(), property_focus));
@@ -8507,11 +8589,94 @@ mod tests {
         pointer(app, ctx, [300., 250.], Some(false));
     }
     #[test]
+    fn draw_connect_move_endpoint_detach_and_undo() {
+        let (ctx, mut app) = ready_ribbon();
+        app.editor.mode = Mode::Draw;
+        app.editor.snapping = true;
+        let rect = Annotation::new(
+            0,
+            [303., 220., 380., 280.],
+            Kind::Rectangle,
+            Style::default(),
+        );
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![rect])
+            .unwrap();
+        app.editor.select_tool(Tool::Arrow);
+        draw_tool_once(&mut app, &ctx);
+        let saved = app.tabs[0].session.as_ref().unwrap().annotations.clone();
+        let linked = |a: &Annotation| a.object.connector.as_deref().is_some_and(|c| c.linked());
+        assert!(linked(&saved[1]));
+        assert_eq!(ann::connector::ends(&saved[1]).unwrap()[1], [303., 250.]);
+        pointer(&mut app, &ctx, [303., 250.], Some(true));
+        pointer(&mut app, &ctx, [248., 300.], None);
+        pointer(&mut app, &ctx, [248., 300.], Some(false));
+        let session = app.tabs[0].session.as_mut().unwrap();
+        assert!(!linked(&session.annotations[1]));
+        assert_eq!(
+            ann::connector::ends(&session.annotations[1]).unwrap()[1],
+            [248., 300.]
+        );
+        session.undo();
+        assert_eq!(session.annotations, saved);
+    }
+    #[test]
+    fn bend_drag_moves_only_one_handle_and_double_click_requests_label() {
+        let (ctx, mut app) = ready_ribbon();
+        app.editor.mode = Mode::Draw;
+        app.editor.select_tool(Tool::Select);
+        let mut line = Annotation::new(
+            0,
+            [100., 100., 300., 200.],
+            Kind::Line {
+                start: [0., 0.],
+                end: [1., 1.],
+                arrow: true,
+            },
+            Style::default(),
+        );
+        ann::connector::set_route(&mut line, ann::connector::Routing::Segments);
+        app.tabs[0]
+            .session
+            .as_mut()
+            .unwrap()
+            .commit(vec![line.clone()])
+            .unwrap();
+        selection::set(&mut app.tabs[0], &mut app.editor, vec![line.id.clone()]);
+        input(&mut app, &ctx, vec![]);
+        pointer(&mut app, &ctx, [200., 150.], Some(true));
+        pointer(&mut app, &ctx, [200., 250.], None);
+        pointer(&mut app, &ctx, [200., 250.], Some(false));
+        let after = &app.tabs[0].session.as_ref().unwrap().annotations[0];
+        assert_eq!(ann::connector::ends(after), ann::connector::ends(&line));
+        assert_eq!(ann::connector::controls(after), vec![[200., 250.]]);
+        for _ in 0..2 {
+            pointer(&mut app, &ctx, [150., 175.], Some(true));
+            pointer(&mut app, &ctx, [150., 175.], Some(false));
+        }
+        assert!(app.editor.reveal_label);
+        assert!(
+            app.editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .object
+                .line_label
+                .is_none()
+        );
+    }
+    #[test]
     fn line_hover_presets_draw_their_kind_and_reclick_arms_without_confirmation() {
         for (label, tool, style) in [
             ("Dashed line", Tool::Line, StrokeStyle::Dashed),
             ("Dotted line", Tool::Line, StrokeStyle::Dotted),
             ("Dash-dot line", Tool::Line, StrokeStyle::DashDot),
+            ("Short dash line", Tool::Line, StrokeStyle::ShortDash),
+            ("Zigzag line", Tool::Line, StrokeStyle::Zigzag),
+            ("Cross ticks line", Tool::Line, StrokeStyle::CrossTicks),
             ("Wavy line", Tool::Line, StrokeStyle::Wave),
             ("Double line", Tool::DoubleLine, StrokeStyle::Solid),
             ("Elbow line", Tool::ElbowLine, StrokeStyle::Solid),

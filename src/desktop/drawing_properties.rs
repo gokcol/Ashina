@@ -3,6 +3,10 @@ use super::*;
 use ann::FillPattern;
 use mypdf_milestone0::fill;
 
+#[path = "drawing_properties/lines.rs"]
+mod lines;
+pub(in crate::desktop) use lines::{line_style_options, stroke_picker};
+
 pub(super) fn supports(kind: &Kind) -> bool {
     matches!(
         kind,
@@ -84,6 +88,16 @@ pub(super) fn controls(
     style: &mut Style,
     generic: bool,
 ) -> Option<egui::Id> {
+    controls_with_path(ui, kind, style, generic, None)
+}
+
+pub(super) fn controls_with_path(
+    ui: &mut egui::Ui,
+    kind: &Kind,
+    style: &mut Style,
+    generic: bool,
+    path: Option<&ann::connector::Connector>,
+) -> Option<egui::Id> {
     let mut focus = None;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = vec2(6., 5.);
@@ -113,8 +127,10 @@ pub(super) fn controls(
                 style.opacity = opacity / 100.;
             }
         });
-        stroke_styles(ui, &mut style.stroke);
-        focus = line_ending_controls(ui, kind, style).or(focus);
+        let hovered_stroke = stroke_picker(ui, &mut style.stroke);
+        focus = lines::pattern_options(ui, style).or(focus);
+        let mut hovered_ends = None;
+        focus = lines::heads(ui, kind, style, &mut hovered_ends).or(focus);
         if !generic && kind.supports_rounded_corners() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Corners").size(12.).color(theme::muted()));
@@ -147,11 +163,15 @@ pub(super) fn controls(
             Stroke::new(1., theme::line()),
             egui::StrokeKind::Inside,
         );
-        paint(
+        let mut sample = style.clone();
+        sample.stroke = hovered_stroke.unwrap_or(style.stroke);
+        sample.line_endings = hovered_ends.or(style.line_endings);
+        paint_with_path(
             ui.painter(),
             preview.shrink2(vec2(18., 12.)),
             kind.clone(),
-            style.clone(),
+            sample,
+            path,
         );
     });
     focus
@@ -160,6 +180,9 @@ pub(super) fn controls(
 /// Apply only the controls that changed. A pattern switch also needs a start
 /// color on unfilled group members, even if the preview already had a fill.
 pub(super) fn apply_group_fill(a: &mut Annotation, before: &Style, after: &Style) {
+    if before.line_options != after.line_options {
+        lines::apply_group_options(a, before.line_options(), after.line_options());
+    }
     if !a.kind.supports_pattern_fill() {
         return;
     }
@@ -184,89 +207,6 @@ pub(super) fn apply_group_fill(a: &mut Annotation, before: &Style, after: &Style
     {
         a.style.gradient.clone_from(&after.gradient);
     }
-}
-
-fn line_ending_controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Option<egui::Id> {
-    let mut endings = ann::line_endings(kind, style)?;
-    let before = endings;
-    ui.columns(2, |columns| {
-        for (column, (label, end)) in columns
-            .iter_mut()
-            .zip([("Start", &mut endings.start), ("End", &mut endings.end)])
-        {
-            column.label(RichText::new(label).size(12.).color(theme::muted()));
-            let combo = egui::ComboBox::from_id_salt(("drawing_line_end", label))
-                .width(column.available_width())
-                .truncate()
-                .selected_text(end.label())
-                .show_ui(column, |ui| {
-                    for choice in ann::LineEnd::ALL {
-                        ui.selectable_value(end, choice, choice.label());
-                    }
-                });
-            combo.response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::ComboBox,
-                    column.is_enabled(),
-                    format!("{label} head"),
-                )
-            });
-            #[cfg(test)]
-            column.ctx().data_mut(|data| {
-                data.insert_temp(
-                    egui::Id::new(("drawing_head_combo", label)),
-                    combo.response.rect,
-                )
-            });
-        }
-    });
-    let mut focus = None;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Head size").size(12.).color(theme::muted()));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let response = ui::numeric_value(
-                ui,
-                egui::DragValue::new(&mut endings.size)
-                    .range(0.5..=256.)
-                    .clamp_existing_to_range(false)
-                    .speed(0.5)
-                    .max_decimals(1)
-                    .suffix(" pt"),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::DragValue, ui.is_enabled(), "Head size")
-            });
-            #[cfg(test)]
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(egui::Id::new("drawing_head_size"), response.rect)
-            });
-            if response.has_focus() {
-                focus = Some(response.id);
-            }
-        });
-    });
-    ui.scope(|ui| {
-        ui.spacing_mut().slider_width = ui.available_width();
-        ui.spacing_mut().interact_size.y = 18.;
-        let response = ui::numeric_slider(
-            ui,
-            egui::Slider::new(&mut endings.size, 0.5..=256.)
-                .logarithmic(true)
-                .clamping(egui::SliderClamping::Edits)
-                .max_decimals(1)
-                .show_value(false),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Slider, ui.is_enabled(), "Head size")
-        });
-        if response.has_focus() {
-            focus = Some(response.id);
-        }
-    });
-    if endings != before {
-        style.line_endings = Some(endings);
-    }
-    focus
 }
 
 pub(in crate::desktop) fn fill_choices(ui: &mut egui::Ui, style: &mut Style) -> Option<egui::Id> {
@@ -782,30 +722,43 @@ fn theme_rgb(color: Color32) -> [f32; 3] {
 
 /// Native drawing previews use exactly the same filled paths as the page and PDF.
 pub(in crate::desktop) fn paint(painter: &egui::Painter, rect: Rect, kind: Kind, style: Style) {
+    paint_with_path(painter, rect, kind, style, None);
+}
+fn paint_with_path(
+    painter: &egui::Painter,
+    rect: Rect,
+    kind: Kind,
+    style: Style,
+    path: Option<&ann::connector::Connector>,
+) {
     let rect = shape_preview_rect(rect, &kind);
-    let a = Annotation::new(
+    let mut a = Annotation::new(
         0,
         [rect.left(), rect.top(), rect.right(), rect.bottom()],
         kind,
         style,
     );
+    a.object.connector = path.cloned().map(Box::new);
     let painter = painter.with_clip_rect(
         rect.expand((a.style.width / 2. + 1.).max(4.))
             .intersect(painter.clip_rect()),
     );
-    let (scale, offset) =
-        if a.style.line_endings.is_some() && ann::line_endings(&a.kind, &a.style).is_some() {
-            let bounds = a.bounds();
-            let size = vec2(
-                (bounds[2] - bounds[0]).max(1.),
-                (bounds[3] - bounds[1]).max(1.),
-            );
-            let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.);
-            let center = pos2((bounds[0] + bounds[2]) / 2., (bounds[1] + bounds[3]) / 2.);
-            (scale, rect.center().to_vec2() - center.to_vec2() * scale)
-        } else {
-            (1., vec2(0., 0.))
-        };
+    let (scale, offset) = if path.is_some()
+        || a.style.stroke_amplitude() > 0.
+        || (a.style.line_endings.is_some() || a.style.line_options.is_some())
+            && ann::line_endings(&a.kind, &a.style).is_some()
+    {
+        let bounds = a.bounds();
+        let size = vec2(
+            (bounds[2] - bounds[0]).max(1.),
+            (bounds[3] - bounds[1]).max(1.),
+        );
+        let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.);
+        let center = pos2((bounds[0] + bounds[2]) / 2., (bounds[1] + bounds[3]) / 2.);
+        (scale, rect.center().to_vec2() - center.to_vec2() * scale)
+    } else {
+        (1., vec2(0., 0.))
+    };
     let point = |p: ann::Point2| pos2(p[0] * scale + offset.x, p[1] * scale + offset.y);
     for primitive in ann::primitives(&a) {
         match primitive {
@@ -836,13 +789,14 @@ pub(in crate::desktop) fn paint(painter: &egui::Painter, rect: Rect, kind: Kind,
                 points,
                 closed,
                 fill,
+                color: head_color,
             } => paint_head(
                 &painter,
                 points.into_iter().map(point).collect(),
                 closed,
                 fill,
                 a.style.width * scale,
-                color(a.style.color, a.style.opacity),
+                color(head_color.unwrap_or(a.style.color), a.style.opacity),
             ),
             Primitive::Text {
                 text,
@@ -960,6 +914,10 @@ fn paint_preview_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line_ending_controls(ui: &mut egui::Ui, kind: &Kind, style: &mut Style) -> Option<egui::Id> {
+        lines::heads(ui, kind, style, &mut None)
+    }
     #[test]
     fn named_shape_previews_fit_the_box_without_stretching() {
         let outer = Rect::from_min_size(pos2(30., 20.), vec2(194., 36.));
@@ -1322,6 +1280,206 @@ mod tests {
         );
         assert_eq!(style.stroke, StrokeStyle::Dashed);
         assert_eq!(style.fill, Some([0.9, 0.1, 0.1]));
+    }
+
+    #[test]
+    fn visual_pickers_preview_without_editing_and_reverse_sizes_and_colors() {
+        use crate::desktop::tests::test_button_center;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let kind = tool_kind(Tool::Arrow).unwrap();
+        let mut style = Style::default();
+        let frame = |style: &mut Style, events| head_frame(&ctx, &kind, style, events);
+        for _ in 0..3 {
+            frame(&mut style, vec![]);
+        }
+        let initial = style.clone();
+        let at = test_button_center(&frame(&mut style, vec![]), "Start head");
+        frame(&mut style, pointer(at, true));
+        frame(&mut style, pointer(at, false));
+        let choice = ann::LineEnd::FilledCircle;
+        let at = test_button_center(&frame(&mut style, vec![]), choice.label());
+        let out = frame(&mut style, vec![egui::Event::PointerMoved(at)]);
+        assert_eq!(style, initial);
+        let rect = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("drawing_live_preview")))
+            .unwrap()
+            .shrink2(vec2(18., 12.));
+        let mut hovered = initial.clone();
+        let mut ends = ann::line_endings(&kind, &hovered).unwrap();
+        ends.start = choice;
+        hovered.line_endings = Some(ends);
+        let center = filled_head_centers(rect, &kind, &hovered)[0];
+        let painted = ctx.tessellate(out.shapes, out.pixels_per_point);
+        assert!(painted_with_ink_at(
+            &painted,
+            center,
+            color(initial.color, initial.opacity)
+        ));
+        frame(&mut style, pointer(at, true));
+        frame(&mut style, pointer(at, false));
+        assert_eq!(style, hovered);
+        choose_head(&ctx, &kind, &mut style, "End", ann::LineEnd::HollowTriangle);
+        let custom = [0.25, 0.8, 0.25];
+        style.set_line_options(ann::LineOptions {
+            start_size: Some(17.),
+            start_color: Some(custom),
+            spacing: Some(3.),
+            ..Default::default()
+        });
+        frame(&mut style, vec![]);
+        let at = test_button_center(&frame(&mut style, vec![]), "Reverse line endings");
+        frame(&mut style, pointer(at, true));
+        let out = frame(&mut style, pointer(at, false));
+        let reversed = style.line_endings.unwrap();
+        assert_eq!(reversed.start, ann::LineEnd::HollowTriangle);
+        assert_eq!(reversed.end, choice);
+        assert_eq!(
+            style.line_options(),
+            ann::LineOptions {
+                end_size: Some(17.),
+                end_color: Some(custom),
+                spacing: Some(3.),
+                ..Default::default()
+            }
+        );
+        let painted = ctx.tessellate(out.shapes, out.pixels_per_point);
+        assert!(painted_with_ink_at(
+            &painted,
+            filled_head_centers(rect, &kind, &style)[0],
+            color(custom, style.opacity)
+        ));
+        for (pick, engineering) in [
+            (ann::LineEnd::Dimension, false),
+            (ann::LineEnd::EngineeringDimension, true),
+        ] {
+            frame(&mut style, vec![]);
+            choose_head(&ctx, &kind, &mut style, "Start", pick);
+            assert_eq!(
+                style.line_endings,
+                Some(ann::LineEndings::dimension(engineering, reversed.size))
+            );
+        }
+    }
+
+    #[test]
+    fn advanced_heads_fit_both_densities_and_can_relink_to_the_stroke() {
+        use crate::desktop::tests::test_button_center;
+        for density in theme::Density::ALL {
+            let saved_density = theme::density();
+            theme::set_density(density);
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.style_mut(|style| style.animation_time = 0.);
+            let kind = tool_kind(Tool::DoubleArrow).unwrap();
+            let mut style = Style {
+                stroke: StrokeStyle::CrossTicks,
+                ..Default::default()
+            };
+            style.set_line_options(ann::LineOptions {
+                start_size: Some(256.),
+                start_color: Some([0.4, 0.5, 0.2]),
+                end_size: Some(150.5),
+                end_color: Some([0., 0., 0.]),
+                ..Default::default()
+            });
+            let before = style.clone();
+            let frame = |style: &mut Style, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(420., 960.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::Area::new(egui::Id::new("advanced_width_test"))
+                            .fixed_pos(pos2(8., 8.))
+                            .show(ctx, |ui| {
+                                ui.set_width(198.);
+                                lines::pattern_options(ui, style);
+                                line_ending_controls(ui, &kind, style);
+                                assert!(ui.min_rect().width() <= 198.1, "{:?}", ui.min_rect());
+                            });
+                    },
+                )
+            };
+            let click = |style: &mut Style, name: &str| {
+                let at = test_button_center(&frame(style, vec![]), name);
+                frame(style, pointer(at, true));
+                frame(style, pointer(at, false));
+            };
+            frame(&mut style, vec![]);
+            frame(&mut style, vec![]);
+            click(&mut style, "Advanced");
+            let out = frame(&mut style, vec![]);
+            let start = test_button_center(&out, "Start head size");
+            let swatch = test_button_center(&out, "Start head color");
+            assert!(start.x > 43. && start.x < swatch.x);
+            assert_eq!(style, before);
+            click(&mut style, "Use shared size and stroke color for start");
+            assert_eq!(
+                style.line_options(),
+                ann::LineOptions {
+                    start_color: None,
+                    start_size: None,
+                    ..before.line_options()
+                }
+            );
+            theme::set_density(saved_density);
+        }
+    }
+
+    #[test]
+    fn stroke_options_are_contextual_and_group_edits_preserve_unrelated_overrides() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let kind = tool_kind(Tool::ElbowArrow).unwrap();
+        for stroke in StrokeStyle::ALL {
+            let mut style = Style {
+                stroke,
+                ..Default::default()
+            };
+            let before = style.clone();
+            let out = head_frame(&ctx, &kind, &mut style, vec![]);
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let has = |s| nodes.iter().any(|(_, n)| n.label() == Some(s));
+            assert_eq!(has("Spacing"), stroke != StrokeStyle::Solid);
+            assert_eq!(
+                has("Amplitude"),
+                matches!(stroke, StrokeStyle::Wave | StrokeStyle::Zigzag)
+            );
+            assert_eq!(has("Tick radius"), stroke == StrokeStyle::CrossTicks);
+            assert_eq!(style, before);
+        }
+        let mut before = Style {
+            stroke: StrokeStyle::Zigzag,
+            ..Default::default()
+        };
+        before.set_line_options(ann::LineOptions {
+            spacing: Some(9.),
+            ..Default::default()
+        });
+        let mut after = before.clone();
+        after.set_line_options(ann::LineOptions {
+            start_size: Some(18.),
+            amplitude: Some(3.),
+            ..before.line_options()
+        });
+        for shape in [Kind::Rectangle, kind] {
+            let mut mark = Annotation::new(0, [0., 0., 100., 100.], shape, before.clone());
+            mark.style.set_line_options(ann::LineOptions {
+                spacing: Some(11.),
+                ..Default::default()
+            });
+            apply_group_fill(&mut mark, &before, &after);
+            let opts = mark.style.line_options();
+            assert_eq!(opts.amplitude, Some(3.));
+            assert_eq!(opts.spacing, Some(11.));
+            assert_eq!(
+                opts.start_size,
+                (!matches!(mark.kind, Kind::Rectangle)).then_some(18.)
+            );
+        }
     }
     #[test]
     fn oversized_head_preview_fits_full_appearance_without_changing_saved_style() {

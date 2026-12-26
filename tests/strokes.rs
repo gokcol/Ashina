@@ -59,6 +59,81 @@ fn stroke_patterns_continue_across_corners_and_waves_close() {
 }
 
 #[test]
+fn short_dash_zigzag_and_cross_ticks_obey_custom_spacing() {
+    let points = |p: &Primitive| match p {
+        Primitive::Path { points, .. } => points.clone(),
+        _ => panic!("Expected vector stroke"),
+    };
+    let path = |style| {
+        stroke::path_with_options(
+            vec![[0., 0.], [32., 0.]],
+            false,
+            2.,
+            style,
+            Some(8.),
+            Some(3.),
+        )
+    };
+    let dashes = path(StrokeStyle::ShortDash);
+    assert_eq!(points(&dashes[0]), [[0., 0.], [3.5, 0.]]);
+    assert_eq!(points(&dashes[1]), [[11.5, 0.], [15., 0.]]);
+    let zigzag = path(StrokeStyle::Zigzag);
+    let teeth = points(&zigzag[0]);
+    assert_eq!(teeth.len(), 17);
+    assert_eq!(
+        &teeth[..5],
+        &[[0., 0.], [2., 3.], [4., 0.], [6., -3.], [8., 0.]]
+    );
+    assert_eq!(teeth.last(), Some(&[32., 0.]));
+    let ticks = path(StrokeStyle::CrossTicks);
+    assert_eq!(ticks.len(), 5);
+    assert_eq!(points(&ticks[0]), [[0., 0.], [32., 0.]]);
+    for (i, tick) in ticks[1..].iter().enumerate() {
+        let x = 4. + 8. * i as f32;
+        assert_eq!(points(tick), [[x, -3.], [x, 3.]]);
+    }
+    let corner = stroke::path_with_options(
+        vec![[0., 0.], [4., 0.], [4., 12.]],
+        false,
+        2.,
+        StrokeStyle::CrossTicks,
+        Some(8.),
+        Some(3.),
+    );
+    let diagonal = points(&corner[1]);
+    assert!((diagonal[0][0] + diagonal[0][1] - 4.).abs() < 1e-5);
+    assert_eq!(points(&corner[2]), [[7., 8.], [1., 8.]]);
+}
+
+#[test]
+fn dense_patterns_on_extreme_paths_remain_bounded_and_finite() {
+    for style in StrokeStyle::ALL {
+        for end in [0.00011, 1_000_000.] {
+            let pieces = stroke::path_with_options(
+                vec![[0., 0.], [end, 0.], [end, 0.001]],
+                false,
+                0.1,
+                style,
+                Some(1.),
+                Some(1.),
+            );
+            assert!(!pieces.is_empty());
+            assert!(pieces.len() <= 6001);
+            for p in pieces {
+                match p {
+                    Primitive::Path { points, .. } => {
+                        assert!(points.len() <= 24003);
+                        assert!(points.iter().flatten().all(|v| v.is_finite()));
+                    }
+                    Primitive::Dot { center } => assert!(center.iter().all(|v| v.is_finite())),
+                    _ => panic!("Unexpected mark"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn every_drawing_stroke_style_roundtrips_with_vector_appearances() {
     let kinds = vec![
         Kind::Line {
@@ -125,7 +200,8 @@ fn every_drawing_stroke_style_roundtrips_with_vector_appearances() {
             entries.push(a);
         }
     }
-    let bytes = ann::export(&convert::blank(630., 800.).unwrap(), &entries).unwrap();
+    let width = 70. + StrokeStyle::ALL.len() as f32 * 113.;
+    let bytes = ann::export(&convert::blank(width, 800.).unwrap(), &entries).unwrap();
     let doc = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(ann::load(&doc), entries);
     for d in doc

@@ -108,12 +108,17 @@ pub(super) fn preview(ui: &mut egui::Ui, preset: &Preset, size: egui::Vec2) {
             let inner = rect.shrink(7.);
             let mut style = style.clone();
             style.width = style.width.clamp(0.6, 5.);
-            editing::paint_drawing_preview(
-                &painter,
-                inner,
-                mypdf_milestone0::annotations::Kind::Rectangle,
-                style,
-            );
+            use mypdf_milestone0::annotations::Kind;
+            let kind = if style.line_endings.is_some() {
+                Kind::Line {
+                    start: [0., 0.65],
+                    end: [1., 0.35],
+                    arrow: false,
+                }
+            } else {
+                Kind::Rectangle
+            };
+            editing::paint_drawing_preview(&painter, inner, kind, style);
         }
     }
 }
@@ -513,6 +518,33 @@ pub(in super::super) fn preview_edit(ctx: &egui::Context, text: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_connector_appearance_keeps_pattern_and_independent_ends() {
+        use mypdf_milestone0::annotations::{LineEndings, LineOptions, StrokeStyle};
+        let ctx = egui::Context::default();
+        let shared = state(&ctx);
+        let mut state = shared.lock().unwrap();
+        let mut edit = Edit::duplicate(&state.entries[0], &state.entries);
+        edit.value.name = "Dimensions".into();
+        let mut style = Style {
+            line_endings: Some(LineEndings::dimension(true, 9.)),
+            stroke: StrokeStyle::CrossTicks,
+            ..Default::default()
+        };
+        style.set_line_options(LineOptions {
+            start_color: Some([0.7, 0.2, 0.1]),
+            end_color: Some([0.2, 0.6, 0.8]),
+            start_size: Some(12.),
+            end_size: Some(10.),
+            spacing: Some(24.),
+            amplitude: Some(4.),
+        });
+        let appearance = Preset::Drawing(style);
+        edit.value.appearance = appearance.clone();
+        assert!(edit.save(&mut state));
+        assert!(load(&state.root).unwrap()[2].appearance == appearance);
+    }
 
     #[test]
     fn built_ins_are_protected_and_custom_copies_support_edit_rename_delete_undo() {

@@ -2175,7 +2175,7 @@ impl Viewer {
                     .filter(|a| {
                         a.page == menu.key.2
                             && !a.object.hidden
-                            && a.hit_test(menu.point, 5. / t.scale.max(0.1))
+                            && a.hit_test(menu.point, editing::pick_radius(a) / t.scale.max(0.1))
                     })
                     .collect();
                 let selected = selection::selected_ids(t);

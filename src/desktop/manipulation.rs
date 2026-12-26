@@ -1,6 +1,6 @@
 //! Page-space geometry for direct manipulation; previews and commits use the same result.
 use super::*;
-use mypdf_milestone0::annotations::{Annotation, Box2, Kind};
+use mypdf_milestone0::annotations::{Annotation, Box2, Kind, connector};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Guides {
@@ -111,9 +111,12 @@ pub(super) fn endpoints(a: &Annotation) -> Option<[[f32; 2]; 2]> {
     }
 }
 pub(super) fn endpoint_at(a: &Annotation, p: [f32; 2], scale: f32) -> Option<usize> {
+    let near =
+        |e: &[f32; 2]| (e[0] - p[0]).hypot(e[1] - p[1]) * scale < theme::handle_hit_radius(10.);
     endpoints(a)?
         .iter()
-        .position(|e| (e[0] - p[0]).hypot(e[1] - p[1]) * scale < theme::handle_hit_radius(10.))
+        .position(near)
+        .or_else(|| connector::controls(a).iter().position(near).map(|i| i + 2))
 }
 pub(super) fn move_endpoint(
     a: &Annotation,
@@ -143,7 +146,12 @@ pub(super) fn move_endpoint(
         }
         return out;
     }
-    let Some(mut points) = endpoints(a) else {
+    let mut out = a.clone();
+    if end >= 2 {
+        connector::move_control(&mut out, end - 2, p);
+        return out;
+    }
+    let Some(points) = endpoints(a) else {
         return a.clone();
     };
     if constrain {
@@ -158,29 +166,7 @@ pub(super) fn move_endpoint(
             anchor[1] + distance * angle.sin(),
         ];
     }
-    points[end] = p;
-    let mut out = a.clone();
-    let x = points[0][0].min(points[1][0]);
-    let y = points[0][1].min(points[1][1]);
-    let w = (points[0][0] - points[1][0]).abs().max(1.);
-    let h = (points[0][1] - points[1][1]).abs().max(1.);
-    out.rect = [x, y, x + w, y + h];
-    out.rotation = 0.;
-    out.flip_x = false;
-    out.flip_y = false;
-    let local = points.map(|p| [(p[0] - x) / w, (p[1] - y) / h]);
-    match &mut out.kind {
-        Kind::Line { start, end, .. }
-        | Kind::DoubleArrow { start, end }
-        | Kind::DoubleLine { start, end }
-        | Kind::RoutedLine { start, end, .. }
-        | Kind::RoutedArrow { start, end, .. }
-        | Kind::RoutedDoubleArrow { start, end, .. } => {
-            *start = local[0];
-            *end = local[1];
-        }
-        _ => {}
-    }
+    connector::move_end(&mut out, end, p);
     out
 }
 
