@@ -403,16 +403,13 @@ impl Viewer {
         let compact = width < 620.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = ui::control_gap(6.);
-            let open = ActionButton::new(Icon::Open, "Open PDF");
-            let settings = ActionButton::new(Icon::Settings, "Settings");
+            let open_hint = ui::command_hint("Open PDF", "open");
+            let settings_hint = ui::command_hint("Settings", "settings");
+            let open = ActionButton::new(Icon::Open, "Open PDF").tooltip(&open_hint);
+            let settings = ActionButton::new(Icon::Settings, "Settings").tooltip(&settings_hint);
             if !self.home.layout.sections.contains(&Section::Drop)
                 && ui
                     .add(if compact { open.compact() } else { open })
-                    .on_hover_text(if cfg!(target_os = "macos") {
-                        "Open PDF · ⌘O"
-                    } else {
-                        "Open PDF · Ctrl+O"
-                    })
                     .clicked()
             {
                 action = Some(HomeAction::Command("open"));
@@ -422,11 +419,6 @@ impl Viewer {
                     settings.compact()
                 } else {
                     settings
-                })
-                .on_hover_text(if cfg!(target_os = "macos") {
-                    "Settings · ⌘,"
-                } else {
-                    "Settings · Ctrl+,"
                 })
                 .clicked()
             {
@@ -1091,11 +1083,6 @@ fn document_card(
                 },
             );
             let preview = home.previews.get_mut(&entry.path);
-            if let Some(p) = preview.as_ref()
-                && let Some(error) = &p.error
-            {
-                response.clone().on_hover_text(error);
-            }
             let image = preview.and_then(|p| {
                 p.used = tick;
                 p.image.as_ref()
@@ -1144,7 +1131,16 @@ fn document_card(
         }
         response
             .clone()
-            .on_hover_text(entry.path.display().to_string())
+            .on_hover_ui(|ui| {
+                ui.label(entry.path.display().to_string());
+                if let Some(error) = home
+                    .previews
+                    .get(&entry.path)
+                    .and_then(|p| p.error.as_ref())
+                {
+                    ui.label(error);
+                }
+            })
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         response.context_menu(|ui| {
             if ui

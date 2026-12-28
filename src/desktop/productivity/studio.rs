@@ -236,8 +236,11 @@ impl Studio {
                     });
             });
             if ui
-                .add(ActionButton::new(Icon::Open, "Open…").compact())
-                .on_hover_text("Open a workflow or Rhai file for editing")
+                .add(
+                    ActionButton::new(Icon::Open, "Open…")
+                        .compact()
+                        .tooltip("Open a workflow or Rhai file for editing"),
+                )
                 .clicked()
                 && let Some(flow) = pick_file()?
             {
@@ -592,8 +595,7 @@ impl State {
             }
             if self.studio.files.is_empty() {
                 if self.source.is_some() {
-                    ui.add(egui::Label::new(&self.studio.current).truncate())
-                        .on_hover_text(&self.studio.current);
+                    ui.add(egui::Label::new(&self.studio.current).truncate());
                 } else {
                     ui.weak("Choose an unsigned, unencrypted PDF.");
                 }
@@ -956,8 +958,7 @@ impl State {
                 ui.colored_label(theme::danger(), error);
             }
             if !self.busy && !self.message.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&self.message).strong()).truncate())
-                    .on_hover_text(&self.message);
+                ui.add(egui::Label::new(RichText::new(&self.message).strong()).truncate());
             }
             self.workflow_footer(ui, ctx, &mut open_pdf, can_open);
             close |= !self.busy

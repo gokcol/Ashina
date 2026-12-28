@@ -3497,13 +3497,12 @@ impl Viewer {
                                             button = button.tint(color(if tool == Tool::Highlight { HIGHLIGHT } else { ink }, 1.));
                                         }
                                     }
-                                    let response = ui.add(button);
-                                    let response = match tool {
-                                        Tool::Text => response.on_hover_text("Text box: visible text on the page. Double-click an existing box to type; drag to move it."),
-                                        Tool::Note => response.on_hover_text("Comment: place a note marker. Click it for a popover; open the panel for longer notes."),
-                                        Tool::Callout => response.on_hover_text("Callout: visible text in a box with a leader pointing to a detail."),
-                                        _ => response,
-                                    };
+                                    let response = ui.add(match tool {
+                                        Tool::Text => button.tooltip("Text box: visible text on the page. Double-click an existing box to type; drag to move it."),
+                                        Tool::Note => button.tooltip("Comment: place a note marker. Click it for a popover; open the panel for longer notes."),
+                                        Tool::Callout => button.tooltip("Callout: visible text in a box with a leader pointing to a detail."),
+                                        _ => button,
+                                    });
                                     if tool == Tool::Note {
                                         let mut choice = None;
                                         egui::Popup::menu(&response)
@@ -3541,9 +3540,10 @@ impl Viewer {
                                     let selected = self.editor.library_open && self.inspector
                                         && !self.translation.open && !self.touch_settings_active(ctx)
                                         && !self.signature_panel_open();
-                                    let button = ribbon_action(Icon::Stamp, "Stamps", labels != AnnotationLabels::Icons).selected(selected);
-                                    if ui.add(button)
-                                        .on_hover_text("Stamps, arrows, symbols and saved artwork").clicked() {
+                                    let button = ribbon_action(Icon::Stamp, "Stamps", labels != AnnotationLabels::Icons)
+                                        .selected(selected)
+                                        .tooltip("Stamps, arrows, symbols and saved artwork");
+                                    if ui.add(button).clicked() {
                                         if selected {
                                             self.editor.library_open = false;
                                             self.editor.select_tool(Tool::Select);

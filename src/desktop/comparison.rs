@@ -816,9 +816,10 @@ impl Viewer {
                         if ui
                             .add_enabled(
                                 any,
-                                ActionButton::new(Icon::Right, "Next change").compact(),
+                                ActionButton::new(Icon::Right, "Next change")
+                                    .compact()
+                                    .tooltip("Next change · ↓"),
                             )
-                            .on_hover_text("Next change · ↓")
                             .clicked()
                         {
                             c.step(true);
@@ -831,9 +832,10 @@ impl Viewer {
                         if ui
                             .add_enabled(
                                 any,
-                                ActionButton::new(Icon::Left, "Previous change").compact(),
+                                ActionButton::new(Icon::Left, "Previous change")
+                                    .compact()
+                                    .tooltip("Previous change · ↑"),
                             )
-                            .on_hover_text("Previous change · ↑")
                             .clicked()
                         {
                             c.step(false);

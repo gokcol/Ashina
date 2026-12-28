@@ -924,6 +924,7 @@ fn tab_chip(
             );
         }
     }
+    let over_close = close.hovered();
     if close.on_hover_text("Close tab").clicked() {
         action = Some(Action::Close(tab.id));
     } else if response.clicked() {
@@ -1004,9 +1005,11 @@ fn tab_chip(
             ui.close();
         }
     });
-    response.on_hover_ui(|ui| {
-        ui.label(format!("{}\n{}", tab.name(), tab.path.display()));
-    });
+    if !over_close {
+        response.on_hover_ui(|ui| {
+            ui.label(format!("{}\n{}", tab.name(), tab.path.display()));
+        });
+    }
     action
 }
 

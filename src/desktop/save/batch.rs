@@ -249,11 +249,10 @@ impl Viewer {
                                     };
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(&location).small().color(theme::muted()),
+                                            RichText::new(location).small().color(theme::muted()),
                                         )
                                         .truncate(),
-                                    )
-                                    .on_hover_text(location);
+                                    );
                                 });
                             });
                         });

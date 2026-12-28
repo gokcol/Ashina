@@ -774,9 +774,10 @@ impl Viewer {
                                 count > 0 && !self.organizer.selected.is_empty(),
                                 ActionButton::new(Icon::Copy, "Copy pages"),
                             )
-                            .on_hover_text(
-                                "Copy the selected pages (⌘C) to paste into any open PDF",
-                            )
+                            .on_hover_text(format!(
+                                "Copy the selected pages ({}) to paste into any open PDF",
+                                ui::shortcut_label(command::shortcut("copy").unwrap())
+                            ))
                             .clicked()
                         {
                             action = "copy";
@@ -788,9 +789,10 @@ impl Viewer {
                             )
                             .on_hover_text(match &self.organizer.clipboard {
                                 Some(clip) => format!(
-                                    "Insert {} from {} after the selected page (⌘V)",
+                                    "Insert {} from {} after the selected page ({})",
                                     plural(clip.pages, "page"),
-                                    clip.from
+                                    clip.from,
+                                    ui::shortcut_label(command::shortcut("paste").unwrap())
                                 ),
                                 None => "Copy pages first".into(),
                             })

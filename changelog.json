@@ -1,5 +1,8 @@
 {
-  "unreleased": [],
+  "unreleased": [
+    "Toolbar icons show a single tooltip with the relevant shortcut or hint. Long filenames show the full path in one tooltip.",
+    "Windows menus and submenus use less vertical space while keeping the same button height for mouse and touch."
+  ],
   "releases": [
     {
       "version": "3.8.8",

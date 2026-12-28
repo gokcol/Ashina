@@ -163,6 +163,17 @@ pub(super) fn title(ui: &mut egui::Ui, text: &str, size: f32) -> egui::Response 
     let font = strong(ui, size);
     ui.label(RichText::new(text).font(font).color(theme::ink()))
 }
+/// The path already includes the filename, even when the visible label is shortened.
+pub(super) fn document_name(ui: &mut egui::Ui, name: &str, path: &std::path::Path) {
+    ui.add(
+        egui::Label::new(RichText::new(name).strong())
+            .truncate()
+            .show_tooltip_when_elided(false),
+    )
+    .on_hover_ui(|ui| {
+        ui.label(path.display().to_string());
+    });
+}
 /// Small uppercase section label used in inspectors.
 pub(super) fn caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let font = strong(ui, 10.5);
@@ -1722,6 +1733,7 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
 pub(super) struct MenuItem<'a> {
     icon: Icon,
     label: &'a str,
+    tooltip: Option<&'a str>,
     shortcut: Option<egui::KeyboardShortcut>,
     width: Option<f32>,
     selected: Option<bool>,
@@ -1731,6 +1743,7 @@ impl<'a> MenuItem<'a> {
         Self {
             icon,
             label,
+            tooltip: None,
             shortcut: None,
             width: None,
             selected: None,
@@ -1740,6 +1753,11 @@ impl<'a> MenuItem<'a> {
         self.shortcut = value;
         self
     }
+    /// A full path or other explicit hint takes priority over the truncated label.
+    pub fn tooltip(mut self, text: &'a str) -> Self {
+        self.tooltip = Some(text);
+        self
+    }
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
         self
@@ -1747,6 +1765,14 @@ impl<'a> MenuItem<'a> {
     pub fn width(mut self, value: f32) -> Self {
         self.width = Some(value);
         self
+    }
+}
+
+/// Use the same shortcut and platform-specific modifier names as the application menu.
+pub(super) fn command_hint(label: &str, id: &str) -> String {
+    match command::shortcut(id) {
+        Some(key) => format!("{label} · {}", shortcut_label(key)),
+        None => label.to_owned(),
     }
 }
 
@@ -1766,6 +1792,11 @@ pub(super) fn shortcut_label(key: egui::KeyboardShortcut) -> String {
         },
         cfg!(target_os = "macos"),
     )
+}
+
+/// Match the context menu gap without shrinking the command or touch targets.
+pub(super) fn menu_spacing(ui: &mut egui::Ui) {
+    ui.spacing_mut().item_spacing.y = control_gap(2.);
 }
 
 /// Measure a menu once, so every row shares an icon gutter and shortcut column.
@@ -1897,8 +1928,8 @@ impl egui::Widget for MenuItem<'_> {
             );
         }
         focus_ring(ui, &response, rect, 6);
-        if elided {
-            response.on_hover_text(self.label)
+        if let Some(text) = self.tooltip.or(elided.then_some(self.label)) {
+            response.on_hover_text(text)
         } else {
             response
         }
@@ -1925,6 +1956,7 @@ pub(super) struct ActionButton<'a> {
     icon: Icon,
     panel: Option<panels::Side>,
     label: &'a str,
+    tooltip: Option<&'a str>,
     selected: bool,
     selectable: bool,
     primary: bool,
@@ -1942,6 +1974,7 @@ impl<'a> ActionButton<'a> {
             icon,
             panel: None,
             label,
+            tooltip: None,
             selected: false,
             selectable: false,
             primary: false,
@@ -1976,6 +2009,18 @@ impl<'a> ActionButton<'a> {
     }
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        // Show the label on hover when the button only displays an icon.
+        self.tooltip.get_or_insert(self.label);
+        self
+    }
+    /// Replace the icon hint without changing the visible or accessible name.
+    pub fn tooltip(mut self, text: &'a str) -> Self {
+        self.tooltip = Some(text);
+        self
+    }
+    /// Use when the caller supplies rich content with Response::on_hover_ui.
+    pub fn without_tooltip(mut self) -> Self {
+        self.tooltip = None;
         self
     }
     pub fn panel_toggle(mut self, side: panels::Side) -> Self {
@@ -2222,9 +2267,12 @@ impl egui::Widget for ActionButton<'_> {
                 ));
             }
         }
-        response
-            .on_hover_text(self.label)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let Some(text) = self.tooltip {
+            response.on_hover_text(text)
+        } else {
+            response
+        }
     }
 }
 
@@ -3354,14 +3402,12 @@ pub(super) fn theme_menu(ui: &mut egui::Ui, compact: bool) -> Option<&'static st
         egui::ThemePreference::Light => "Appearance: Light",
         egui::ThemePreference::Dark => "Appearance: Dark",
     };
-    let button = ActionButton::new(Icon::Theme, "Appearance");
-    let response = ui
-        .add(if compact {
-            button.compact()
-        } else {
-            button.dropdown()
-        })
-        .on_hover_text(label);
+    let button = ActionButton::new(Icon::Theme, "Appearance").tooltip(label);
+    let response = ui.add(if compact {
+        button.compact()
+    } else {
+        button.dropdown()
+    });
     let mut choice = None;
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(170.);

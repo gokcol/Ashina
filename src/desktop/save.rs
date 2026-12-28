@@ -112,7 +112,11 @@ impl Viewer {
         let clicked = ui
             .add_enabled(
                 self.can_save_document(),
-                if compact { button.compact() } else { button },
+                if compact {
+                    button.compact().without_tooltip()
+                } else {
+                    button
+                },
             )
             .on_hover_ui(|ui| {
                 if review_field {

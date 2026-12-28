@@ -470,9 +470,9 @@ impl Viewer {
             .add(
                 ActionButton::new(Icon::Touch, "Touch settings")
                     .compact()
+                    .tooltip("Touch settings for this mode")
                     .selected(selected),
             )
-            .on_hover_text("Touch settings for this mode")
             .clicked()
         {
             current.panel_open = !selected;

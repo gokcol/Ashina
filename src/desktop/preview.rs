@@ -2141,7 +2141,7 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     }
 }
 
-fn rendered_text(output: &egui::FullOutput) -> Vec<String> {
+pub(super) fn rendered_text(output: &egui::FullOutput) -> Vec<String> {
     fn visit(shape: &egui::Shape, text: &mut Vec<String>) {
         match shape {
             egui::Shape::Text(shape) => text.push(shape.galley.job.text.clone()),

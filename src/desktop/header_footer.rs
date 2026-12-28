@@ -392,13 +392,12 @@ impl Viewer {
                                         .margin(ui::FIELD_MARGIN)
                                         .desired_width(ui.available_width() - 175.),
                                 );
-                                let recent = ui
-                                    .add(
-                                        ActionButton::new(Icon::History, "Recent text")
-                                            .compact()
-                                            .dropdown(),
-                                    )
-                                    .on_hover_text("Recently used text");
+                                let recent = ui.add(
+                                    ActionButton::new(Icon::History, "Recent text")
+                                        .compact()
+                                        .dropdown()
+                                        .tooltip("Recently used text"),
+                                );
                                 egui::Popup::menu(&recent).show(|ui| {
                                     ui.set_min_width(260.);
                                     if history.is_empty() {

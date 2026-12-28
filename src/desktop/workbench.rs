@@ -1066,8 +1066,7 @@ impl Viewer {
                     }
                 });
                 if let Some(e) = &d.error {
-                    ui.add(egui::Label::new(RichText::new(e).color(theme::danger())).truncate())
-                        .on_hover_text(e);
+                    ui.add(egui::Label::new(RichText::new(e).color(theme::danger())).truncate());
                 }
                 if !valid {
                     ui.weak("The document changed. Cancel and open Crop again.");

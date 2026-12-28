@@ -2393,7 +2393,10 @@ impl Viewer {
                     }
                     if ui
                         .add_enabled(editable, ActionButton::new(Icon::FieldImage, "Image"))
-                        .on_hover_text("Place a PNG or JPEG on this page (or paste one with ⌘V)")
+                        .on_hover_text(format!(
+                            "Place a PNG or JPEG on this page (or paste one with {})",
+                            ui::shortcut_label(command::shortcut("paste").unwrap())
+                        ))
                         .clicked()
                     {
                         self.add_image_file(ctx);
