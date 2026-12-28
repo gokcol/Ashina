@@ -1,3 +1,4 @@
-Ashina 3.8.8
+Ashina 3.8.9
 
-• In Edit Table, Place and Cancel stay in position while Ashina scans the page. Both buttons respond even if the scan finishes during your click.
+• Toolbar icons show a single tooltip with the relevant shortcut or hint. Long filenames show the full path in one tooltip.
+• Windows menus and submenus use less vertical space while keeping the same button height for mouse and touch.

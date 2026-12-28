@@ -2,15 +2,16 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.8.8** · macOS (Apple Silicon, build 333) and Windows (x64 and ARM64) · Microsoft Store (x64, 3.8.8.0)
+**Release 3.8.9** · macOS (Apple Silicon, build 335) and Windows (x64 and ARM64) · Microsoft Store (x64, 3.8.9.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
 ## Open, read and navigate
 
 - Choose **Open → New Blank PDF** to start a document. Click or tap the house icon to open Home. Outside full screen, you can drag the icon to move the window.
+- Hover over a toolbar icon to see a single tooltip with its shortcut or a usage hint. In **Open Recent**, hover over a shortened filename to see the full path.
 - Choose **Fit width** in the bottom zoom menu to fit the current page or spread. The view adjusts when you switch to Edit or resize a docked panel. Manual zoom stays at your chosen level.
-- On Windows, use the menu button beside Home or press F10. Choose **Show menu bar** to restore the full row. Ashina remembers the setting. Alt shortcuts such as Alt+F still open individual menus.
+- On Windows, use the menu button beside Home or press F10. Menus and submenus have tighter spacing between commands while preserving the height of each mouse and touch target. Choose **Show menu bar** to restore the full row. Ashina remembers the setting. Alt shortcuts such as Alt+F still open individual menus.
 - Reorder tabs, use named groups and restore a workspace. Ashina suggests grouping once when you reach ten tabs.
 - With several PDFs open, choose **Current document**, **Current tab group** or **All open documents** in Search. Click a result to jump to it, or use Enter and Shift+Enter to move between matches. Search uses indexed text. Locked or restricted documents may be unavailable. Scanned pages need OCR first. Ashina indicates when it reaches a search limit of 1,000 results per page or 10,000 per document.
 - In **Settings → Appearance → Document tabs**, use − and + or type a limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
