@@ -158,8 +158,7 @@ impl State {
                             ui.add_sized(
                                 vec2(126., 24.),
                                 egui::Label::new(name.as_str()).truncate(),
-                            )
-                            .on_hover_text(name.as_str());
+                            );
                             if ui
                                 .add(
                                     ActionButton::new(

@@ -122,8 +122,7 @@ impl State {
                         .hint_text("Workflow name"),
                 );
             } else {
-                ui.add(egui::Label::new(RichText::new(title).strong().size(18.)).truncate())
-                    .on_hover_text(title);
+                ui.add(egui::Label::new(RichText::new(title).strong().size(18.)).truncate());
             }
         });
     }

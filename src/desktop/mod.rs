@@ -1932,17 +1932,13 @@ impl Viewer {
                         {
                             file_action = Some(choice);
                         }
-                        let home = ActionButton::new(Icon::Home, "Home")
-                            .mode_tab(false)
-                            .compact()
-                            .selected(self.home.visible);
-                        let home = ui.add(home).on_hover_text(format!(
-                            "Home · {}",
-                            ui::shortcut_label(egui::KeyboardShortcut::new(
-                                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                                egui::Key::H
-                            ))
-                        ));
+                        let home = ui.add(
+                            ActionButton::new(Icon::Home, "Home")
+                                .mode_tab(false)
+                                .compact()
+                                .tooltip(&ui::command_hint("Home", "home"))
+                                .selected(self.home.visible),
+                        );
                         if window_drag::from_button(&home) {
                             self.tab_controls.request_window_drag();
                         } else if home.clicked() {
@@ -2138,13 +2134,13 @@ impl Viewer {
                             .add(
                                 ActionButton::new(Icon::Translate, "Translate")
                                     .compact()
+                                    .tooltip("Translate text or the current page on this device")
                                     .selected(
                                         self.translation.open
                                             && self.inspector
                                             && !self.digital_docked(),
                                     ),
                             )
-                            .on_hover_text("Translate text or the current page on this device")
                             .clicked()
                         {
                             action = Some("translation");
@@ -2344,10 +2340,9 @@ impl Viewer {
                         };
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(
-                                egui::Label::new(RichText::new(&message).size(11.5).color(theme::muted()))
+                                egui::Label::new(RichText::new(message).size(11.5).color(theme::muted()))
                                     .truncate(),
-                            )
-                            .on_hover_text(message);
+                            );
                         });
                     }
                 });
@@ -3332,6 +3327,7 @@ fn toolbar_file_button(
         .gap(0.)
         .open_memory(open)
         .show(|ui| {
+            ui::menu_spacing(ui);
             let choices = [
                 ("open", "Open…", true),
                 ("new", "New Blank PDF", true),
@@ -4811,6 +4807,49 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn windows_toolbar_icons_show_one_hint_and_keep_their_accessible_names() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview_portable_menu"), true));
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        until(&mut app, &ctx, Viewer::active_document_ready);
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+        let mut frame = |events| toolbar_only_frame(&mut app, &ctx, events);
+        frame(vec![]);
+        let idle = frame(vec![]);
+        let baseline = preview::rendered_text(&idle);
+        for (label, expected) in [
+            ("Application menu", "Application menu · F10".to_owned()),
+            ("Home", ui::command_hint("Home", "home")),
+            (
+                "Toggle left panel",
+                ui::command_hint("Navigation", "sidebar"),
+            ),
+            (
+                "Toggle right panel",
+                ui::command_hint("Inspector", "inspector"),
+            ),
+            (
+                "Translate",
+                "Translate text or the current page on this device".to_owned(),
+            ),
+            ("Share", "Share".to_owned()),
+            ("Close tab", "Close tab".to_owned()),
+        ] {
+            let point = test_button_center(&idle, label);
+            frame(vec![egui::Event::PointerMoved(point)]);
+            // Allow the tooltip to measure and settle before checking the actual painted text.
+            for _ in 0..4 {
+                frame(vec![]);
+            }
+            let mut hints = preview::rendered_text(&frame(vec![]));
+            hints.retain(|text| !baseline.contains(text));
+            assert_eq!(hints, [expected], "hovering {label}");
+        }
+    }
+
     #[test]
     fn windows_hamburger_restores_and_hides_the_menu_bar_by_mouse_and_touch() {
         for touch in [false, true] {

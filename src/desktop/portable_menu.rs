@@ -280,6 +280,7 @@ fn entries(
     scripts: productivity::ScriptMenu<'_>,
 ) -> Option<recent_menu::Action> {
     // Allow the popup to use the window height before scrolling, especially with touch targets.
+    ui::menu_spacing(ui);
     ui.set_max_height((ui.ctx().content_rect().height() - 64.).max(120.));
     egui::ScrollArea::vertical()
         .show(ui, |ui| {
@@ -330,7 +331,6 @@ fn entries_contents(
                             ui.add(ui::MenuItem::new(icon(row.symbol), &label).width(width))
                         })
                         .inner
-                        .on_hover_text(&row.name)
                         .clicked()
                     {
                         action = Some(recent_menu::Action::Script(row.id));
@@ -448,14 +448,13 @@ pub(super) fn hamburger(
 ) -> Option<recent_menu::Action> {
     let id = ui.make_persistent_id("windows_application_menu");
     let shown = theme::menu_bar();
-    let button = ui
-        .add(
-            ActionButton::new(Icon::Menu, "Application menu")
-                .tab()
-                .compact()
-                .selected(egui::Popup::is_id_open(ui.ctx(), id)),
-        )
-        .on_hover_text("Application menu · F10");
+    let button = ui.add(
+        ActionButton::new(Icon::Menu, "Application menu")
+            .tab()
+            .compact()
+            .tooltip("Application menu · F10")
+            .selected(egui::Popup::is_id_open(ui.ctx(), id)),
+    );
     let f10 = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F10));
     let direct = id.with("category");
     if button.clicked() || f10 {

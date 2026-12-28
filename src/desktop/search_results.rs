@@ -177,8 +177,10 @@ fn controls(ui: &mut egui::Ui, selected: Option<usize>, count: usize) -> Option<
             (false, Icon::Right, "Next match", "Next match • Enter"),
         ] {
             if ui
-                .add_enabled(count > 0, ActionButton::new(icon, label).compact())
-                .on_hover_text(hint)
+                .add_enabled(
+                    count > 0,
+                    ActionButton::new(icon, label).compact().tooltip(hint),
+                )
                 .clicked()
             {
                 step = Some(back);

@@ -273,9 +273,9 @@ impl Library {
                         self.prompt.is_none(),
                         ActionButton::new(Icon::Star, "Favorite")
                             .compact()
+                            .tooltip("Show first in Tools → Automations")
                             .selected(item.favorite),
                     )
-                    .on_hover_text("Show first in Tools → Automations")
                     .clicked();
                 ui.add_enabled(
                     self.prompt.is_none(),
@@ -291,8 +291,7 @@ impl Library {
                     .family(ui::semibold()),
             )
             .truncate(),
-        )
-        .on_hover_text(&item.flow.name);
+        );
         if favorite {
             self.catalog.favorite(id)?;
             return Ok(None);

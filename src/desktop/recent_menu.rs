@@ -87,6 +87,7 @@ pub(super) fn submenu(
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
         )
         .show(ui, &response, |ui| {
+            ui::menu_spacing(ui);
             let width = ui::menu_width(ui, recent.iter().map(|entry| (entry.label.as_str(), None)))
                 .min(420.);
             if recent.is_empty() {
@@ -100,8 +101,11 @@ pub(super) fn submenu(
                     .show(ui, |ui| {
                         for entry in recent {
                             if ui
-                                .add(ui::MenuItem::new(Icon::Document, &entry.label).width(width))
-                                .on_hover_text(entry.path.display().to_string())
+                                .add(
+                                    ui::MenuItem::new(Icon::Document, &entry.label)
+                                        .width(width)
+                                        .tooltip(&entry.path.display().to_string()),
+                                )
                                 .clicked()
                             {
                                 action = Some(Action::Recent(entry.path.clone()));
@@ -229,6 +233,36 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ]
+    }
+
+    #[test]
+    fn file_menu_and_recent_submenu_keep_rows_close_without_shrinking_targets() {
+        let original = theme::density();
+        for (density, height, gap) in [
+            (theme::Density::Compact, 27., 2.),
+            (theme::Density::Comfortable, 44., 4.),
+        ] {
+            let ctx = egui::Context::default();
+            ui::install_theme(&ctx);
+            theme::set_density(density);
+            ctx.enable_accesskit();
+            let recent = items(vec!["One.pdf".into(), "Two.pdf".into()]);
+            let frame = |events| menu_frame(&ctx, false, &recent, events).0;
+            let file = bounds(&frame(vec![]), "File").center();
+            frame(pointer(file, true));
+            frame(pointer(file, false));
+            let output = frame(vec![]);
+            let open_recent = bounds(&output, "Open Recent").center();
+            frame(vec![egui::Event::PointerMoved(open_recent)]);
+            let output = frame(vec![]);
+            for (a, b) in [("New Blank PDF", "Open…"), ("One.pdf", "Two.pdf")] {
+                let first = bounds(&output, a);
+                let second = bounds(&output, b);
+                assert_eq!(first.height(), height, "{a}");
+                assert_eq!(second.top() - first.bottom(), gap, "gap after {a}");
+            }
+        }
+        theme::set_density(original);
     }
 
     #[test]

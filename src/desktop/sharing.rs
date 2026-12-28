@@ -55,6 +55,7 @@ impl Viewer {
                 let ready = idle && !needs_save && !editing;
                 let width = ui::menu_width(ui, [("Prepare for sharing…", None)]).max(250.);
                 ui.set_width(width);
+                ui::menu_spacing(ui);
                 let (hint, color) = if self.saving_tab == Some(tab.id) {
                     ("Saving PDF…", theme::accent())
                 } else if field {
@@ -77,8 +78,7 @@ impl Viewer {
                     );
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.;
-                        ui.add(egui::Label::new(RichText::new(tab.name()).strong()).truncate())
-                            .on_hover_text(tab.path.display().to_string());
+                        ui::document_name(ui, &tab.name(), &tab.path);
                         ui.label(RichText::new(hint).size(11.5).color(color));
                     });
                 });

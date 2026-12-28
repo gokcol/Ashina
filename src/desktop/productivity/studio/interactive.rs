@@ -249,8 +249,7 @@ impl State {
             variables(ui, p);
         }
         if !self.busy && !self.message.is_empty() {
-            ui.add(egui::Label::new(&self.message).truncate())
-                .on_hover_text(&self.message);
+            ui.add(egui::Label::new(&self.message).truncate());
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -320,8 +319,7 @@ fn variables(ui: &mut egui::Ui, p: &Inspector) {
                     ui.add(
                         egui::Label::new(RichText::new(name).monospace().color(theme::accent()))
                             .truncate(),
-                    )
-                    .on_hover_text(name);
+                    );
                     ui.add(egui::Label::new(value).wrap());
                 }
                 if let Some(line) = &pause.last_log {

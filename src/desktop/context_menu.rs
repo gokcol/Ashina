@@ -313,7 +313,7 @@ fn action_icon(action: &str, label: &str) -> Icon {
 fn menu_layout(ui: &mut egui::Ui, width: f32) {
     ui.set_width(width);
     ui.spacing_mut().interact_size.y = 24.;
-    ui.spacing_mut().item_spacing.y = 2.;
+    ui::menu_spacing(ui);
     ui.spacing_mut().button_padding = vec2(6., 2.);
 }
 fn submenu(action: &str) -> Option<(&'static str, Icon)> {
@@ -353,12 +353,14 @@ fn highlight_row(ui: &mut egui::Ui, item: &Item, width: f32, menu: &Menu, state:
             let cell = vec2(20., 27.);
             let label = ui.add(
                 ui::MenuItem::new(Icon::Highlight, item.label)
+                    .tooltip(&format!(
+                        "{} · {}",
+                        item.label,
+                        ui::shortcut_label(shortcut("highlight").unwrap())
+                    ))
                     .width(width - cell.x * (HIGHLIGHT_COLORS.len() + 1) as f32),
             );
-            if label
-                .on_hover_text(ui::shortcut_label(shortcut("highlight").unwrap()))
-                .clicked()
-            {
+            if label.clicked() {
                 state.command = Some(("highlight", menu.clone()));
                 ui.close();
             }

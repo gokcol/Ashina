@@ -804,12 +804,12 @@ impl Viewer {
                                 editable,
                                 ActionButton::new(icon(kind), kind.label())
                                     .compact()
+                                    .tooltip(&format!(
+                                        "{} · drag on the page, or click to place it",
+                                        kind.label()
+                                    ))
                                     .selected(selected),
                             )
-                            .on_hover_text(format!(
-                                "{} · drag on the page, or click to place it",
-                                kind.label()
-                            ))
                             .clicked()
                         {
                             self.forms.tool = (!selected).then_some(kind);

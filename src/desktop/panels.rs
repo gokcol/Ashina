@@ -151,11 +151,14 @@ impl Side {
                 "inspector",
             ),
         };
-        let shortcut = ui::shortcut_label(command::shortcut(command).unwrap());
         if !self.floating(ui.ctx()) {
             return ui
-                .add(ActionButton::new(icon, label).compact().selected(visible))
-                .on_hover_text(format!("{name} · {shortcut}"))
+                .add(
+                    ActionButton::new(icon, label)
+                        .compact()
+                        .tooltip(&ui::command_hint(name, command))
+                        .selected(visible),
+                )
                 .clicked();
         }
         let Some((glyph, title)) = content() else {
@@ -172,9 +175,9 @@ impl Side {
         ui.add(
             ActionButton::new(glyph, &label)
                 .panel_toggle(self)
+                .tooltip(&ui::command_hint(&label, command))
                 .selected(visible),
         )
-        .on_hover_text(shortcut)
         .clicked()
     }
 
@@ -182,7 +185,6 @@ impl Side {
         let label = format!("Float {}", self.label());
         if ui
             .add(ActionButton::new(Icon::Unpin, &label).compact())
-            .on_hover_text(label)
             .clicked()
         {
             layout(ui.ctx(), |l| self.placement(l).floating = true);
@@ -344,7 +346,6 @@ pub(super) fn heading(ui: &mut Ui, text: &str) {
 pub(super) fn closable_heading(ui: &mut Ui, text: &str, close: &str) -> bool {
     header(ui, text, |ui| {
         ui.add(ActionButton::new(Icon::Close, close).compact())
-            .on_hover_text(close)
             .clicked()
     })
 }

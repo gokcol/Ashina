@@ -138,7 +138,9 @@ fn workflow_message(
         |ui| {
             ui.set_width(width);
             let heading = ui.add(
-                egui::Label::new(RichText::new(title).font(font).color(theme::ink())).truncate(),
+                egui::Label::new(RichText::new(title).font(font).color(theme::ink()))
+                    .truncate()
+                    .show_tooltip_when_elided(false),
             );
             let detail =
                 ui.painter()
@@ -146,7 +148,10 @@ fn workflow_message(
             if detail.size().x <= ui.available_width() {
                 ui.label(detail);
             } else {
-                heading.on_hover_text(hint);
+                heading.on_hover_ui(|ui| {
+                    ui.strong(title);
+                    ui.label(hint);
+                });
             }
         },
     );

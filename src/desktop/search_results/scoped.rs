@@ -347,9 +347,7 @@ impl Search {
                             .layout(egui::Layout::right_to_left(egui::Align::Center)),
                     );
                     heading.small(hits.len().to_string());
-                    heading
-                        .add(egui::Label::new(RichText::new(tab.name()).strong()).truncate())
-                        .on_hover_text(tab.path.display().to_string());
+                    ui::document_name(&mut heading, &tab.name(), &tab.path);
                 }
                 let top = y + header;
                 let first = ((viewport.top() - top) / row_height).floor().max(0.) as usize;

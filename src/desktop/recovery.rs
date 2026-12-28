@@ -579,8 +579,7 @@ impl Viewer {
                                         );
                                         ui.label(RichText::new(snapshot_details(entry)).small().color(theme::muted()));
                                         if let Some(folder) = entry.metadata.original.parent().filter(|p| !p.as_os_str().is_empty()) {
-                                            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small().color(theme::muted())).truncate())
-                                                .on_hover_text(folder.display().to_string());
+                                            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small().color(theme::muted())).truncate());
                                         }
                                         let shown = self.recovery.preview.as_ref().filter(|(path, _)| path == &entry.file);
                                         if let Some((_, result)) = shown {

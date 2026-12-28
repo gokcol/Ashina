@@ -62,15 +62,11 @@ fn row(ui: &mut egui::Ui, finding: &Finding) -> Option<usize> {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let label = egui::Label::new(&finding.message).truncate();
                 if let Some(page) = finding.page {
-                    if ui
-                        .add(label.sense(egui::Sense::click()))
-                        .on_hover_text(&finding.message)
-                        .clicked()
-                    {
+                    if ui.add(label.sense(egui::Sense::click())).clicked() {
                         jump = Some(page);
                     }
                 } else {
-                    ui.add(label).on_hover_text(&finding.message);
+                    ui.add(label);
                 }
             });
         });

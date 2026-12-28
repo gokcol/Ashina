@@ -491,8 +491,7 @@ fn columns(ui: &mut egui::Ui, row: Option<&Row>, max: usize) {
                 |ui| {
                     ui.set_width(name);
                     ui.spacing_mut().item_spacing.y = 2.;
-                    ui.add(egui::Label::new(RichText::new(&row.name).strong()).truncate())
-                        .on_hover_text(row.path.display().to_string());
+                    ui::document_name(ui, &row.name, &row.path);
                     ui.horizontal(|ui| {
                         ui.allocate_ui_with_layout(
                             vec2(58., 15.),
