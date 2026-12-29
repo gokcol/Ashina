@@ -8,6 +8,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def read_changelog():
+    # The bundled JSON is UTF-8 even when Windows defaults to a legacy code page.
+    return json.loads((ROOT / "changelog.json").read_text(encoding="utf-8"))
+
+
 def render(changelog, version):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("Use a release version such as 2.4.3")
@@ -31,7 +36,7 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args()
-    github, store = render(json.loads((ROOT / "changelog.json").read_text()), args.version)
+    github, store = render(read_changelog(), args.version)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "github-release.md").write_text(github, encoding="utf-8")
     (args.out_dir / "release-notes.txt").write_text(store, encoding="utf-8")
