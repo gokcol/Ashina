@@ -6,7 +6,7 @@ use mypdf_milestone0::annotations::{Annotation, Kind, Markup};
 #[derive(Default)]
 pub(in crate::desktop) struct State {
     menu: Option<Menu>,
-    popup_anchor: Option<Rect>,
+    popup_anchor: Option<PageAnchor>,
     command: Option<(&'static str, Menu)>,
     pub(in crate::desktop) clear_selection: Option<u64>,
     pub cancel_text: bool,
@@ -18,6 +18,12 @@ pub(in crate::desktop) struct State {
     pub(in crate::desktop) bookmark: Option<navigation_editor::SelectionBookmark>,
     pub(in crate::desktop) select_after_text: Option<(u64, usize, [f32; 2])>,
     pub(in crate::desktop) area_after_table: Option<(u64, usize, [f32; 4])>,
+}
+
+#[derive(Clone, Copy)]
+struct PageAnchor {
+    bounds: Rect,
+    handles: Option<[egui::Pos2; 2]>,
 }
 
 #[derive(Clone)]
@@ -1318,7 +1324,10 @@ pub(in crate::desktop) fn page_menu(
                 target = Target::SelectedText(word);
             }
             state.context.highlight_draft = None;
-            state.context.popup_anchor = hold.map(|p| Rect::from_center_size(p, vec2(40., 40.)));
+            state.context.popup_anchor = hold.map(|p| PageAnchor {
+                bounds: Rect::from_center_size(p, vec2(40., 40.)),
+                handles: None,
+            });
             state.context.menu = Some(Menu {
                 key,
                 point: [p.x, p.y],
@@ -1347,8 +1356,6 @@ pub(in crate::desktop) fn page_menu(
             editor.selection_handles =
                 text_selection::Handles::paint(ui, tab, selected, rect, scale);
             if open.is_some() {
-                // A right-click and a long press share the same grid and
-                // placement, clear of both handles even after release.
                 let bands = selected.rects(tab);
                 let mut bounds = Rect::NOTHING;
                 for [l, t, r, b] in bands {
@@ -1357,7 +1364,10 @@ pub(in crate::desktop) fn page_menu(
                         rect.min + vec2(r, b) * scale,
                     ));
                 }
-                state.context.popup_anchor = Some(bounds.expand(24.).intersect(ctx.content_rect()));
+                state.context.popup_anchor = Some(PageAnchor {
+                    bounds: bounds.intersect(ctx.content_rect()),
+                    handles: editor.selection_handles.map(|h| h.centers),
+                });
             }
         }
         if (touch.resizing_selection && open.is_none())
@@ -1435,7 +1445,7 @@ fn show_page_popup(
     let popup = egui::Popup::new(
         id,
         ctx.clone(),
-        anchor.unwrap_or(Rect::NOTHING),
+        anchor.map_or(Rect::NOTHING, |a| a.bounds),
         ui.layer_id(),
     )
     .kind(egui::PopupKind::Menu)
@@ -1450,8 +1460,27 @@ fn show_page_popup(
     .style(egui::containers::menu::menu_style)
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
     .open_memory(open);
-    let popup = if anchor.is_some() {
-        popup.align(egui::RectAlign::TOP).gap(8.)
+    let popup = if let Some(anchor) = anchor {
+        let popup = popup.align(egui::RectAlign::TOP).gap(8.);
+        if let Some(centers) = anchor.handles {
+            // A wide selection often leaves both handles beside the popup.
+            // Reserve extra clearance only when a finger target would overlap.
+            let popup = popup.gap(12.);
+            if popup.get_popup_rect().is_some_and(|rect| {
+                ctx.content_rect().contains_rect(rect)
+                    && centers
+                        .into_iter()
+                        .all(|p| rect.distance_to_pos(p) >= text_selection::Handles::TOUCH_RADIUS)
+            }) {
+                popup
+            } else {
+                popup
+                    .anchor(anchor.bounds.expand(24.).intersect(ctx.content_rect()))
+                    .gap(8.)
+            }
+        } else {
+            popup
+        }
     } else if selected {
         popup.at_pointer_fixed().gap(10.)
     } else {
@@ -4104,6 +4133,42 @@ mod tests {
         assert_eq!(app.editor.mode, editing::Mode::Annotate);
         session.undo();
         assert!(session.annotations.is_empty());
+    }
+
+    #[test]
+    fn read_popup_hugs_wide_selections_and_clears_short_selection_handles() {
+        for (width, top) in [(360., 120.), (360., 420.), (60., 120.), (60., 420.)] {
+            let (mut app, ctx) = fixture();
+            app.editor.mode = editing::Mode::Read;
+            passage(&mut app);
+            let text = Arc::make_mut(app.tabs[0].text[0].as_mut().unwrap());
+            text.glyphs.truncate(10);
+            for (i, glyph) in text.glyphs.iter_mut().enumerate() {
+                let x = 250. - width / 2. + i as f32 * width / 10.;
+                glyph.rect = [x, top - 20., x + width / 10., top - 8.];
+            }
+            app.editor.text_selection = text_selection::TextSelection::all(&app.tabs[0], 0);
+            frame(&mut app, &ctx, vec![]);
+            click(
+                &mut app,
+                &ctx,
+                pos2(270., top + 6.),
+                egui::PointerButton::Secondary,
+            );
+            frame(&mut app, &ctx, vec![]);
+            let id = egui::Id::new((app.tabs[0].id, 0_usize, "contextual_page_menu"));
+            let popup = ctx.read_response(id).unwrap().rect;
+            let gap = if top < 200. {
+                popup.top() - (top + 12.)
+            } else {
+                top - popup.bottom()
+            };
+            let expected = if width > popup.width() { 12. } else { 32. };
+            assert!((gap - expected).abs() < 1., "{width} at {top}: {popup:?}");
+            for center in app.editor.selection_handles.unwrap().centers {
+                assert!(popup.distance_to_pos(center) >= text_selection::Handles::TOUCH_RADIUS);
+            }
+        }
     }
 
     #[test]
