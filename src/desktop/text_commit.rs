@@ -275,6 +275,41 @@ mod tests {
     }
 
     #[test]
+    fn clipped_edit_previews_keep_the_full_pixel_grid_at_page_edges() {
+        let bytes = edit_benchmark::load_pdf::report(1, 128);
+        let renderer = viewer::PageRenderer::new(&bytes).unwrap();
+        for scale in [0.733, 1.25, 3.062] {
+            let ([w, h], pixels) = renderer.render(0, scale).unwrap();
+            for bounds in [
+                [-5., -1., 182., 88.], // Includes the text at the top.
+                [0., 268., 177.1, 488.2],
+                [214.4, 212.7, 401., 505.],
+                [31., 25., 395., 480.], // Large enough to keep the whole bitmap.
+            ] {
+                let ([left, top, right, bottom], patch) =
+                    renderer.render_region(0, scale, bounds).unwrap();
+                let x = (left * w as f32 / 400.).round() as usize;
+                let y = (top * h as f32 / 500.).round() as usize;
+                assert_eq!(
+                    x + patch.width(),
+                    (right * w as f32 / 400.).round() as usize
+                );
+                assert_eq!(
+                    y + patch.height(),
+                    (bottom * h as f32 / 500.).round() as usize
+                );
+                for (i, row) in patch.as_raw().chunks_exact(patch.width() * 4).enumerate() {
+                    let start = ((y + i) * w + x) * 4;
+                    assert!(
+                        row == &pixels[start..start + row.len()],
+                        "{scale} {bounds:?} row {i}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn zoomed_multiline_patch_matches_full_page_pixels() {
         let bytes = edit_benchmark::load_pdf::report(1, 128);
         let renderer = viewer::PageRenderer::new(&bytes).unwrap();

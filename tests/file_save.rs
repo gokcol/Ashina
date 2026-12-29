@@ -1,5 +1,56 @@
 use mypdf_milestone0::{convert, file_save};
 
+/// Probe an explicitly selected local sync or network folder with blank pages.
+/// Never enumerate its contents or use an existing document as a test input.
+#[test]
+#[ignore = "set ASHINA_TEST_SAVE_ROOT to an existing folder on the mounted drive"]
+fn mounted_folder_save_reopen_and_conflict() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::{env, fs, path::PathBuf};
+    let root = PathBuf::from(env::var_os("ASHINA_TEST_SAVE_ROOT").context("Missing save root")?);
+    ensure!(
+        root.is_absolute() && root.is_dir(),
+        "Expected an absolute directory"
+    );
+    let first = convert::blank(400., 600.)?;
+    let edited = convert::blank(450., 600.)?;
+    let external = convert::blank(475., 600.)?;
+    let dir = tempfile::Builder::new()
+        .prefix("Ashina-save-check-")
+        .tempdir_in(root)?
+        .keep();
+    let path = dir.join("Blank test.pdf");
+    let copy = dir.join("Blank test copy.pdf");
+    let result = (|| -> anyhow::Result<()> {
+        let original = file_save::write(&path, &first, None)?;
+        let baseline = file_save::write(&path, &edited, Some(original))?;
+        let reopened = fs::read(&path)?;
+        ensure!(reopened == edited);
+        ensure!(
+            mypdf_milestone0::annotations::page_geometry(&reopened)?[0].0 == [0., 0., 450., 600.]
+        );
+        // A second save changes the destination while an older tab is open.
+        file_save::write(&path, &external, Some(baseline))?;
+        ensure!(file_save::write(&path, &first, Some(baseline)).is_err());
+        ensure!(fs::read(&path)? == external);
+        file_save::write(&copy, &first, None)?;
+        ensure!(file_save::write(&copy, &edited, None).is_err());
+        ensure!(fs::read(&copy)? == first);
+        Ok(())
+    })();
+    // No recursive deletion. Only remove our own generated files and an empty directory.
+    for file in [&path, &copy] {
+        if file.try_exists()? {
+            ensure!(fs::symlink_metadata(file)?.is_file());
+            let bytes = fs::read(file)?;
+            ensure!(bytes == first || bytes == edited || bytes == external);
+            fs::remove_file(file)?;
+        }
+    }
+    fs::remove_dir(dir)?;
+    result
+}
+
 #[test]
 fn repeated_atomic_saves_and_save_as_replace_only_expected_version() {
     let root = tempfile::tempdir().unwrap();

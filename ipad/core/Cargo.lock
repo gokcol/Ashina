@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "mypdf-milestone0"
-version = "4.0.3"
+version = "4.0.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3744,6 +3744,7 @@ dependencies = [
  "rpassword",
  "rsa",
  "rustybuzz",
+ "same-file",
  "security-framework",
  "security-framework-sys",
  "serde",

@@ -121,18 +121,20 @@ impl RestoredPdf {
 struct Tracking {
     revision: u64,
     changed: Instant,
-    first: Instant,
+    deadline: Instant,
     writing: Option<u64>,
     written: Option<u64>,
     error: Option<String>,
 }
 
 impl Tracking {
+    const MAX_DELAY: Duration = Duration::from_secs(30);
+
     fn new(revision: u64, now: Instant) -> Self {
         Self {
             revision,
             changed: now,
-            first: now,
+            deadline: now + Self::MAX_DELAY,
             writing: None,
             written: None,
             error: None,
@@ -143,14 +145,26 @@ impl Tracking {
         if self.revision != revision {
             // Idle time after a completed snapshot isn't time spent editing.
             if self.written == Some(self.revision) {
-                self.first = now;
+                self.deadline = now + Self::MAX_DELAY;
             }
             self.revision = revision;
             self.changed = now;
         }
-        (self.written != Some(revision)).then(|| {
-            (self.changed + Duration::from_secs(5)).min(self.first + Duration::from_secs(30))
-        })
+        (self.written != Some(revision))
+            .then(|| (self.changed + Duration::from_secs(5)).min(self.deadline))
+    }
+
+    fn completed(&mut self, revision: u64, current: u64, now: Instant) {
+        // Undo can return to a previously autosaved revision while its replacement
+        // is still in flight. Restore that copy without another debounce delay.
+        self.observe(current, now);
+        self.deadline = if revision != current && self.written == Some(current) {
+            now
+        } else {
+            now + Self::MAX_DELAY
+        };
+        self.written = Some(revision);
+        self.error = None;
     }
 }
 
@@ -414,7 +428,7 @@ impl Recovery {
         } else if self
             .tracking
             .get(&id)
-            .is_some_and(|t| t.written == Some(revision))
+            .is_some_and(|t| t.written == Some(revision) && t.writing.is_none())
         {
             "Recovery copy saved"
         } else {
@@ -456,21 +470,29 @@ impl Viewer {
                         && t.writing == Some(revision)
                     {
                         t.writing = None;
-                        t.first = Instant::now();
+                        let now = Instant::now();
+                        let tab = self.tabs.iter().find(|tab| tab.id == id);
                         match result {
                             Ok(()) => {
-                                t.written = Some(revision);
-                                t.error = None;
-                                if let Some(e) = self.recovery.origins.remove(&id) {
+                                let current = tab
+                                    .and_then(|tab| tab.session.as_ref())
+                                    .map_or(revision, |s| s.revision());
+                                t.completed(revision, current, now);
+                                // A restored tab may already have been undone to
+                                // the original copy. Keep it until caught up.
+                                if current == revision
+                                    && let Some(e) = self.recovery.origins.remove(&id)
+                                {
                                     let _ = self.recovery.tx.send(Command::Remove(e));
                                 }
                             }
                             Err(e) => {
-                                t.changed = Instant::now() + Duration::from_secs(25);
-                                let name = self
-                                    .tabs
-                                    .iter()
-                                    .find(|tab| tab.id == id)
+                                // A late failure can follow a successful rename.
+                                // Don't assume the previous revision is still on disk.
+                                t.written = None;
+                                t.deadline = now + Tracking::MAX_DELAY;
+                                t.changed = now + Duration::from_secs(25);
+                                let name = tab
                                     .and_then(|tab| tab.path.file_name())
                                     .unwrap_or_default()
                                     .to_string_lossy();
@@ -1207,6 +1229,44 @@ mod tests {
         events.send(Event::Written(id, revision, Ok(()))).unwrap();
         app.recovery_tick(&ctx);
         assert_eq!(app.recovery.label(id, revision), "Recovery copy saved");
+
+        // This time Undo returns to an unsaved revision which still has
+        // a recovery copy. A later write may overwrite it while we wait.
+        for success in [true, false] {
+            let session = app.tabs[0].session.as_mut().unwrap();
+            session.commit(vec![]).unwrap();
+            let newer = session.revision();
+            app.recovery_tick(&ctx);
+            app.recovery.tracking.get_mut(&id).unwrap().deadline = Instant::now();
+            app.recovery_tick(&ctx);
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Write { revision: rev, .. }) if rev == newer
+            ));
+            app.tabs[0].session.as_mut().unwrap().undo();
+            app.recovery_tick(&ctx);
+            assert_eq!(app.recovery.label(id, revision), "Unsaved changes");
+            let result = if success {
+                Ok(())
+            } else {
+                Err("disk full".into())
+            };
+            events.send(Event::Written(id, newer, result)).unwrap();
+            app.recovery_tick(&ctx);
+            if !success {
+                assert_eq!(app.recovery.label(id, revision), "Autosave needs attention");
+                assert!(commands.try_recv().is_err());
+                app.recovery.tracking.get_mut(&id).unwrap().deadline = Instant::now();
+                app.recovery_tick(&ctx);
+            }
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Write { revision: rev, .. }) if rev == revision
+            ));
+            events.send(Event::Written(id, revision, Ok(()))).unwrap();
+            app.recovery_tick(&ctx);
+            assert_eq!(app.recovery.label(id, revision), "Recovery copy saved");
+        }
     }
 
     #[test]
@@ -1261,7 +1321,7 @@ mod tests {
         assert_eq!(app.recovery.label(b, 0), "Autosave needs attention");
         assert!(app.recovery.issue(Some(a)).unwrap().contains("disk full"));
         assert!(commands.try_recv().is_err());
-        app.recovery.tracking.get_mut(&b).unwrap().first = Instant::now() - Duration::from_secs(31);
+        app.recovery.tracking.get_mut(&b).unwrap().deadline = Instant::now();
         app.recovery_tick(&ctx);
         assert!(matches!(commands.try_recv(), Ok(Command::Write{id,..}) if id == b));
         events.send(Event::Written(b, 0, Ok(()))).unwrap();

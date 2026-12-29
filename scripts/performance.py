@@ -143,26 +143,37 @@ FRAME_COUNTS = {
     for action, count in (("scroll", 64), ("tabs", 72), ("typing", 64), ("drag", 64))
     for stage in ("ui", "gpu_done", "interval")
 }
+MENU_COUNTS = dict(FRAME_COUNTS, menu_ui_us=48, menu_gpu_done_us=48)
 
 
-def frame_p95(output):
+def frame_p95(output, *, menus=False, stalls=None):
     """Accept only complete scripted window runs, never a partial or manual trace."""
+    counts = MENU_COUNTS if menus else FRAME_COUNTS
     result = {}
+    slow = {}
     for line in output.splitlines():
         if not re.match(r"^\w+_us n=", line):
             continue
         name, *raw = line.split()
-        if name in result or name not in FRAME_COUNTS:
+        if name in result or name not in counts:
             raise ValueError(f"Unexpected frame series {name}")
         row = {k: int(v) for k, v in (item.split("=") for item in raw)}
-        if (row.get("n") != FRAME_COUNTS[name] or
+        if (len(row) != len(raw) or row.get("n") != counts[name] or
                 not {"p50", "p95", "p99", "max"} <= row.keys() or
                 not 0 < row["p50"] <= row["p95"] <= row["p99"] <= row["max"] or
                 not 0 <= row.get("over_60hz_budget", 0) <= row["n"]):
             raise ValueError(f"Inconsistent samples for {name}")
+        if menus:
+            total = row.get("over_50ms", -1)
+            if (not 0 <= total <= row.get("over_60hz_budget", -1) or
+                    (row["max"] > 50_000) != (total > 0)):
+                raise ValueError(f"Inconsistent stall count for {name}")
+            slow[name] = total
         result[name] = row["p95"]
-    if result.keys() != FRAME_COUNTS.keys():
+    if result.keys() != counts.keys():
         raise ValueError("Incomplete window benchmark")
+    if stalls is not None:
+        stalls.update(slow)
     return result
 
 
@@ -170,6 +181,7 @@ DRAWING_WORKLOAD = "dense_fill_interaction_cost"
 DRAWING_FIELDS = {"selection_us", "paint_paths_us"}
 SCAN_WORKLOAD = "thousand_distinct_scans"
 FRAME_WORKLOAD = "desktop_frames_p95"
+MENU_WORKLOAD = "desktop_frames_with_menus_p95"
 MEMORY_WORKLOAD = "desktop_memory_15_documents"
 MEMORY_FIELDS = {"home_bytes", "three_bytes", "loaded_bytes", "idle_bytes",
                  "closed_bytes", "sampled_high_bytes", "raster_bytes", "resume_us"}
@@ -205,6 +217,8 @@ def compare(pairs, *, workload="cpu"):
     fields = pairs[0]["base"].keys()
     if workload == FRAME_WORKLOAD:
         expected = FRAME_COUNTS.keys()
+    elif workload == MENU_WORKLOAD:
+        expected = MENU_COUNTS.keys()
     elif workload == MEMORY_WORKLOAD:
         expected = MEMORY_FIELDS
     elif workload == DRAWING_WORKLOAD:
@@ -281,37 +295,53 @@ def memory_pairs(programs, count, host):
     return pairs
 
 
-def window_pairs(programs, count, *, graphics=None, host=None):
+def window_pairs(programs, count, *, graphics=None, host=None, menus=False):
     pairs = []
     adapter = None
+    # Keep rare stalls separate from the p95 regression threshold. Zero is a
+    # good result here, and a single spike cannot reliably establish a trend.
+    stalls = {"base": [], "candidate": []}
     for i in range(count):
         pair = {}
         for key in (("candidate", "base") if i % 2 else ("base", "candidate")):
             command = [str(programs[key]), "--scripted"]
+            if menus:
+                command.append("--menus")
             if graphics:
                 if key == "base":
                     command += ["--default-queue", "--full-backdrop"]
                 elif graphics == "queue":
                     command += ["--full-backdrop"]
             output = subprocess.check_output(command, text=True, encoding="utf-8", timeout=90)
-            if graphics:
+            if graphics or menus:
                 # An older binary can ignore flags and produce a false comparison.
                 config = re.findall(r"^arch=(\w+) requested_queue=(\S+)$", output, re.M)
                 device = re.findall(r"^backend=(\w+) device_type=(\w+)$", output, re.M)
                 requested = "None" if key == "base" else "Some(1)"
-                if len(config) != 1 or config[0][1] != requested or len(device) != 1:
+                if len(config) != 1 or len(device) != 1 or (graphics and config[0][1] != requested):
                     raise ValueError("Missing or incorrect graphics configuration")
                 current = dict(arch=config[0][0], backend=device[0][0], device_type=device[0][1])
+                if menus:
+                    backdrop = re.findall(r"^software_backdrop=(true|false)$", output, re.M)
+                    if len(backdrop) != 1:
+                        raise ValueError("Missing or incorrect rendering path")
+                    current.update(requested_queue=config[0][1], software_backdrop=backdrop[0] == "true")
                 if adapter and adapter != current:
-                    raise ValueError("Graphics adapter or executable architecture changed")
+                    raise ValueError("Graphics settings, adapter or executable architecture changed")
                 adapter = current
+            if graphics:
                 clipped = key == "candidate" and graphics == "combined" and adapter["device_type"] == "Cpu"
                 if re.findall(r"^software_backdrop=(\w+)$", output, re.M) != [str(clipped).lower()]:
                     raise ValueError("Unexpected software rendering path")
-            pair[key] = frame_p95(output)
+            slow = {}
+            pair[key] = frame_p95(output, menus=menus, stalls=slow)
+            if menus:
+                stalls[key].append(slow)
         pairs.append(pair)
     if host is not None and adapter:
         host.update(adapter)
+        if menus:
+            host["over_50ms"] = stalls
     return pairs
 
 
@@ -321,6 +351,8 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path, help="New JSON results file")
     parser.add_argument("--pairs", type=int, default=7)
+    parser.add_argument("--menus", action="store_true",
+                        help="Include 48 Read mode menu openings and count stalls with --windowed")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--windowed", action="store_true",
                       help="Compare two prebuilt desktop_frames executables on a visible desktop")
@@ -331,6 +363,8 @@ def main():
     mode.add_argument("--windows-graphics", choices=["queue", "combined"],
                       help="Compare Windows graphics settings with one desktop_frames executable")
     args = parser.parse_args()
+    if args.menus and not args.windowed:
+        parser.error("--menus requires --windowed")
     if args.pairs < 5 or args.output.exists():
         parser.error("Use at least 5 pairs and a new output path")
     if args.windows_graphics:
@@ -365,9 +399,11 @@ def main():
     if args.windowed:
         if not all(path.is_file() for path in roots.values()):
             parser.error("Supply two desktop_frames executables for --windowed")
-        host = dict(os=platform.system(), arch=platform.machine(), counts=FRAME_COUNTS)
+        host = dict(os=platform.system(), arch=platform.machine(),
+                    counts=MENU_COUNTS if args.menus else FRAME_COUNTS)
         return report(args.output, host, {k: v.name for k, v in roots.items()},
-                      window_pairs(roots, args.pairs), workload=FRAME_WORKLOAD)
+                      window_pairs(roots, args.pairs, menus=args.menus, host=host),
+                      workload=MENU_WORKLOAD if args.menus else FRAME_WORKLOAD)
     for path in ("src/desktop/edit_benchmark.rs", "tests/support/load_pdf.rs", "tests/automation_load.rs"):
         if (roots["base"]/path).read_bytes() != (roots["candidate"]/path).read_bytes():
             parser.error(f"Different workloads in {path}. Apply the same test harness to both trees.")

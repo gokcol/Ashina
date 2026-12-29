@@ -1696,20 +1696,18 @@ pub fn load(doc: &Document) -> Vec<Annotation> {
 }
 pub(crate) fn remove_managed(doc: &mut Document) -> Result<()> {
     for (_, page) in doc.get_pages() {
-        let values = doc
+        let Ok(values) = doc
             .get_dictionary(page)?
-            .get(b"Annots")
-            .ok()
-            .and_then(|o| match o {
-                Object::Reference(id) => doc.get_object(*id).ok(),
-                _ => Some(o),
-            })
-            .and_then(|o| o.as_array().ok())
-            .cloned()
-            .unwrap_or_default();
-        let threads = crate::review_pdf::Threads::new(doc, &values);
+            .get_deref(b"Annots", doc)
+            .and_then(Object::as_array)
+        else {
+            // Leave unreadable lists untouched. Adding an annotation on this
+            // page still requires a readable list in page_annotations_mut.
+            continue;
+        };
+        let threads = crate::review_pdf::Threads::new(doc, values);
         let mut remove = std::collections::HashSet::new();
-        for value in &values {
+        for value in values {
             if let Ok(id) = value.as_reference()
                 && let Some((_, children)) = managed(doc, value, &threads)
             {
@@ -1717,14 +1715,20 @@ pub(crate) fn remove_managed(doc: &mut Document) -> Result<()> {
                 remove.insert(id);
             }
         }
+        if remove.is_empty() && values.iter().all(|v| matches!(v, Object::Reference(_))) {
+            continue;
+        }
         let keep: Vec<_> = values
-            .into_iter()
+            .iter()
             .filter(|v| match v {
                 Object::Reference(id) => !remove.contains(id),
                 _ => decoded(doc, v).is_none(),
             })
+            .cloned()
             .collect();
-        if !keep.is_empty() {
+        if keep.len() == values.len() {
+            continue;
+        } else if !keep.is_empty() {
             doc.get_dictionary_mut(page)?
                 .set("Annots", Object::Array(keep));
         } else {
@@ -1733,6 +1737,25 @@ pub(crate) fn remove_managed(doc: &mut Document) -> Result<()> {
     }
     Ok(())
 }
+
+/// Detach an indirect list only on first write. More marks on the same
+/// page append in place, without copying every preceding annotation again.
+fn page_annotations_mut(doc: &mut Document, page: ObjectId) -> Result<&mut Vec<Object>> {
+    let copy = match doc.get_dictionary(page)?.get(b"Annots") {
+        Ok(Object::Array(_)) => None,
+        Ok(value) => Some(match doc.dereference(value)?.1 {
+            Object::Null => Vec::new(),
+            list => list.as_array()?.clone(),
+        }),
+        Err(_) => Some(Vec::new()),
+    };
+    let page = doc.get_dictionary_mut(page)?;
+    if let Some(list) = copy {
+        page.set("Annots", list);
+    }
+    Ok(page.get_mut(b"Annots")?.as_array_mut()?)
+}
+
 pub fn clean_render_copy(bytes: &[u8], doc: &mut Document) -> Result<Vec<u8>> {
     if load(doc).is_empty() || !inspect(doc).rewritable() {
         return Ok(bytes.to_vec());
@@ -3795,20 +3818,11 @@ fn encode_annotations(
         let digest = crate::identity::fingerprint(&doc.get_object(ap)?.as_stream()?.content);
         d.set("MyPDFApDigest", Object::string_literal(digest));
         let id = doc.add_object(d);
-        let mut list = match doc.get_dictionary(page_id)?.get(b"Annots") {
-            Ok(value) => doc.dereference(value)?.1.as_array()?.clone(),
-            Err(_) => Vec::new(),
-        };
+        let replies = crate::review_pdf::append(&mut doc, page_id, id, pdf_numbers(rect), a);
+        let list = page_annotations_mut(&mut doc, page_id)
+            .context("Cannot read the annotation list on this page. The original is unchanged.")?;
         list.push(Object::Reference(id));
-        list.extend(crate::review_pdf::append(
-            &mut doc,
-            page_id,
-            id,
-            pdf_numbers(rect),
-            a,
-        ));
-        doc.get_dictionary_mut(page_id)?
-            .set("Annots", Object::Array(list));
+        list.extend(replies);
     }
     // Remove superseded managed appearances/fonts so repeated edits do not grow forever.
     crate::content::prune_unreferenced(&mut doc);

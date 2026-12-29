@@ -1280,6 +1280,19 @@ pub(crate) fn render_display_layer<'a>(
     region: Option<[f32; 4]>,
     transparent: bool,
 ) -> epaint::ColorImage {
+    rasterize_layer(page, cache, scale, region, transparent, None)
+}
+
+// A smaller destination clips only the final rasterization. PDF transforms,
+// page clipping and antialiasing still use the original full-size scene.
+fn rasterize_layer<'a>(
+    page: &'a hayro::hayro_syntax::page::Page<'a>,
+    cache: &hayro::RenderCache<'a>,
+    scale: f32,
+    region: Option<[f32; 4]>,
+    transparent: bool,
+    output_limit: Option<[u16; 2]>,
+) -> epaint::ColorImage {
     use hayro::vello_cpu::color::palette::css;
     use hayro::vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
     let (w, h) = page.render_dimensions();
@@ -1298,6 +1311,7 @@ pub(crate) fn render_display_layer<'a>(
         transform,
     );
     ctx.flush();
+    let [width, height] = output_limit.unwrap_or([width, height]);
     let mut image =
         epaint::ColorImage::filled([width.into(), height.into()], epaint::Color32::TRANSPARENT);
     let target =
@@ -1425,20 +1439,26 @@ impl PageRenderer {
         anyhow::ensure!(x < r && y < b, "Empty page region");
         // Render with the page's exact clip and origin. Moving the renderer's
         // origin by even a whole pixel can change antialiasing or interpolation.
-        let full = render_display_layer(
+        let keep_full = (r - x) * (b - y) >= w * h * 0.5;
+        let pixels = rasterize_layer(
             page,
             &hayro::RenderCache::with_images(&self.images),
             scale,
             None,
             false,
+            (!keep_full).then_some([r as u16, b as u16]),
         );
-        if (r - x) * (b - y) >= w * h * 0.5 {
-            return Ok(([0., 0., width, height], full));
+        if keep_full {
+            return Ok(([0., 0., width, height], pixels));
         }
-        let patch = full.region_by_pixels(
-            [x as usize, y as usize],
-            [(r - x) as usize, (b - y) as usize],
-        );
+        let patch = if x == 0. && y == 0. {
+            pixels
+        } else {
+            pixels.region_by_pixels(
+                [x as usize, y as usize],
+                [(r - x) as usize, (b - y) as usize],
+            )
+        };
         Ok(([x * dx, y * dy, r * dx, b * dy], patch))
     }
 }

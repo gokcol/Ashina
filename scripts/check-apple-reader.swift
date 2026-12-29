@@ -19,6 +19,33 @@ func checkReview(_ url: URL, reviewed: Bool) {
     print("\(url.lastPathComponent) passed PDFKit checks for fields, comments and bookmarks")
 }
 
+// Read each incremental revision separately. The fourth file restores the first
+// edit's values, so PDFKit should produce exactly the same pixels for both.
+func checkMixed(_ folder: URL) {
+    var images: [Data] = []
+    for (revision, item, code) in [("source", "A", "AB-123"), ("first", "B", "TR-035"),
+                                   ("second", "C", "DE-456"), ("last", "B", "TR-035")] {
+        let url = folder.appendingPathComponent("mixed-\(revision).pdf")
+        guard let doc = PDFDocument(url: url), doc.pageCount == 2, let page = doc.page(at: 0),
+              let text = page.string,
+              let ctx = CGContext(data: nil, width: 400, height: 500, bitsPerComponent: 8,
+                                  bytesPerRow: 1600, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { fatalError("Could not load \(url.lastPathComponent)") }
+        precondition(text.contains("Item \(item)") && text.contains("İzmir · Grüße"), text)
+        precondition(doc.page(at: 1)?.string?.contains("Item A") == true)
+        precondition(page.annotations.contains { $0.fieldName == "Code" && $0.widgetStringValue == code })
+        precondition(page.annotations.contains { $0.type == "Square" } == (revision != "source"))
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 500))
+        page.draw(with: .mediaBox, to: ctx)
+        ctx.flush()
+        images.append(Data(bytes: ctx.data!, count: 1600 * 500))
+    }
+    precondition(images[0] != images[1] && images[1] != images[2] && images[1] == images[3])
+    print("PDFKit verified all four revisions of the signed text, form and gradient fixture")
+}
+
 func measure(_ bytes: Data) {
     // Match tests/reader_comparison.rs. Include document parsing, discard pass 0.
     for pass in 0..<8 {
@@ -59,6 +86,7 @@ for path in CommandLine.arguments.dropFirst() {
     switch url.lastPathComponent {
     case "signed.pdf": checkReview(url, reviewed: false)
     case "reviewed.pdf": checkReview(url, reviewed: true)
+    case "mixed-source.pdf": checkMixed(url.deletingLastPathComponent())
     case "Ashina-120-pages.pdf": measure(try Data(contentsOf: url))
     default: fatalError("Unexpected test file")
     }

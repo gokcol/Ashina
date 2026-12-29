@@ -13,8 +13,8 @@ const QUIET: Duration = Duration::from_secs(8);
 const SLEEP: Duration = Duration::from_secs(12);
 // Keep more return pages through rapid switching. Once both the workspace
 // and its background tabs are quiet, keep the newest full-quality return
-// page and as many additional small pages as fit in a quarter of the budget.
-const IDLE_RETURN_BYTES: usize = CACHE_BUDGET / 4;
+// page and as many additional small pages as fit in an eighth of the budget.
+const IDLE_RETURN_BYTES: usize = CACHE_BUDGET / 8;
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -117,10 +117,12 @@ impl Viewer {
         if let Some(until) = next_sleep {
             ctx.request_repaint_after(until - now);
         }
-        if slept && self.memory.idle {
-            self.trim_sleeping_rasters(IDLE_RETURN_BYTES);
-        } else if slept {
-            self.trim_sleeping_rasters(CACHE_BUDGET / 2);
+        if slept {
+            self.trim_sleeping_rasters(if self.memory.idle {
+                IDLE_RETURN_BYTES
+            } else {
+                CACHE_BUDGET / 2
+            });
         }
         if let Some(until) = self.memory.deadline {
             if now < until {
@@ -191,6 +193,48 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quiet_tabs_keep_recent_full_pages_within_the_idle_allowance() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let now = Instant::now();
+        let key = RasterKey {
+            page: 0,
+            scale: 200,
+            thumbnail: false,
+        };
+        for i in 0..8 {
+            app.new_blank(&ctx);
+            let tab = &mut app.tabs[i];
+            tab.index_done = true;
+            let texture = ctx.load_texture(
+                "page",
+                egui::ColorImage::filled([2, 2], Color32::WHITE),
+                Default::default(),
+            );
+            tab.rasters.insert(
+                key,
+                Raster {
+                    texture,
+                    used: i as u64,
+                    bytes: 8 * 1024 * 1024,
+                },
+            );
+        }
+        app.prepare_memory(&ctx, now);
+        assert!(app.prepare_memory(&ctx, now + QUIET));
+        app.release_idle_memory(&ctx);
+        app.prepare_memory(&ctx, now + SLEEP);
+        assert!(app.tabs[..5].iter().all(|t| t.rasters.is_empty()));
+        assert!(app.tabs[5..].iter().all(|t| t.rasters.contains_key(&key)));
+        assert_eq!(
+            app.tabs[..7]
+                .iter_mut()
+                .map(Tab::raster_storage)
+                .sum::<usize>(),
+            IDLE_RETURN_BYTES
+        );
+    }
     #[test]
     fn long_idle_keeps_the_active_page_and_the_last_full_quality_return_page() {
         let ctx = egui::Context::default();

@@ -50,7 +50,7 @@ jobs:
           ASHINA_CHECK_POPPLER=1 cargo test --locked --test reliability standard_security_handler_credentials_and_saved_permissions
           review="$(mktemp -d)"
           ASHINA_CHECK_POPPLER=1 ASHINA_REVIEW_OUTPUT="$review" cargo test --locked --test fidelity
-          swift scripts/check-apple-reader.swift "$review/signed.pdf" "$review/reviewed.pdf"
+          swift scripts/check-apple-reader.swift "$review/signed.pdf" "$review/reviewed.pdf" "$review/mixed-source.pdf"
       - name: Compile the iPad bridge for the simulator
         if: runner.os == 'macOS'
         run: |
