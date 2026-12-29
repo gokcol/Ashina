@@ -213,15 +213,43 @@ async fn github(channel: Channel, installed: &str) -> Result<Report> {
     github_report(&bytes, channel, installed)
 }
 
-/// Prepare on the UI thread so Store dialogs belong to the native app window.
-pub type PendingCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Report>> + Send>>;
+/// Local identity only. Never use a standalone download for a packaged app,
+/// even if the Store service is temporarily unavailable.
+#[cfg(target_os = "windows")]
+pub fn installed_channel() -> Result<Channel> {
+    use windows::Win32::{
+        Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_INSUFFICIENT_BUFFER},
+        Storage::Packaging::Appx::GetCurrentPackageFullName,
+    };
+    let mut len = 0;
+    // A null buffer asks Windows for the required length of the package name.
+    match unsafe { GetCurrentPackageFullName(&mut len, None) } {
+        APPMODEL_ERROR_NO_PACKAGE => Ok(Channel::windows()),
+        ERROR_INSUFFICIENT_BUFFER => Ok(Channel::Store),
+        status => bail!(
+            "Could not identify this Windows installation (code {})",
+            status.0
+        ),
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
-pub fn prepare(_window: Option<isize>) -> Result<PendingCheck> {
-    let channel = if cfg!(target_arch = "aarch64") {
+pub fn installed_channel() -> Result<Channel> {
+    Ok(if cfg!(target_arch = "aarch64") {
         Channel::MacArm
     } else {
         Channel::MacIntel
-    };
+    })
+}
+
+/// Prepare on the UI thread so Store dialogs belong to the native app window.
+pub type PendingCheck = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Report>> + Send>>;
+pub fn prepare(_window: Option<isize>) -> Result<PendingCheck> {
+    let channel = installed_channel()?;
+    #[cfg(target_os = "windows")]
+    if channel == Channel::Store {
+        return prepare_store(_window);
+    }
     Ok(Box::pin(github(channel, env!("CARGO_PKG_VERSION"))))
 }
 
@@ -254,25 +282,13 @@ pub fn check_prepared(pending: PendingCheck) -> Result<Report> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn prepare(window: Option<isize>) -> Result<PendingCheck> {
+fn prepare_store(window: Option<isize>) -> Result<PendingCheck> {
     use windows::{
         ApplicationModel::{Package, PackageSignatureKind},
         Services::Store::StoreContext,
-        Win32::{
-            Foundation::HWND, Storage::Packaging::Appx::GetCurrentPackageFullName,
-            UI::Shell::IInitializeWithWindow,
-        },
+        Win32::{Foundation::HWND, UI::Shell::IInitializeWithWindow},
         core::Interface,
     };
-    let mut len = 0;
-    let identity = unsafe { GetCurrentPackageFullName(&mut len, None) };
-    if identity.0 == 15700 {
-        // APPMODEL_ERROR_NO_PACKAGE: standalone EXE installation.
-        return Ok(Box::pin(github(
-            Channel::windows(),
-            env!("CARGO_PKG_VERSION"),
-        )));
-    }
     let package = Package::Current().context("Could not read Windows package identity")?;
     if package.SignatureKind()? != PackageSignatureKind::Store {
         bail!(
@@ -298,9 +314,13 @@ pub fn prepare(window: Option<isize>) -> Result<PendingCheck> {
             "Microsoft Store could not check for updates. Open Microsoft Store and try again.",
         )?;
         let mut available = false;
-        for update in updates {
+        // The WinRT iterator treats a failed read as the end of the list.
+        // Propagate errors instead of reporting that the app is up to date.
+        for index in 0..updates.Size()? {
+            let update = updates.GetAt(index)?;
             if update.Package()?.Id()?.FamilyName()? == family {
                 available = true;
+                break;
             }
         }
         Ok(Report { channel: Channel::Store, installed, available: available.then(|| Available {

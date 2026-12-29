@@ -2,12 +2,14 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. In **Ashina 3.8.9** (Mac build **335**), toolbar icons show a single tooltip with a shortcut or hint. Windows menus fit more commands on screen while keeping the same button height for mouse and touch.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.9** (Mac build **336**) retries failed update checks and keeps unread Windows update reminders across restarts.
 
-[Download Ashina 3.8.9](https://github.com/gokcol/Ashina/releases/tag/v3.8.9) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
+[Download Ashina 3.9.0](https://github.com/gokcol/Ashina/releases/tag/v3.9.0) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
 
 ## Recent improvements
 
+- In the Microsoft Store edition, choose **☰ → Help → Check for Updates…** to go straight to Ashina’s listing even if the check fails. **Later** dismisses just the current reminder.
+- Toolbar icons show a single tooltip with a shortcut or hint. Windows menus fit more commands on screen while keeping the same button height for mouse and touch.
 - Hover over a shortened filename in **Open Recent** to see the full path in one tooltip.
 - In **Ashina 3.8.8** (Mac build **333**), **Place** and **Cancel** stay in position while **Edit → Table** checks the page for tables.
 - In **Draw**, snap connectors to shapes, adjust Bézier curves and double-click a line to add a label. Choose **Follow path** to bend the text along a curve. Calibrate a known distance to measure a drawing.
@@ -38,7 +40,7 @@
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.8.9/Ashina-3.8.9.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -92,10 +94,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.8.9) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.9.0) includes two Windows architectures.
 
-- **ARM64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.8.9/Ashina-3.8.9-Setup-arm64.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.8.9/Ashina-3.8.9-windows-arm64.zip) for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.8.9/Ashina-3.8.9-Setup.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.8.9/Ashina-3.8.9-windows-x64.zip) for Intel/AMD PCs.
+- **ARM64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-Setup-arm64.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-windows-arm64.zip) for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-Setup.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-windows-x64.zip) for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
@@ -524,7 +526,9 @@ For automation, identity commands accept `--password-file` instead of a prompt. 
 
 ## App updates and release notes
 
-On Mac, choose **Ashina → What’s New** or **Check for Updates…**. On Windows, use the **Help** menu. Both are also available from About; the daily check preference is in the updates window and is off until enabled. Notes are bundled for offline use and shown once when the installed notes change.
+On Mac, choose **Ashina → What’s New** or **Check for Updates…**. On Windows, choose **☰ → Help → Check for Updates…**. Both commands are also available from About. Notes are bundled for offline use and shown once when the installed notes change.
+
+Enable **Check daily while Ashina is open** to check every 24 hours. Ashina checks on the next launch if a check was due while it was closed. A failed check retries after 30 minutes and then every four hours until it succeeds. On Windows, **Later** dismisses the current notice. The next daily check can remind you again. Store installations can use **Open Microsoft Store** to visit Ashina’s listing directly, even when the last check found no update.
 
 Store-signed Windows packages query Microsoft Store for the current installation. Standalone Windows installers and Mac builds check published GitHub releases with a matching download. Drafts, prereleases, incomplete uploads, and older versions are excluded. Checks run in the background with timeouts and cached results. They send no PDF data. Windows updates open the Store or the standalone installer download. Store actions remain disabled while document edits are pending. On Mac, available updates open Sparkle's native release-notes window with download, skip, install-on-quit, and install-and-relaunch actions. Immediate relaunch goes through Ashina's normal save/quit flow; cancelling leaves the update waiting. Sparkle verifies the signed feed and archive before extraction, and checks the app signature. Downloads and installations are opt-in.
 
