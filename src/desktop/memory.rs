@@ -11,6 +11,10 @@ pub(super) mod process;
 
 const QUIET: Duration = Duration::from_secs(8);
 const SLEEP: Duration = Duration::from_secs(12);
+// Keep more return pages through rapid switching. Once both the workspace
+// and its background tabs are quiet, keep the newest full-quality return
+// page and as many additional small pages as fit in a quarter of the budget.
+const IDLE_RETURN_BYTES: usize = CACHE_BUDGET / 4;
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -113,7 +117,9 @@ impl Viewer {
         if let Some(until) = next_sleep {
             ctx.request_repaint_after(until - now);
         }
-        if slept {
+        if slept && self.memory.idle {
+            self.trim_sleeping_rasters(IDLE_RETURN_BYTES);
+        } else if slept {
             self.trim_sleeping_rasters(CACHE_BUDGET / 2);
         }
         if let Some(until) = self.memory.deadline {
@@ -160,6 +166,7 @@ impl Viewer {
 
     /// Once, after painting a quiet frame, so visible textures remain live.
     pub(super) fn release_idle_memory(&mut self, ctx: &egui::Context) {
+        self.trim_sleeping_rasters(IDLE_RETURN_BYTES);
         if !self.home.visible
             && self.comparison.is_none()
             && self.editor.mode != editing::Mode::Pages
@@ -184,6 +191,51 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_idle_keeps_the_active_page_and_the_last_full_quality_return_page() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let key = RasterKey {
+            page: 0,
+            scale: 300,
+            thumbnail: false,
+        };
+        let now = Instant::now();
+        for i in 0..15 {
+            app.new_blank(&ctx);
+            let tab = &mut app.tabs[i];
+            tab.index_done = true;
+            // Model large page textures without allocating hundreds of MiB.
+            let texture = ctx.load_texture(
+                "return",
+                egui::ColorImage::filled([2, 2], Color32::WHITE),
+                Default::default(),
+            );
+            tab.rasters.insert(
+                key,
+                Raster {
+                    texture,
+                    used: i as u64,
+                    bytes: 30 * 1024 * 1024,
+                },
+            );
+        }
+        let previous = app.tabs[13].rasters[&key].texture.id();
+        app.prepare_memory(&ctx, now);
+        // A recent interaction keeps the larger switching allowance in use.
+        app.memory.deadline = Some(now + SLEEP + QUIET);
+        app.prepare_memory(&ctx, now + SLEEP);
+        assert!(app.tabs[12].rasters.contains_key(&key));
+        assert!(app.prepare_memory(&ctx, now + SLEEP + QUIET));
+        app.release_idle_memory(&ctx);
+        assert!(app.tabs[..13].iter().all(|tab| tab.rasters.is_empty()));
+        assert_eq!(app.tabs[13].rasters[&key].texture.id(), previous);
+        assert!(app.tabs[14].rasters.contains_key(&key));
+        assert_eq!(
+            app.tabs.iter_mut().map(Tab::raster_storage).sum::<usize>(),
+            60 * 1024 * 1024
+        );
+    }
     #[test]
     fn memory_idle_keeps_visible_pages_and_recent_sleeping_tab() {
         let ctx = egui::Context::default();

@@ -1332,21 +1332,26 @@ fn check_name(name: &str) -> Result<()> {
 
 /// Every field the designer understands, with its widgets in tab order.
 pub fn describe(bytes: &[u8]) -> Result<Vec<Designed>> {
-    let doc = Document::load_mem(bytes)?;
-    if acroform_dict(&doc).is_none() {
+    describe_in(
+        &Document::load_mem(bytes)?,
+        &content::PageGeometry::new(bytes),
+    )
+}
+pub(crate) fn describe_in(
+    doc: &Document,
+    geometry: &content::PageGeometry<'_>,
+) -> Result<Vec<Designed>> {
+    let Some(form) = acroform_dict(doc) else {
         return Ok(vec![]);
-    }
-    ensure!(
-        !acroform_dict(&doc).is_some_and(|f| f.has(b"XFA")),
-        crate::forms::xfa::READ_ONLY
-    );
-    let geometry = crate::annotations::page_geometry(bytes)?;
-    let (pages, _) = page_map(&doc);
+    };
+    ensure!(!form.has(b"XFA"), crate::forms::xfa::READ_ONLY);
+    let geometry = geometry.resolve()?;
+    let (pages, _) = page_map(doc);
     let mut tab = HashMap::new();
     let mut page_of = HashMap::new();
     for (i, page) in pages.iter().enumerate() {
         let mut n = 0;
-        for a in annots(&doc, *page) {
+        for a in annots(doc, *page) {
             if let Ok(id) = a.as_reference()
                 && doc.get_dictionary(id).is_ok_and(|d| {
                     d.get(b"Subtype")
@@ -1361,12 +1366,12 @@ pub fn describe(bytes: &[u8]) -> Result<Vec<Designed>> {
         }
     }
     let mut out = vec![];
-    for (name, id) in names(&doc) {
-        let Some(kind) = kind_of(&doc, id) else {
+    for (name, id) in names(doc) {
+        let Some(kind) = kind_of(doc, id) else {
             continue;
         };
         let mut widgets = vec![];
-        for w in widgets_of(&doc, id) {
+        for w in widgets_of(doc, id) {
             let (Some(&page), Ok(d)) = (page_of.get(&w), doc.get_dictionary(w)) else {
                 continue;
             };
@@ -1374,8 +1379,11 @@ pub fn describe(bytes: &[u8]) -> Result<Vec<Designed>> {
             widgets.push(DesignWidget {
                 id: w,
                 page,
-                rect: content::displayed_rect(r, geometry[page].1),
-                export: on_states(&doc, w).into_iter().next().unwrap_or_default(),
+                rect: content::displayed_rect(
+                    r,
+                    geometry.get(page).context("Page geometry missing")?.1,
+                ),
+                export: on_states(doc, w).into_iter().next().unwrap_or_default(),
                 tab: tab[&w],
             });
         }
@@ -1383,14 +1391,14 @@ pub fn describe(bytes: &[u8]) -> Result<Vec<Designed>> {
             continue;
         }
         widgets.sort_by_key(|w| (w.page, w.tab));
-        let properties = read_properties(&doc, id, widgets[0].id, kind);
+        let properties = read_properties(doc, id, widgets[0].id, kind);
         out.push(Designed {
             id,
             name,
             kind,
             properties,
-            value: value_of(&doc, id),
-            signed: kind == FieldType::Signature && inherited(&doc, id, b"V").is_some(),
+            value: value_of(doc, id),
+            signed: kind == FieldType::Signature && inherited(doc, id, b"V").is_some(),
             widgets,
         });
     }

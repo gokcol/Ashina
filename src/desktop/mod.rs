@@ -1278,9 +1278,6 @@ impl Viewer {
                 }
                 ctx.request_repaint();
             }
-            "theme_system" => ui::set_theme_preference(ctx, egui::ThemePreference::System),
-            "theme_light" => ui::set_theme_preference(ctx, egui::ThemePreference::Light),
-            "theme_dark" => ui::set_theme_preference(ctx, egui::ThemePreference::Dark),
             "appearance" => {
                 self.digital.open = true;
                 self.digital.panel = digital::Panel::Signatures;
@@ -1363,6 +1360,7 @@ impl Viewer {
         if let Some(status) = self.printing.poll() {
             self.status = Some(status);
         }
+        let mut opened = Vec::new();
         let snapshot = self
             .comparison
             .as_mut()
@@ -1395,7 +1393,7 @@ impl Viewer {
                             tab.disk_fingerprint = tab.worker.disk_fingerprint();
                         }
                         if std::mem::take(&mut tab.remember_open) && !tab.unsaved_on_load {
-                            self.home.remember(&tab.path);
+                            opened.push(tab.path.clone());
                         }
                         let continuing_view =
                             tab.document_layout.is_some() && tab.pages.len() == pages.len();
@@ -1513,14 +1511,16 @@ impl Viewer {
                 }
             }
             tab.search(ctx);
+            // A password prompt has no indexing worker to poll. Unlocking
+            // sends its own repaint, even if the prompt is on a hidden tab.
             if tab.error.is_none()
-                && (!tab.pending.is_empty()
-                    || tab.bytes.is_none() && tab.error.is_none()
-                    || !tab.index_done)
+                && tab.locked.is_none()
+                && (!tab.pending.is_empty() || tab.bytes.is_none() || !tab.index_done)
             {
                 ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
         }
+        self.home.remember_loaded(&opened);
         let saved: Vec<_> = self.save_events.try_iter().collect();
         for saved in saved {
             self.saving_tab = None;
@@ -2441,6 +2441,9 @@ impl Viewer {
                     });
                     return;
                 }
+                if tab.locked.is_some() {
+                    return;
+                }
                 if tab.pages.is_empty() {
                     ui.centered_and_justified(|ui| {
                         ui.spinner();
@@ -2577,19 +2580,30 @@ impl Viewer {
                         enlarge=layout.shown.clone().find(|&page|layout.rects[page].contains(pos-canvas.min.to_vec2()));
                     }
                     let nearby=viewport.expand(if grouped || switching || self.memory.idle {0.}else{300.});
+                    let settling = tab.last_pinch.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(120));
+                    if settling { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
+                    let pixels_per_point = ctx.pixels_per_point();
+                    let prefetch_only = read && !touch.navigating && !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
                     for (page, rect) in layout.intersecting(nearby) {
                         let size = tab.pages[page];
                         let scale = layout.scale;
                         let page_rect = rect.translate(canvas.min.to_vec2());
                         let key =
-                            viewer::raster_key(page, size, scale * ctx.pixels_per_point(), false);
+                            viewer::raster_key(page, size, scale * pixels_per_point, false);
+                        // A nearby page in Read mode only needs a queued render.
+                        // Keep the shadow and any ongoing pointer interactions live.
+                        if prefetch_only && !ui.is_rect_visible(page_rect.expand(24.)) {
+                            if !settling && !switching {
+                                tab.want_raster(key, RasterPriority::Nearby);
+                            }
+                            continue;
+                        }
                         let fallback = if tab.rasters.contains_key(&key) { Some(key) } else { tab
                             .rasters
                             .keys()
                             .filter(|k| k.page == page && !k.thumbnail)
                             .min_by_key(|k| k.scale.abs_diff(key.scale))
                             .copied() };
-                        let settling=tab.last_pinch.is_some_and(|t|t.elapsed()<std::time::Duration::from_millis(120));
                         if switching {
                             if fallback.is_none() && rect.intersects(viewport) {
                                 tab.want_raster(tab_preview_key(key, size, tab_count), RasterPriority::Visible);
@@ -2597,7 +2611,6 @@ impl Viewer {
                         } else if !settling || (fallback.is_none() && !tab.pending.iter().any(|k|k.page==page && !k.thumbnail)) {
                             tab.want_raster(key, if rect.intersects(viewport) { RasterPriority::Visible } else { RasterPriority::Nearby });
                         }
-                        if settling { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
                         // Use the nearest scale, or the previous page while an edit renders.
                         let raster = fallback.and_then(|key| tab.rasters.get_mut(&key))
                             .map(|raster| {
@@ -2862,7 +2875,7 @@ impl eframe::App for Viewer {
         self.tick += 1;
         #[cfg(target_os = "macos")]
         if let Some(menu) = self._native_menu.as_mut() {
-            menu.recent_files(&self.home.menu_items());
+            menu.recent_files(self.home.menu_items());
             menu.scripts(self.productivity.script_menu());
         }
         if let Some(menu) = &mut self._native_menu {

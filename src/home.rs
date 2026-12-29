@@ -251,9 +251,23 @@ impl History {
     pub fn record(&mut self, path: &Path) -> Result<()> {
         let path = path.canonicalize()?;
         ensure!(path.is_file(), "Document is no longer available");
+        self.record_opened(&[path])
+    }
+
+    /// Successfully opened disk files, in completion order. The desktop
+    /// already resolved and opened these paths. Avoid re-opening each one
+    /// (which can block on cloud files) and sync the history just once.
+    pub fn record_opened(&mut self, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            paths.iter().all(|p| p.is_absolute()),
+            "Invalid document path"
+        );
         let opened = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
         self.change(|entries| {
-            let opened = opened.max(
+            let mut opened = opened.max(
                 entries
                     .iter()
                     .map(|e| e.opened)
@@ -261,15 +275,18 @@ impl History {
                     .unwrap_or(0)
                     .saturating_add(1),
             );
-            if let Some(e) = entries.iter_mut().find(|e| e.path == path) {
-                e.opened = opened;
-            } else {
-                entries.push(Entry {
-                    path,
-                    opened,
-                    favorite: false,
-                    reading: None,
-                });
+            for path in paths {
+                if let Some(e) = entries.iter_mut().find(|e| e.path == *path) {
+                    e.opened = opened;
+                } else {
+                    entries.push(Entry {
+                        path: path.clone(),
+                        opened,
+                        favorite: false,
+                        reading: None,
+                    });
+                }
+                opened = opened.saturating_add(1);
             }
         })
     }
@@ -289,12 +306,12 @@ impl History {
             })
     }
     fn write_positions(&self, positions: &Positions) -> Result<()> {
+        // A full history has 1,024 records. Writing JSON tokens directly
+        // to the file caused tens of thousands of writes on a scroll checkpoint.
+        let raw = serde_json::to_vec(positions)?;
+        ensure!(raw.len() <= MAX_BYTES, "Reading history is too large");
         let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(&mut tmp, positions)?;
-        ensure!(
-            tmp.as_file().metadata()?.len() <= MAX_BYTES as u64,
-            "Reading history is too large"
-        );
+        tmp.write_all(&raw)?;
         tmp.as_file().sync_all()?;
         tmp.persist(self.root.join("reading.json"))
             .context("Could not save reading positions")?;
@@ -350,6 +367,36 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recording_a_batch_preserves_order_favorites_and_positions_from_another_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut a = History::load(temp.path().into()).unwrap();
+        let mut b = History::load(temp.path().into()).unwrap();
+        let mut paths: Vec<_> = (0..MAX_RECENTS + 5)
+            .map(|i| temp.path().join(format!("{i}.pdf")))
+            .collect();
+        std::fs::write(&paths[0], b"pdf").unwrap();
+        paths[0] = paths[0].canonicalize().unwrap();
+        a.record(&paths[0]).unwrap();
+        a.favorite(&paths[0], true).unwrap();
+        let view = ReadingState {
+            page: 23,
+            ..Default::default()
+        };
+        a.save_reading(&[(paths[0].clone(), view.clone())]).unwrap();
+        paths.push(paths[2].clone());
+        b.record_opened(&paths).unwrap();
+        let loaded = History::load(temp.path().into()).unwrap();
+        assert_eq!(loaded.entries.len(), MAX_RECENTS + 1);
+        assert_eq!(loaded.entries[0].path, paths[2]);
+        assert_eq!(loaded.entries[1].path, paths[MAX_RECENTS + 4]);
+        let favorite = loaded.entries.last().unwrap();
+        assert_eq!(favorite.path, paths[0]);
+        assert!(favorite.favorite);
+        assert_eq!(favorite.opened, 0);
+        assert_eq!(favorite.reading.as_ref(), Some(&view));
+        assert!(loaded.entries.windows(2).all(|w| w[0].opened > w[1].opened));
+    }
     #[test]
     fn recents_and_favorites_survive_restart_and_clear_never_removes_files() {
         let temp = tempfile::tempdir().unwrap();

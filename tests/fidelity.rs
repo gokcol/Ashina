@@ -444,6 +444,172 @@ fn check_signature_in_poppler(path: &Path, whole_file: bool) -> Result<()> {
     Ok(())
 }
 
+// External PDF writers may store both arrays outside their dictionaries.
+// The array reference itself is neither a field nor a page annotation.
+fn indirect_form_arrays(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut doc = Document::load_mem(bytes)?;
+    let form = doc.catalog()?.get(b"AcroForm")?.as_reference()?;
+    let page = doc.get_pages()[&1];
+    for (owner, key) in [(form, "Fields"), (page, "Annots")] {
+        let list = doc.get_dictionary(owner)?.get(key.as_bytes())?.clone();
+        let id = doc.add_object(list);
+        doc.get_dictionary_mut(owner)?.set(key, id);
+    }
+    content::serialize(&mut doc)
+}
+
+#[tokio::test]
+async fn signing_refuses_to_overwrite_an_unreadable_field_or_annotation_list() -> Result<()> {
+    use mypdf_milestone0::{identity, signing};
+    let identity = identity::create("Review fixture", "fixture-password", true)?;
+    let signer = identity::FileSigner::load(&identity.pkcs12, "fixture-password", None)?;
+    let doc = Document::load_mem(&original()?)?;
+    let form = doc.catalog()?.get(b"AcroForm")?.as_reference()?;
+    let page = doc.get_pages()[&1];
+    for (owner, key) in [(form, "Fields"), (page, "Annots")] {
+        for broken in [Object::Integer(1), Object::Reference((999, 0))] {
+            let mut damaged = doc.clone();
+            damaged.get_dictionary_mut(owner)?.set(key, broken);
+            let bytes = content::serialize(&mut damaged)?;
+            let error = signing::sign(&bytes, &signer, "Reviewer", false)
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains(&format!("/{key} array")),
+                "{error:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn placing_then_removing_a_signature_preserves_indirect_form_arrays() -> Result<()> {
+    use mypdf_milestone0::{identity, signature_edit, signing, viewer};
+    let source = indirect_form_arrays(&original()?)?;
+    let identity = identity::create("Review fixture", "fixture-password", true)?;
+    let signer = identity::FileSigner::load(&identity.pkcs12, "fixture-password", None)?;
+    let request = signing::DesktopSigningRequest {
+        field: "ReviewSignature".into(),
+        rect: Some([40., 120., 240., 174.]),
+        name: "Reviewer".into(),
+        ..Default::default()
+    };
+    let signed = signing::sign_custom(&source, &signer, &request).await?;
+    let fields = forms::fields(&signed)?;
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].name, "Code");
+    assert_eq!(fields[0].widgets.len(), 1);
+    assert_eq!(fields[1].name, request.field);
+    assert_eq!(navigation::links(&signed)?.len(), 1);
+    let cleared = signature_edit::remove_signature(&signed, &request.field)?;
+    assert!(cleared.starts_with(&signed));
+    check_semantics(&cleared)?;
+    let annotations = |bytes: &[u8]| -> Result<Vec<Object>> {
+        let doc = Document::load_mem(bytes)?;
+        let page = doc.get_dictionary(doc.get_pages()[&1])?;
+        Ok(doc.dereference(page.get(b"Annots")?)?.1.as_array()?.clone())
+    };
+    assert_eq!(annotations(&source)?, annotations(&cleared)?);
+    assert!(viewer::render_page(&source, 0, 1.)? == viewer::render_page(&cleared, 0, 1.)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn multilingual_signature_request_survives_review_clear_and_resigning() -> Result<()> {
+    use mypdf_milestone0::{
+        document, form_design, identity, signature_edit, signing, unicode_text, viewer,
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("request.pdf");
+    let kind = form_design::FieldType::Signature;
+    let mut properties = form_design::Properties::new(kind, "承認 · אישור");
+    properties.caption = "Lütfen imzalayın".into();
+    let rect = [40., 120., 240., 174.];
+    // The rotated control page also carries embedded, searchable text.
+    // East Asian fonts are optional on some Windows installations.
+    let mut writer =
+        unicode_text::Writer::new(&unicode_text::Preferred::File(document::default_font()?))?;
+    let labels = if writer.measure("契約番号", 14.).is_ok() {
+        "שלום עולם\n契約番号"
+    } else {
+        "שלום עולם"
+    };
+    let base = content::add_text(
+        &original()?,
+        2,
+        labels,
+        [80., 150., 260., 90.],
+        14.,
+        [0.; 3],
+    )?;
+    let (bytes, id) = form_design::add(&base, 0, rect, kind, &properties)?;
+    let source = indirect_form_arrays(&bytes)?;
+    let appendix = viewer::render_page(&source, 1, 1.)?;
+    let identity = identity::create("Review fixture", "fixture-password", true)?;
+    let signer = identity::FileSigner::load(&identity.pkcs12, "fixture-password", None)?;
+    let request = signing::DesktopSigningRequest {
+        field: properties.name.clone(),
+        rect: Some(rect),
+        name: "Reviewer".into(),
+        ..Default::default()
+    };
+    let signed = signing::sign_custom(&source, &signer, &request).await?;
+    let mut prior = file_save::write(&path, &signed, None)?;
+    let first = fs::read(&path)?;
+    assert!(signature_edit::signed_revision(&first, &request.field)? == signed);
+    signature_edit::unlock(&first)?;
+    let code_id = forms::fields(&first)?[0].id;
+    let review = forms::fill(&first, code_id, "tr-035")?;
+    let updated = signature_edit::incremental_update(&first, &review)?;
+    prior = file_save::write(&path, &updated, Some(prior))?;
+    let reopened = fs::read(&path)?;
+    assert!(reopened.starts_with(&signed));
+    let reports = signing::verify(&reopened, None)?;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].field, request.field);
+    assert!(
+        reports[0].crypto_valid && reports[0].digest_matches && !reports[0].covers_current_file
+    );
+    check_signature_in_poppler(&path, false)?;
+    let cleared = signature_edit::remove_signature(&reopened, &request.field)?;
+    prior = file_save::write(&path, &cleared, Some(prior))?;
+    let restored = fs::read(&path)?;
+    assert!(restored.starts_with(&reopened));
+    assert!(signing::verify(&restored, None)?.is_empty());
+    let fields = forms::fields(&restored)?;
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[1].signable_widget().unwrap().id, id);
+    assert_eq!(fields[1].signature_caption, properties.caption);
+    let again = signing::sign_custom(&restored, &signer, &request).await?;
+    file_save::write(&path, &again, Some(prior))?;
+    let final_bytes = fs::read(&path)?;
+    assert!(final_bytes.starts_with(&restored));
+    check_signature_in_poppler(&path, true)?;
+    for revision in [&reopened, &restored, &final_bytes] {
+        let fields = forms::fields(revision)?;
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].value, "TR-035");
+        assert_eq!(fields[1].id, id);
+        assert_eq!(fields[1].widgets.len(), 1);
+        assert!(viewer::render_page(revision, 1, 1.)? == appendix);
+    }
+    let pdf = hayro::hayro_syntax::Pdf::new(final_bytes).unwrap();
+    let text = viewer::extract_page(
+        &pdf.pages()[1],
+        &hayro::hayro_interpret::InterpreterCache::new(),
+    );
+    for label in labels.lines() {
+        assert_eq!(
+            text.find(label, 1).len(),
+            1,
+            "missing {label} in {:?}",
+            text.text
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn repeated_signed_review_preserves_original_signature_and_multilingual_thread() -> Result<()>
 {

@@ -178,8 +178,8 @@ pub struct SignatureField {
 /// The field's own name, decoded as the signature verifier reports it.
 fn field_name(dict: &Dictionary) -> String {
     dict.get(b"T")
-        .and_then(Object::as_str)
-        .map(|t| String::from_utf8_lossy(t).into_owned())
+        .ok()
+        .and_then(|t| lopdf::decode_text_string(t).ok())
         .unwrap_or_default()
 }
 /// Signature fields with their widgets: `(field id, field, widget ids)`.

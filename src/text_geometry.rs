@@ -26,9 +26,20 @@ pub fn inspect(
     page: u32,
     borders: Option<&mut Vec<[f32; 4]>>,
 ) -> Result<Vec<crate::document::TextRun>> {
-    let mut doc = lopdf::Document::load_mem(bytes)?;
+    let doc = lopdf::Document::load_mem(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
     let source = doc.get_and_decode_page_content(id)?;
+    inspect_decoded(doc, id, source, bytes, page, borders)
+}
+
+pub(crate) fn inspect_decoded(
+    mut doc: lopdf::Document,
+    id: lopdf::ObjectId,
+    source: Content,
+    bytes: &[u8],
+    page: u32,
+    borders: Option<&mut Vec<[f32; 4]>>,
+) -> Result<Vec<crate::document::TextRun>> {
     let mut runs = crate::document::text_runs_from(&doc, id, &source)?;
     if runs.is_empty() {
         if let Some(edges) = borders
@@ -103,6 +114,7 @@ pub fn inspect(
     doc.get_dictionary_mut(id)?.set("Resources", resources);
     let mut analysis = Vec::new();
     doc.save_to(&mut analysis)?;
+    drop(doc);
     let pdf = Pdf::new(analysis).map_err(|e| anyhow::anyhow!("Could not locate text: {e:?}"))?;
     let page = pdf
         .pages()

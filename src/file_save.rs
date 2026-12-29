@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    fs::{File, Metadata},
     io::{Read, Seek, Write},
     path::Path,
 };
@@ -15,24 +16,73 @@ pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
 /// Snapshot a Save As destination after the native dialog confirms replacement.
 pub fn existing(path: &Path) -> Result<Option<Fingerprint>> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                bail!("Choose a regular PDF file, not a folder or symbolic link");
-            }
-            let limit = crate::viewer::MAX_FILE_BYTES;
-            let mut file = std::fs::File::open(path)?.take(limit + 1);
-            let mut digest = Sha256::new();
-            let bytes_read = std::io::copy(&mut file, &mut digest)?;
-            ensure!(
-                bytes_read <= limit,
-                "Input exceeds {} MB",
-                limit / 1024 / 1024
-            );
-            Ok(Some(digest.finalize().into()))
-        }
+        Ok(meta) => Ok(Some(destination_hash(path, &meta)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+fn destination_hash(path: &Path, before: &Metadata) -> Result<Fingerprint> {
+    ensure!(
+        before.is_file() && !before.file_type().is_symlink(),
+        "Choose a regular PDF file, not a folder or symbolic link"
+    );
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Other readers are fine, but a writer or delete handle could let
+        // sync software change the destination while we verify its contents.
+        const FILE_SHARE_READ: u32 = 1;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let file = options.open(path).context(
+        "Cannot verify the PDF. Close other editors or use Save As to save a separate copy",
+    )?;
+    hash_open_destination(path, before, file)
+}
+
+fn hash_open_destination(path: &Path, before: &Metadata, file: File) -> Result<Fingerprint> {
+    let limit = crate::viewer::MAX_FILE_BYTES;
+    let mut reader = file.take(limit + 1);
+    let mut digest = Sha256::new();
+    let bytes_read = std::io::copy(&mut reader, &mut digest)?;
+    ensure!(
+        bytes_read <= limit,
+        "Input exceeds {} MB",
+        limit / 1024 / 1024
+    );
+    // A renamed file can still hash correctly through its old open handle.
+    // Recheck the *name* after reading, as well as the file we actually read.
+    let current = std::fs::symlink_metadata(path)
+        .context("The destination changed. Use Save As to preserve both versions")?;
+    ensure!(
+        bytes_read == before.len()
+            && same_destination(before, &reader.get_ref().metadata()?)
+            && same_destination(before, &current),
+        "The PDF changed outside Ashina. Use Save As to preserve both versions"
+    );
+    Ok(digest.finalize().into())
+}
+
+fn same_destination(before: &Metadata, after: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev()
+            || before.ino() != after.ino()
+            || before.ctime() != after.ctime()
+            || before.ctime_nsec() != after.ctime_nsec()
+        {
+            return false;
+        }
+    }
+    after.is_file()
+        && !after.file_type().is_symlink()
+        && before.len() == after.len()
+        && before.modified().ok() == after.modified().ok()
+        && before.permissions() == after.permissions()
 }
 
 /// Replace only the version that was opened/last saved (or explicitly selected
@@ -69,7 +119,7 @@ fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Pe
     if meta.permissions().readonly() {
         bail!("The PDF is read-only. Use Save As to save elsewhere");
     }
-    if existing(path)? != Some(expected) {
+    if destination_hash(path, &meta)? != expected {
         bail!("The PDF changed outside Ashina. Use Save As to preserve both versions");
     }
     Ok(meta.permissions())
@@ -216,47 +266,63 @@ mod tests {
     }
 
     #[test]
-    fn abrupt_exit_while_staging_keeps_the_original_and_recovery_copy() {
+    fn abrupt_exit_before_or_after_replacement_preserves_recoverable_edits() {
         const CHILD: &str = "ASHINA_STAGING_CHILD";
+        const PHASE: &str = "ASHINA_SAVE_PHASE";
         if let Some(root) = std::env::var_os(CHILD) {
             let dir = Path::new(&root);
             let path = dir.join("original.pdf");
             let edited = crate::convert::blank(601., 800.).unwrap();
             let store = crate::recovery::Store::new(&dir.join("snapshots")).unwrap();
             store.write(1, path.clone(), 2, 0, &edited).unwrap();
-            let _ = publish(&path, existing(&path).unwrap(), &edited, |file| {
+            let expected = existing(&path).unwrap();
+            if std::env::var(PHASE).unwrap() == "published" {
+                write(&path, &edited, expected).unwrap();
+                // The UI hasn't received the result or cleared its recovery copy.
+                std::process::exit(74);
+            }
+            let _ = publish(&path, expected, &edited, |file| {
                 file.write_all(&edited[..edited.len() / 2])?;
                 // Bypass Rust destructors, like a process killed while writing.
                 std::process::exit(73)
             });
             panic!("did not reach the staging writer");
         }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("original.pdf");
-        let original = crate::convert::blank(400., 600.).unwrap();
-        let hash = write(&path, &original, None).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "file_save::tests::abrupt_exit_while_staging_keeps_the_original_and_recovery_copy",
-            ])
-            .env(CHILD, dir.path())
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(73));
-        assert_eq!(fs::read(&path).unwrap(), original);
-        let mut reader = crate::recovery::Store::new(&dir.path().join("snapshots")).unwrap();
-        let (entries, warnings) = reader.scan().unwrap();
-        assert!(warnings.is_empty());
-        assert_eq!(entries.len(), 1);
-        let restored = reader.read(&entries[0]).unwrap();
-        assert_eq!(
-            crate::annotations::page_geometry(&restored).unwrap()[0].0,
-            [0., 0., 601., 800.]
-        );
-        write(&path, &restored, Some(hash)).unwrap();
-        assert_eq!(fs::read(path).unwrap(), restored);
+        for (phase, code) in [("staging", 73), ("published", 74)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("original.pdf");
+            let original = crate::convert::blank(400., 600.).unwrap();
+            let hash = write(&path, &original, None).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "file_save::tests::abrupt_exit_before_or_after_replacement_preserves_recoverable_edits",
+                ])
+                .env(CHILD, dir.path())
+                .env(PHASE, phase)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(code));
+            let mut reader = crate::recovery::Store::new(&dir.path().join("snapshots")).unwrap();
+            let (entries, warnings) = reader.scan().unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(entries.len(), 1);
+            let restored = reader.read(&entries[0]).unwrap();
+            assert_eq!(
+                crate::annotations::page_geometry(&restored).unwrap()[0].0,
+                [0., 0., 601., 800.]
+            );
+            if phase == "staging" {
+                assert_eq!(fs::read(&path).unwrap(), original);
+                write(&path, &restored, Some(hash)).unwrap();
+            } else {
+                // An old writer can't roll back the just-published PDF.
+                assert!(write(&path, &original, Some(hash)).is_err());
+            }
+            reader.remove(&entries[0]).unwrap();
+            assert_eq!(fs::read(path).unwrap(), restored);
+        }
     }
 
     #[test]
@@ -313,6 +379,44 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(fs::read(path).unwrap(), b"external");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_while_hashing_cannot_pass_on_the_old_file_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("synced.pdf");
+        let update = root.path().join("new-version");
+        fs::write(&path, b"original").unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let opened = File::open(&path).unwrap();
+        // Keep the same size, permissions and modification time as the old
+        // version. A sync client may preserve all three when it swaps a file.
+        fs::write(&update, b"external").unwrap();
+        File::options()
+            .write(true)
+            .open(&update)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        fs::rename(&update, &path).unwrap();
+        let error = hash_open_destination(&path, &before, opened).unwrap_err();
+        assert!(error.to_string().contains("changed outside"));
+        assert_eq!(fs::read(&path).unwrap(), b"external");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_concurrent_writer_blocks_replacement_until_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.pdf");
+        let hash = write(&path, b"original", None).unwrap();
+        let writer = File::options().write(true).open(&path).unwrap();
+        assert!(write(&path, b"mine", Some(hash)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        drop(writer);
+        write(&path, b"mine", Some(hash)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"mine");
     }
 
     #[test]

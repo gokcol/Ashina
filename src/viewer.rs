@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -316,7 +317,7 @@ impl<T: Send + 'static> SearchWorker<T> {
 
 #[derive(Clone)]
 struct FontStyle {
-    family: String,
+    family: Rc<str>,
     bold: bool,
     italic: bool,
 }
@@ -363,11 +364,10 @@ impl FontStyle {
                 name.split('-').next().unwrap_or(name).to_owned()
             }
         });
-        // A PDF font name is untrusted and is copied into each temporary glyph
-        // style; cap it once before caching to keep that staging memory bounded.
+        // Keep untrusted font names bounded even for a page with many styles.
         let family: String = family.chars().take(256).collect();
         Self {
-            family,
+            family: family.into(),
             bold: data
                 .as_ref()
                 .and_then(|data| data.weight)
@@ -383,6 +383,41 @@ impl FontStyle {
     }
 }
 
+// Page-local only. Share the font name while deduplicating and reordering
+// glyphs. Only the final style spans need an owned, portable family name.
+#[derive(Clone, Default)]
+struct GlyphStyle {
+    family: Option<Rc<str>>,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    color: [u8; 3],
+}
+
+impl GlyphStyle {
+    fn family(&self) -> &str {
+        self.family.as_deref().unwrap_or("sans-serif")
+    }
+
+    fn matches(&self, style: &TextStyle) -> bool {
+        self.size == style.size
+            && self.bold == style.bold
+            && self.italic == style.italic
+            && self.color == style.color
+            && self.family() == style.family
+    }
+
+    fn into_span_style(self) -> TextStyle {
+        TextStyle {
+            family: self.family().to_owned(),
+            size: self.size,
+            bold: self.bold,
+            italic: self.italic,
+            color: self.color,
+        }
+    }
+}
+
 struct ExtractedGlyph {
     text: String,
     original: Option<String>,
@@ -391,7 +426,7 @@ struct ExtractedGlyph {
     end: hayro::kurbo::Point,
     direction: hayro::kurbo::Vec2,
     font: Option<u128>,
-    style: TextStyle,
+    style: GlyphStyle,
 }
 
 struct PaintedRun {
@@ -405,7 +440,7 @@ struct TextDevice {
     non_horizontal: bool,
     result: PageText,
     previous: Option<(hayro::kurbo::Point, hayro::kurbo::Vec2, f32)>,
-    glyph_styles: Vec<TextStyle>,
+    glyph_styles: Vec<GlyphStyle>,
     positions: Vec<(f32, f32)>,
     actual_rows: HashMap<usize, Arc<str>>,
     fonts: HashMap<u128, FontStyle>,
@@ -540,10 +575,10 @@ impl TextDevice {
         self.reading_order();
         for (glyph, style) in self.result.glyphs.iter().zip(self.glyph_styles) {
             match self.result.spans.last_mut() {
-                Some(span) if span.style == style => span.range.end = glyph.range.end,
+                Some(span) if style.matches(&span.style) => span.range.end = glyph.range.end,
                 _ => self.result.spans.push(TextSpan {
                     range: glyph.range.clone(),
-                    style,
+                    style: style.into_span_style(),
                 }),
             }
         }
@@ -686,10 +721,10 @@ impl<'a> Device<'a> for TextDevice {
             {
                 continue;
             }
-            let mut style = TextStyle {
+            let mut style = GlyphStyle {
                 size,
                 color,
-                ..TextStyle::default()
+                ..GlyphStyle::default()
             };
             let font = if let Glyph::Outline(g) = &**glyph {
                 let key = g.font_cache_key();
@@ -697,7 +732,7 @@ impl<'a> Device<'a> for TextDevice {
                     .fonts
                     .entry(key)
                     .or_insert_with(|| FontStyle::from_glyph(g));
-                style.family.clone_from(&metadata.family);
+                style.family = Some(metadata.family.clone());
                 style.bold = metadata.bold;
                 style.italic = metadata.italic;
                 Some(key)
@@ -1363,17 +1398,64 @@ impl PageRenderer {
     pub fn render(&self, page: usize, scale: f32) -> Result<([usize; 2], Vec<u8>)> {
         self.batch().render(page, scale)
     }
+
+    /// A full-resolution patch for a text edit. Both the requested bounds and
+    /// the returned pixel-aligned bounds are in displayed page coordinates.
+    pub fn render_region(
+        &self,
+        page: usize,
+        scale: f32,
+        [left, top, right, bottom]: [f32; 4],
+    ) -> Result<([f32; 4], epaint::ColorImage)> {
+        let page = self.pdf.pages().get(page).context("Page not found")?;
+        let (width, height) = page.render_dimensions();
+        let scale = page_scale(width, height, scale)?;
+        let w = (width * scale).floor();
+        let h = (height * scale).floor();
+        anyhow::ensure!(w >= 1. && h >= 1., "Empty page");
+        // A page texture stretches its whole number of pixels across the page.
+        // Keep its pixel grid even at fractional zoom and retain a texel around
+        // each edge for linear interpolation.
+        let dx = width / w;
+        let dy = height / h;
+        let x = ((left / dx).floor() - 1.).max(0.);
+        let y = ((top / dy).floor() - 1.).max(0.);
+        let r = ((right / dx).ceil() + 1.).min(w);
+        let b = ((bottom / dy).ceil() + 1.).min(h);
+        anyhow::ensure!(x < r && y < b, "Empty page region");
+        // Render with the page's exact clip and origin. Moving the renderer's
+        // origin by even a whole pixel can change antialiasing or interpolation.
+        let full = render_display_layer(
+            page,
+            &hayro::RenderCache::with_images(&self.images),
+            scale,
+            None,
+            false,
+        );
+        if (r - x) * (b - y) >= w * h * 0.5 {
+            return Ok(([0., 0., width, height], full));
+        }
+        let patch = full.region_by_pixels(
+            [x as usize, y as usize],
+            [(r - x) as usize, (b - y) as usize],
+        );
+        Ok(([x * dx, y * dy, r * dx, b * dy], patch))
+    }
+}
+
+fn page_scale(width: f32, height: f32, scale: f32) -> Result<f32> {
+    anyhow::ensure!(scale.is_finite() && scale > 0., "Invalid page render scale");
+    Ok(scale
+        .min((MAX_RASTER_PIXELS / (width * height)).sqrt())
+        .min(8192.0 / width.max(height))
+        .max(0.001))
 }
 
 impl PageBatch<'_> {
     pub fn render(&mut self, page: usize, scale: f32) -> Result<([usize; 2], Vec<u8>)> {
-        anyhow::ensure!(scale.is_finite() && scale > 0., "Invalid page render scale");
         let page = self.pdf.pages().get(page).context("Page not found")?;
         let (width, height) = page.render_dimensions();
-        let scale = scale
-            .min((MAX_RASTER_PIXELS / (width * height)).sqrt())
-            .min(8192.0 / width.max(height))
-            .max(0.001);
+        let scale = page_scale(width, height, scale)?;
         let raster = hayro::render(
             page,
             self.resources.next_page(),

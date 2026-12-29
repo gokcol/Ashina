@@ -73,14 +73,6 @@ const MENUS: &[(&str, &[Entry])] = &[
         &[
             C("home", "Home"),
             C("zen", "Zen Mode"),
-            M(
-                "Appearance",
-                &[
-                    C("theme_system", "Match System"),
-                    C("theme_light", "Light"),
-                    C("theme_dark", "Dark"),
-                ],
-            ),
             S,
             C("zoom_in", "Zoom In"),
             C("zoom_out", "Zoom Out"),
@@ -227,7 +219,6 @@ fn submenu_icon(label: &str) -> Icon {
         "Help" => Icon::Info,
         "Automations" => Icon::Sparkle,
         "Translation" => Icon::Translate,
-        "Appearance" => Icon::Theme,
         "Header and Footer" => Icon::HeaderFooter,
         "Form" => Icon::Form,
         _ => Icon::Library,
@@ -256,9 +247,6 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
                 | "home"
                 | "toggle_menu_bar"
                 | "zen"
-                | "theme_system"
-                | "theme_light"
-                | "theme_dark"
                 | "tool_search"
                 | "recovery"
                 | "sign_manage"

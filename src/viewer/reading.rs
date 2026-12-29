@@ -198,7 +198,7 @@ impl TextDevice {
 fn split_columns(
     lines: &[Line],
     glyphs: &[GlyphBox],
-    styles: &[TextStyle],
+    styles: &[GlyphStyle],
 ) -> Option<(Vec<Line>, Vec<Line>)> {
     let mut left = Vec::new();
     let mut right = Vec::new();

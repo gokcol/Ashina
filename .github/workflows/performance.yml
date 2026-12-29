@@ -102,6 +102,8 @@ jobs:
         run: cargo check --locked --bench desktop_frames
       - name: Run comparison on this runner
         run: python scripts/performance.py previous . results.json
+      - name: Measure 15-document switching, UI frames and reading-position saves
+        run: cargo test --locked --release --bin ashina mixed_session_latency -- --ignored --test-threads=1 --nocapture
       - name: Exercise 32, 50 and 64 open PDFs over two simulated hours
         run: cargo test --locked --release --bin ashina two_hours_of_ui_time -- --ignored --test-threads=1 --nocapture
       - name: Check 1,000 monochrome scans and full-resolution JPEG scans

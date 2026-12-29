@@ -3394,45 +3394,6 @@ fn apply_style(ctx: &egui::Context) {
     }
     ctx.request_repaint();
 }
-/// Home appearance menu with a compact button for narrow windows.
-pub(super) fn theme_menu(ui: &mut egui::Ui, compact: bool) -> Option<&'static str> {
-    let current = ui.ctx().options(|o| o.theme_preference);
-    let label = match current {
-        egui::ThemePreference::System => "Appearance: Match System",
-        egui::ThemePreference::Light => "Appearance: Light",
-        egui::ThemePreference::Dark => "Appearance: Dark",
-    };
-    let button = ActionButton::new(Icon::Theme, "Appearance").tooltip(label);
-    let response = ui.add(if compact {
-        button.compact()
-    } else {
-        button.dropdown()
-    });
-    let mut choice = None;
-    egui::Popup::menu(&response).show(|ui| {
-        ui.set_min_width(170.);
-        for (preference, name, action) in [
-            (
-                egui::ThemePreference::System,
-                "Match System",
-                "theme_system",
-            ),
-            (egui::ThemePreference::Light, "Light", "theme_light"),
-            (egui::ThemePreference::Dark, "Dark", "theme_dark"),
-        ] {
-            if ui.selectable_label(current == preference, name).clicked() {
-                choice = Some(action);
-                ui.close();
-            }
-        }
-    });
-    choice
-}
-/// Switch Match System / Light / Dark and remember it.
-pub(super) fn set_theme_preference(ctx: &egui::Context, preference: egui::ThemePreference) {
-    ctx.set_theme(preference);
-    let _ = theme::save_preference(preference);
-}
 /// Change visual treatment without touching geometry or the light/dark choice.
 pub(super) fn set_visual_style(ctx: &egui::Context, style: theme::Style) -> anyhow::Result<()> {
     theme::save_style(style)?;

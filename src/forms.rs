@@ -105,6 +105,12 @@ pub fn fields(bytes: &[u8]) -> Result<Vec<Field>> {
     fields_in(&Document::load_mem(bytes)?, bytes)
 }
 pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
+    fields_with_geometry(doc, &content::PageGeometry::new(bytes))
+}
+pub(crate) fn fields_with_geometry(
+    doc: &Document,
+    geometry: &content::PageGeometry<'_>,
+) -> Result<Vec<Field>> {
     let mut limits = rules::Limits::default();
     let Some(form) = doc.catalog()?.get(b"AcroForm").ok() else {
         return Ok(vec![]);
@@ -112,7 +118,7 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
     let form = doc.dereference(form)?.1.as_dict()?;
     ensure!(!form.has(b"XFA"), xfa::READ_ONLY);
     let roots = doc.dereference(form.get(b"Fields")?)?.1.as_array()?;
-    let geometry = crate::annotations::page_geometry(bytes)?;
+    let geometry = geometry.resolve()?;
     let mut pages = HashMap::new();
     for (n, id) in doc.get_pages() {
         if let Ok(a) = doc.get_dictionary(id)?.get(b"Annots") {
@@ -228,7 +234,10 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
                 widgets.push(Widget {
                     id: wid,
                     page,
-                    rect: content::displayed_rect(r, geometry[page].1),
+                    rect: content::displayed_rect(
+                        r,
+                        geometry.get(page).context("Page geometry missing")?.1,
+                    ),
                 });
             }
         }

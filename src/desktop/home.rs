@@ -173,6 +173,14 @@ impl Home {
         self.previews
             .remove(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
     }
+    pub(super) fn remember_loaded(&mut self, paths: &[PathBuf]) {
+        if !paths.is_empty() {
+            self.change(|h| h.record_opened(paths));
+            for path in paths {
+                self.previews.remove(path);
+            }
+        }
+    }
     // Both the native and compact menus read this on every frame. Page
     // position updates leave paths and their ordering unchanged.
     pub(super) fn menu_items(&self) -> Arc<[recent_menu::Recent]> {
@@ -423,9 +431,6 @@ impl Viewer {
                 .clicked()
             {
                 action = Some(HomeAction::Command("settings"));
-            }
-            if let Some(choice) = ui::theme_menu(ui, compact) {
-                action = Some(HomeAction::Command(choice));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 home_customize(ui, &mut self.home);
@@ -1391,17 +1396,19 @@ mod tests {
         }
     }
     #[test]
-    fn home_header_routes_appearance_and_settings_without_opening_a_document() {
+    fn home_offers_appearance_only_inside_settings() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
-        home_click(&mut app, &ctx, "Appearance");
-        home_click(&mut app, &ctx, "Dark");
-        assert_eq!(
-            ctx.options(|o| o.theme_preference),
-            egui::ThemePreference::Dark
-        );
+        let nodes = frame(&mut app, &ctx, 1200., vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+        assert!(!nodes.iter().any(|(_, n)| n.label() == Some("Appearance")));
         home_click(&mut app, &ctx, "Settings");
+        home_click(&mut app, &ctx, "Appearance");
+        home_control(&mut app, &ctx, "Match System");
         assert!(app.digital.open && app.home.visible && app.tabs.is_empty());
     }
     #[test]
@@ -1705,7 +1712,7 @@ mod tests {
                     );
                     let mut right = 0.;
                     let mut center = None::<f64>;
-                    for label in ["Settings", "Appearance", "Performance", "Customize"] {
+                    for label in ["Settings", "Performance", "Customize"] {
                         let r = bounds(label, Role::Button);
                         let mid = (r.y0 + r.y1) / 2.;
                         assert!(

@@ -1,6 +1,8 @@
 use lopdf::{Document, Object, Stream, dictionary};
 use mypdf_milestone0::{annotations as ann, content, convert, document, forms, svg};
 use std::sync::{Arc, OnceLock};
+#[path = "support/load_pdf.rs"]
+mod load_pdf;
 fn fixture() -> &'static Vec<u8> {
     static PDF: OnceLock<Vec<u8>> = OnceLock::new();
     PDF.get_or_init(|| document::fixture(&document::default_font().unwrap()).unwrap())
@@ -231,6 +233,112 @@ fn form_fixture() -> Vec<u8> {
     d.catalog_mut().unwrap().set("AcroForm", form);
     content::serialize(&mut d).unwrap()
 }
+#[test]
+fn page_inspection_preserves_positions_and_widgets_before_text_analysis() {
+    let bytes = content::add_image(&form_fixture(), 1, [100., 500., 140., 530.], &png()).unwrap();
+    let mut doc = Document::load_mem(&bytes).unwrap();
+    let page = doc.get_pages()[&1];
+    doc.get_dictionary_mut(page).unwrap().set("Rotate", 90);
+    let bytes = content::serialize(&mut doc).unwrap();
+    let mut borders = Vec::new();
+    let info = content::inspect_page(&bytes, 1, Some(&mut borders)).unwrap();
+    let mut expected_borders = Vec::new();
+    let runs =
+        mypdf_milestone0::text_geometry::inspect(&bytes, 1, Some(&mut expected_borders)).unwrap();
+    assert!(!runs.is_empty());
+    assert_eq!(borders, expected_borders);
+    assert_eq!(
+        serde_json::to_value(info.text.unwrap()).unwrap(),
+        serde_json::to_value(runs).unwrap()
+    );
+    let images = info.images.unwrap();
+    assert_eq!(images.len(), 1);
+    let reference = content::images(&bytes, 1).unwrap().remove(0);
+    assert_eq!(images[0].index, reference.index);
+    assert_eq!(images[0].rect, reference.rect);
+    let fields = info.fields.unwrap();
+    let designed = info.designed.unwrap();
+    assert_eq!(fields.len(), 4);
+    assert_eq!(designed.len(), 4);
+    let name = fields.iter().find(|field| field.name == "Name").unwrap();
+    let design = designed.iter().find(|field| field.id == name.id).unwrap();
+    assert_eq!(name.widgets.len(), 2);
+    assert_eq!(design.widgets.len(), 2);
+    for widget in &name.widgets {
+        assert!(
+            design
+                .widgets
+                .iter()
+                .any(|w| w.id == widget.id && w.rect == widget.rect)
+        );
+    }
+}
+
+#[test]
+fn page_inspection_keeps_independent_errors_local() {
+    let mut doc = Document::load_mem(&form_fixture()).unwrap();
+    let page = doc.get_pages()[&1];
+    let mut decoded = doc.get_and_decode_page_content(page).unwrap();
+    decoded
+        .operations
+        .push(lopdf::content::Operation::new("Do", vec![]));
+    let stream = doc.add_object(Stream::new(dictionary! {}, decoded.encode().unwrap()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    let bytes = content::serialize(&mut doc).unwrap();
+    let info = content::inspect_page(&bytes, 1, None).unwrap();
+    assert!(info.images.is_err());
+    assert!(
+        info.text
+            .unwrap()
+            .iter()
+            .any(|r| r.text == "MyPDF form proof" && r.rect.is_some())
+    );
+    assert_eq!(info.fields.unwrap().len(), 4);
+    assert_eq!(info.designed.unwrap().len(), 4);
+    let missing = content::inspect_page(&bytes, 2, None).unwrap();
+    assert!(missing.images.is_err() && missing.text.is_err());
+    assert_eq!(missing.fields.unwrap().len(), 4);
+    assert_eq!(missing.designed.unwrap().len(), 4);
+}
+
+#[test]
+#[ignore = "paired Edit/Forms inspection timing, use --release --nocapture"]
+fn page_inspection_timing() {
+    let bytes = load_pdf::report(120, 2048);
+    let mut times = [Vec::new(), Vec::new()];
+    for round in 0..12 {
+        for which in [round % 2, 1 - round % 2] {
+            let start = std::time::Instant::now();
+            let mut borders = Vec::new();
+            let info = if which == 0 {
+                content::PageInspection {
+                    text: mypdf_milestone0::text_geometry::inspect(&bytes, 60, Some(&mut borders)),
+                    images: content::images(&bytes, 60),
+                    fields: forms::fields(&bytes),
+                    designed: mypdf_milestone0::form_design::describe(&bytes),
+                }
+            } else {
+                content::inspect_page(&bytes, 60, Some(&mut borders)).unwrap()
+            };
+            if round > 0 {
+                times[which].push(start.elapsed().as_micros());
+            }
+            assert_eq!(info.text.unwrap()[0].text, "Synthetic page 60");
+            assert_eq!(info.images.unwrap().len(), 1);
+            assert!(info.fields.unwrap().is_empty() && info.designed.unwrap().is_empty());
+        }
+    }
+    for t in &mut times {
+        t.sort_unstable();
+    }
+    println!(
+        "inspection_pairs=11 separate_median_us={} shared_median_us={}",
+        times[0][5], times[1][5]
+    );
+}
+
 #[test]
 fn selected_text_occurrence_and_certified_guard() {
     let mut d = Document::load_mem(fixture()).unwrap();

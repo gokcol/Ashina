@@ -95,13 +95,13 @@ pub fn extract_signatures_from_doc(doc: &Document) -> Result<Vec<ExtractedSignat
     };
 
     // Get the Fields array
-    let fields = match acroform.get(b"Fields") {
-        Ok(Object::Array(arr)) => arr.clone(),
+    let fields = match acroform.get_deref(b"Fields", doc) {
+        Ok(Object::Array(arr)) => arr,
         _ => return Ok(signatures),
     };
 
     // Walk each field looking for signature fields
-    for field_ref in &fields {
+    for field_ref in fields {
         let field_id = match field_ref.as_reference() {
             Ok(id) => id,
             Err(_) => continue,
