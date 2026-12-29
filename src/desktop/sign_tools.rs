@@ -92,7 +92,7 @@ impl State {
                     "Choose the signature first, then click on the PDF to place it.".into()
                 }
                 (false, true, Some(name)) => {
-                    format!("Draw a box on the PDF to sign a copy with “{name}”.")
+                    format!("Place “{name}”, adjust the preview, then confirm to sign a copy.")
                 }
                 (false, true, None) => {
                     "Finish setting up your default signature to use Quick Sign.".into()
@@ -162,6 +162,7 @@ impl Viewer {
     pub(super) fn signature_fields_visible(&self) -> bool {
         self.editor.mode == editing::Mode::Sign
             && !self.digital.open
+            && !self.digital.quick_review
             && !self.digital.busy
             && !self.editor.signature_open
             && self.workbench.paste.is_none()
@@ -214,17 +215,19 @@ impl Viewer {
                     "Click to place a box or drag to choose its size · Esc cancels",
                 )
             }
-        } else if self.digital_docked() {
+        } else if self.reviewing_placement() {
             let hint = if self.digital.panel == digital::Panel::Signatures {
                 "Check the appearance, then choose Back to signing."
+            } else if self.digital.fixed_signature_field() {
+                "This field stays in place · ✓ signs a copy · Esc cancels"
             } else {
-                "Check the preview, then choose Sign and save a copy."
+                "Drag or use arrows to move · Shift moves 10 pt · ✓ signs a copy · Esc cancels"
             };
             ("Review your digital signature", hint)
         } else if next_field.is_some() {
             (
                 field_summary.as_str(),
-                "Choose a highlighted “Sign here” box to review your signature.",
+                "Choose a highlighted field to review your signature.",
             )
         } else {
             return;
@@ -274,17 +277,27 @@ impl Viewer {
 
     pub(super) fn signing_ribbon(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
         let mut action = None;
+        let compact = ui.available_width() < 760.;
         for (icon, label, key) in [
             (Icon::Pen, "Sign in ink", "sign_ink"),
             (Icon::Shield, "Digital Sign", "sign_digital"),
             (Icon::Sign, "Quick Sign", "sign_quick"),
+            (Icon::Form, "Request signature", "request_signature"),
             (Icon::Settings, "Manage signatures", "sign_manage"),
         ] {
             let selected = self.signing_tool_selected(key);
+            let mut button = ActionButton::new(icon, label).selected(selected);
+            if compact && key == "sign_manage" {
+                button = button.compact();
+            }
+            if key == "request_signature" {
+                button = button.tooltip("Place a blank signature field for someone else. Save and share the PDF when ready.");
+            }
             if ui
                 .add_enabled(
-                    !self.digital.busy,
-                    ActionButton::new(icon, label).selected(selected),
+                    !self.digital.busy
+                        && (key != "request_signature" || self.can_request_signature()),
+                    button,
                 )
                 .clicked()
             {
@@ -323,6 +336,7 @@ impl Viewer {
                 || self.workbench.paste.is_some())
     }
     pub(super) fn cancel_signing_tool(&mut self) {
+        self.digital.quick_review = false;
         self.sign_tools.armed = None;
         self.editor.signature_open = false;
         self.editor.pending_sign_rect = None;
@@ -338,6 +352,7 @@ impl Viewer {
         }
         self.workbench.paste = None;
         self.editor.signature_open = false;
+        self.digital.quick_review = false;
         self.editor.pending_sign_rect = None;
         self.editor.mode = editing::Mode::Sign;
         self.sign_tools.armed = match action {
@@ -389,6 +404,12 @@ pub(super) fn empty_fields_overlay(
             page_rect.min + vec2(l, t) * scale,
             page_rect.min + vec2(r, b) * scale,
         );
+        let prompt = if field.caption.trim().is_empty() {
+            mypdf_milestone0::form_design::DEFAULT_SIGNATURE_CAPTION
+        } else {
+            field.caption.trim()
+        };
+        let label = format!("{prompt} · {}", field.name);
         let response = ui
             .interact(
                 rect,
@@ -396,15 +417,16 @@ pub(super) fn empty_fields_overlay(
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("Sign here · {}", field.name));
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                true,
-                format!("Sign here · {}", field.name),
-            )
-        });
+            .on_hover_text(&label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
         let active = response.hovered() || response.has_focus();
+        let text = painter.layout_no_wrap(prompt.into(), ui::strong(ui, 12.5), theme::on_accent());
+        let size = vec2(text.size().x + 34., 22.);
+        let fits = rect.width() >= size.x + 4. && rect.height() >= size.y + 4.;
+        if fits && !field.caption.is_empty() {
+            // Hide the printed prompt only when replacing it with a clickable badge.
+            painter.rect_filled(rect, 0., theme::surface());
+        }
         painter.rect_filled(
             rect,
             4.,
@@ -416,10 +438,7 @@ pub(super) fn empty_fields_overlay(
             Stroke::new(if active { 3. } else { 2. }, theme::accent()),
             egui::StrokeKind::Inside,
         );
-        let text =
-            painter.layout_no_wrap("Sign here".into(), ui::strong(ui, 12.5), theme::on_accent());
-        let size = vec2(text.size().x + 34., 22.);
-        if rect.width() >= size.x + 4. && rect.height() >= size.y + 4. {
+        if fits {
             let badge = Rect::from_center_size(rect.center(), size);
             painter.rect_filled(badge, 4., theme::accent());
             ui::draw_icon(
@@ -433,7 +452,7 @@ pub(super) fn empty_fields_overlay(
                 text,
                 theme::on_accent(),
             );
-        } else if rect.width().min(rect.height()) >= 16. {
+        } else if field.caption.is_empty() && rect.width().min(rect.height()) >= 16. {
             ui::draw_icon(
                 &painter,
                 Rect::from_center_size(rect.center(), vec2(14., 14.)),
@@ -460,6 +479,9 @@ pub(super) fn paint_signature_region(ui: &egui::Ui, page: Rect, rect: Rect, capt
         Stroke::new(2., theme::accent()),
         egui::StrokeKind::Outside,
     );
+    if caption.is_empty() {
+        return;
+    }
     let text = painter.layout_no_wrap(caption.into(), ui::strong(ui, 12.), theme::on_accent());
     let size = text.size() + vec2(16., 6.);
     if size.x > clip.width() {
@@ -492,6 +514,15 @@ mod tests {
             },
             |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
         )
+    }
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
     fn click(app: &mut Viewer, ctx: &egui::Context, at: egui::Pos2) {
         for pressed in [true, false] {
@@ -705,6 +736,115 @@ mod tests {
     }
 
     #[test]
+    fn preview_moves_with_mouse_touch_and_keys_before_discard_without_editing() {
+        use super::super::tests::click_event;
+        use egui::{Event, Key, Modifiers, TouchPhase};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app.active_document_ready() || app.tabs[0].capabilities.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let id = app.tabs[0].id;
+        let original = app.tabs[0].bytes.clone();
+        app.digital.preview_identities(digital::Panel::Sign);
+        app.digital.open = false;
+        app.sidebar = false;
+        app.tabs[0].zoom = Zoom::Scale(1.5);
+        app.sign_in_area();
+        app.editor.select_tool(editing::Tool::Select);
+        app.editor.pending_sign_rect = Some((id, 0, [100., 110., 340., 182.]));
+        let cancel = "Cancel signature placement";
+        assert_eq!(bounds(&mut app, &ctx, cancel).len(), 1);
+        while !app.digital.previews_ready() {
+            assert!(std::time::Instant::now() < deadline);
+            frame(&mut app, &ctx, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let region = |app: &Viewer| app.signature_preview_region().unwrap().2;
+        let start = region(&app);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                key(Key::ArrowRight, Modifiers::NONE),
+                key(Key::ArrowDown, Modifiers::SHIFT),
+            ],
+        );
+        let moved = region(&app);
+        assert_eq!(
+            moved,
+            [start[0] + 1., start[1] + 10., start[2] + 1., start[3] + 10.]
+        );
+        for touch in [false, true] {
+            frame(&mut app, &ctx, vec![]);
+            let rect = ctx
+                .read_response(egui::Id::new((id, 0usize, "signature_placement")))
+                .unwrap()
+                .rect;
+            let press = rect.center() + vec2(-16., 7.);
+            let before = region(&app);
+            for (phase, delta) in [
+                (TouchPhase::Start, vec2(0., 0.)),
+                (TouchPhase::Move, vec2(21., 9.)),
+                (TouchPhase::End, vec2(36., 18.)),
+            ] {
+                let pos = press + delta;
+                let mut events = if phase == TouchPhase::Move {
+                    vec![Event::PointerMoved(pos)]
+                } else {
+                    click_event(pos, phase == TouchPhase::Start)
+                };
+                if touch {
+                    events.insert(
+                        0,
+                        Event::Touch {
+                            device_id: egui::TouchDeviceId(1),
+                            id: egui::TouchId(1),
+                            phase,
+                            pos,
+                            force: None,
+                        },
+                    );
+                    if phase == TouchPhase::End {
+                        events.push(Event::PointerGone);
+                    }
+                }
+                frame(&mut app, &ctx, events);
+            }
+            assert_eq!(
+                region(&app),
+                [
+                    before[0] + 24.,
+                    before[1] + 12.,
+                    before[2] + 24.,
+                    before[3] + 12.
+                ],
+                "touch={touch}"
+            );
+        }
+        let at = bounds(&mut app, &ctx, cancel)[0];
+        click(&mut app, &ctx, at);
+        assert!(app.signature_preview_region().is_none() && !app.digital.open);
+        for shortcut in [Key::Delete, Key::Escape] {
+            app.quick_sign_in_area();
+            app.editor.select_tool(editing::Tool::Select);
+            app.editor.pending_sign_rect = Some((id, 0, start));
+            frame(&mut app, &ctx, vec![]);
+            assert!(app.digital.quick_review);
+            frame(&mut app, &ctx, vec![key(shortcut, Modifiers::NONE)]);
+            assert!(!app.digital.quick_review && app.signature_preview_region().is_none());
+        }
+        assert!(!app.digital.busy);
+        assert_eq!(app.tabs[0].bytes, original);
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+    }
+
+    #[test]
     fn sign_mode_finds_fields_then_reviews_the_chosen_one_at_its_exact_position() {
         use mypdf_milestone0::form_design::{self, FieldType, Properties};
         use mypdf_milestone0::pages::{self, Operation};
@@ -723,14 +863,10 @@ mod tests {
         )
         .unwrap();
         let region = [100., 120., 320., 170.];
-        let (pdf, _) = form_design::add(
-            &pages,
-            1,
-            region,
-            FieldType::Signature,
-            &Properties::new(FieldType::Signature, "Approval"),
-        )
-        .unwrap();
+        let mut approval = Properties::new(FieldType::Signature, "Approval");
+        approval.caption = "Auditor approval".into();
+        let (pdf, _) =
+            form_design::add(&pages, 1, region, FieldType::Signature, &approval).unwrap();
         let (pdf, _) = form_design::add(
             &pdf,
             1,
@@ -746,7 +882,7 @@ mod tests {
             frame(&mut app, &ctx, vec![]);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(bounds(&mut app, &ctx, "Sign here · Approval").is_empty());
+        assert!(bounds(&mut app, &ctx, "Auditor approval · Approval").is_empty());
         let at = bounds(&mut app, &ctx, "Sign")[0];
         click(&mut app, &ctx, at);
         while app.tabs[0].empty_signature_fields().next().is_none() {
@@ -774,7 +910,7 @@ mod tests {
         assert!(app.signature_preview_region().is_none());
         click(&mut app, &ctx, arm);
         app.inspector = false;
-        let field = bounds(&mut app, &ctx, "Sign here · Approval")[0];
+        let field = bounds(&mut app, &ctx, "Auditor approval · Approval")[0];
         click(&mut app, &ctx, field);
         assert_eq!(
             app.signature_preview_region(),
@@ -782,13 +918,18 @@ mod tests {
         );
         assert!(app.digital_docked());
         assert!(app.inspector);
-        assert!(bounds(&mut app, &ctx, "Sign here · Approval").is_empty());
+        assert!(bounds(&mut app, &ctx, "Auditor approval · Approval").is_empty());
         let float = bounds(&mut app, &ctx, "Float right panel")[0];
         click(&mut app, &ctx, float);
         let minimize = bounds(&mut app, &ctx, "Minimize Inspector to toolbar")[0];
         click(&mut app, &ctx, minimize);
         assert!(bounds(&mut app, &ctx, "Dock right panel").is_empty());
         assert!(!app.inspector && app.digital_docked());
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::ArrowRight, egui::Modifiers::SHIFT)],
+        );
         assert_eq!(
             app.signature_preview_region(),
             Some((app.tabs[0].id, 1, region))
@@ -800,6 +941,23 @@ mod tests {
             app.signature_preview_region(),
             Some((app.tabs[0].id, 1, region))
         );
+        // A tap on a fixed field with Quick Sign armed must not bypass approval.
+        let close = bounds(&mut app, &ctx, "Cancel signature placement")[0];
+        click(&mut app, &ctx, close);
+        app.inspector = false;
+        app.digital.preview_identities(digital::Panel::Sign);
+        app.quick_sign_in_area();
+        let fixed = bounds(&mut app, &ctx, "Auditor approval · Approval")[0];
+        click(&mut app, &ctx, fixed);
+        assert!(app.digital.quick_review && !app.digital.busy && !app.digital.open);
+        assert!(app.digital.fixed_signature_field());
+        assert_eq!(
+            app.signature_preview_region(),
+            Some((app.tabs[0].id, 1, region))
+        );
+        let close = bounds(&mut app, &ctx, "Cancel signature placement")[0];
+        click(&mut app, &ctx, close);
+        assert!(!app.digital.quick_review && !app.digital.busy);
         assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
     }
 
@@ -823,7 +981,7 @@ mod tests {
                             workflow_message(
                                 ui,
                                 "1 empty signature field",
-                                "Choose a highlighted “Sign here” box to review your signature.",
+                                "Choose a highlighted field to review your signature.",
                                 Some(ActionButton::new(Icon::Right, label).primary()),
                             )
                         });

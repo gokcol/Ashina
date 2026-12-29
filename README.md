@@ -2,12 +2,14 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 3.9** (Mac build **336**) retries failed update checks and keeps unread Windows update reminders across restarts.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 4.0** (Mac build **337**) lets you fine-tune signature placement and add personalized prompts for other signers.
 
-[Download Ashina 3.9.0](https://github.com/gokcol/Ashina/releases/tag/v3.9.0) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
+[Download Ashina 4.0.0](https://github.com/gokcol/Ashina/releases/tag/v4.0.0) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
 
 ## Recent improvements
 
+- In **Digital Sign** and **Quick Sign**, drag a new signature preview with a mouse or finger, or nudge it with the arrow keys. Choose **✓** to sign a copy or **×** to cancel.
+- Choose **Sign → Request signature** to place a blank field. Keep “Sign here” or give each field its own prompt, then save and share the PDF.
 - In the Microsoft Store edition, choose **☰ → Help → Check for Updates…** to go straight to Ashina’s listing even if the check fails. **Later** dismisses just the current reminder.
 - Toolbar icons show a single tooltip with a shortcut or hint. Windows menus fit more commands on screen while keeping the same button height for mouse and touch.
 - Hover over a shortened filename in **Open Recent** to see the full path in one tooltip.
@@ -40,7 +42,7 @@
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
-On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0.dmg), quit Ashina and replace it in Applications.
+On Mac, choose **Ashina → Check for Updates…** in version 3.2.6 or later. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v4.0.0/Ashina-4.0.0.dmg), quit Ashina and replace it in Applications.
 
 **Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
 
@@ -94,10 +96,10 @@ Choose **File → Document Properties…** on Mac or Windows (also available thr
 
 ## Choose a Windows download
 
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v3.9.0) includes two Windows architectures.
+The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v4.0.0) includes two Windows architectures.
 
-- **ARM64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-Setup-arm64.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-windows-arm64.zip) for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-Setup.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v3.9.0/Ashina-3.9.0-windows-x64.zip) for Intel/AMD PCs.
+- **ARM64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v4.0.0/Ashina-4.0.0-Setup-arm64.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v4.0.0/Ashina-4.0.0-windows-arm64.zip) for Windows on ARM and Parallels on Apple Silicon.
+- **x64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v4.0.0/Ashina-4.0.0-Setup.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v4.0.0/Ashina-4.0.0-windows-x64.zip) for Intel/AMD PCs.
 
 Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
@@ -291,7 +293,7 @@ Click the house icon in the tab bar or press **⇧⌘H** to open **Home**. Outsi
 
 Home includes Open Files, New Blank PDF, tool shortcuts, searchable Recents and Favorites, and first-page previews. The default order is Drop Area, Tools, Recents, then Favorites. **Customize** lets you drag sections into a new order, use up/down buttons, hide or restore sections, and restore the default layout. Layout changes are saved locally; at least one section remains visible. Returning Home keeps open tabs and pending text. The local history stores up to 50 recents and 100 favorites; clearing/removing shortcuts does not delete PDFs. Preview generation is asynchronous and memory-bounded (files above 64 MB use a document placeholder).
 
-The top row switches **Read / Annotate / Edit / Draw / Forms / Sign / Pages / Export**. A context ribbon underneath contains the tools for that mode. The **Sign** ribbon offers **Sign in ink**, **Digital Sign**, **Quick Sign** and **Manage signatures**. Finish any active text edit before signing. Esc cancels placement. Zoom, page navigation, Undo/Redo and recovery status share the footer. At narrow window widths, mode labels collapse to accessible icon buttons with tooltips.
+The top row switches **Read / Annotate / Edit / Draw / Forms / Sign / Pages / Export**. A context ribbon underneath contains the tools for that mode. The **Sign** ribbon offers **Sign in ink**, **Digital Sign**, **Quick Sign**, **Request signature** and **Manage signatures**. Finish any active text edit before signing. Esc cancels placement. Zoom, page navigation, Undo/Redo and recovery status share the footer. At narrow window widths, mode labels collapse to accessible icon buttons with tooltips.
 
 Select a drawing by clicking it; click empty page space or the gray surround to clear its selection. Lines and arrows are selected near their strokes, rather than throughout an empty bounding rectangle. A click on existing artwork selects it even with a drawing tool armed; an in-progress polyline/polygon keeps receiving vertices until finished or canceled. The inspector stays in place to avoid shifting the page when selection clears.
 
@@ -328,7 +330,11 @@ For finer control, expand **Size and spacing**, **Text appearance & position**, 
 
 **Digital IDs** lists the IDs Ashina can use, grouped by where they live: *On this Mac (Keychain)*, *Smart cards and USB tokens* (any card or token macOS recognises through its driver), *Files* (.p12/.pfx) and *Certificates for checking signatures*. Each shows a plain status: *Ready · valid until …*, *Ready · expires soon* (within 30 days), *Expired* or *Not available right now*, and the one Quick Sign uses carries a *Quick Sign* pill. Selecting an ID offers **Use in a new signature**, **Share certificate…** (the public .cer for people who check your signatures), **Back up…** for files, trust controls (**Trust in Ashina**, **Trust on this Mac** or **Stop trusting**) and the certificate details. **More options** keeps creating a passphrase-protected .p12 file, adding a public certificate, and choosing another keychain. Ashina discovers Keychain and token identities in the background once at launch, with an explicit Refresh action for changed stores; missing identities are marked unavailable instead of substituting another certificate. The **Trusted** tab lists the certificates Ashina trusts, kept between sessions in `trusted_certificates.json` in the data folder. Adobe Acrobat keeps its own list, so people who receive your PDFs trust your certificate in Acrobat themselves. PKCS#12 references remember only the file, alias and certificate, and still require the passphrase when signing. On Windows, the equivalent adapter uses the Current User Personal certificate store. Hardware-token compatibility depends on the installed provider; native Windows certificate signing remains a separate validation limit below.
 
-With **Use my default digital signature** selected, choose **Sign → Quick Sign** and draw a box or click to place a default-size box. Keychain and token IDs may ask for authorization. File IDs prompt for the passphrase. After successful signing the dialog closes and the signed copy opens. The signed copy is saved next to the original as *Name-signed.pdf* (then *Name-signed 2.pdf*, …), never replacing a file, and opens in a new tab. Unsaved new documents ask for a filename. If the default is unavailable, Quick Sign opens signature setup and explains what is missing. **Sign → Digital Sign** first asks for the box on the page, then opens the **Sign** tab: pick any saved signature from its cards, check the preview of the real box, and optionally open **More options** for the reason, location, field name, page and exact rectangle.
+Choose **Sign → Digital Sign** to pick a saved signature and review its settings, or **Quick Sign** to use your default. Click to place a standard box or drag to draw one. Drag the preview with your mouse or finger, or press an arrow key to move it by 1 point. Hold Shift for 10 points. Existing signature fields stay fixed. Choose **✓** to sign a copy or **×** to discard the preview.
+
+**Digital Sign** opens the **Sign** panel after placement. Choose a saved signature and use **More options** to set a reason, location or precise coordinates for a new box. **Quick Sign** uses the signature you starred when **Use my default digital signature** is selected. If that signature is unavailable, setup explains what is missing. Keychain and token IDs may ask for authorization. File IDs prompt for a passphrase. Quick Sign opens the signed copy in a new tab and saves it next to the original as *Name-signed.pdf* (then *Name-signed 2.pdf*, …). Unsaved new documents ask for a filename.
+
+To request another person’s signature, choose **Sign → Request signature** and click or drag on the page. In the field’s properties, change **Signing prompt** from “Sign here” to wording such as “Auditor signature” and choose **Apply changes**. The prompt is separate from the field name. Save and share the PDF yourself. Ashina does not send invitations.
 
 Settings groups **Ink signatures**, **Digital signatures**, **Digital IDs** and **Trusted** as tabs under **Signatures**, with **Appearance** as the second main section.
 

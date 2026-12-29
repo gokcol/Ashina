@@ -143,7 +143,8 @@ impl Viewer {
                 _ => "Drag on the page to draw · Esc cancels",
             },
             Mode::Forms => "Fill a field or choose Design to add and arrange fields",
-            Mode::Sign => "Choose a signature or a digital certificate",
+            Mode::Sign if self.reviewing_placement() => "Your original PDF stays unchanged",
+            Mode::Sign => "Choose a signature or request one",
             Mode::Pages => "Select pages to reorder, rotate, extract or delete",
             Mode::Convert => "Choose an output format and save a new file",
         }

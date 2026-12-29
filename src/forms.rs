@@ -43,6 +43,8 @@ pub struct Field {
     pub id: ObjectId,
     pub name: String,
     pub value: String,
+    /// Prompt on the first signature widget, independent of its signing value.
+    pub signature_caption: String,
     pub kind: FieldKind,
     pub widgets: Vec<Widget>,
     pub reason: Option<String>,
@@ -355,6 +357,15 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
             .as_ref()
             .map(string)
             .unwrap_or_default();
+        let signature_caption = if matches!(kind, FieldKind::Signature { .. }) {
+            widgets
+                .first()
+                .and_then(|w| doc.get_dictionary(w.id).ok())
+                .map(|w| form_design::widget_caption(doc, w))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         out.push(Field {
             id,
             name: if name.is_empty() {
@@ -363,6 +374,7 @@ pub(crate) fn fields_in(doc: &Document, bytes: &[u8]) -> Result<Vec<Field>> {
                 name
             },
             value,
+            signature_caption,
             kind,
             widgets,
             reason,

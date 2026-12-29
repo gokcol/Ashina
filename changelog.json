@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "4.0.0",
+      "changes": [
+        "In Digital Sign and Quick Sign, drag a new signature preview with your mouse or finger. Nudge it with the arrow keys by 1 point, or hold Shift for 10 points. Existing signature fields stay in place.",
+        "Choose ✓ to sign a copy or × to discard the preview without changing the PDF.",
+        "Use Sign → Request signature to add a blank field. Keep “Sign here” or set a different prompt for each signer, then save and share the PDF yourself."
+      ]
+    },
+    {
       "version": "3.9.0",
       "changes": [
         "If a daily update check fails, Ashina tries again after 30 minutes, then every four hours until the check succeeds.",

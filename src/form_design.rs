@@ -18,6 +18,8 @@ const PUSH: i64 = 1 << 16;
 const COMBO: i64 = 1 << 17;
 const EDIT: i64 = 1 << 18;
 
+pub const DEFAULT_SIGNATURE_CAPTION: &str = "Sign here";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FieldType {
     Text,
@@ -183,6 +185,7 @@ pub struct Properties {
     pub options: Vec<String>,
     /// A dropdown also accepts typed text.
     pub editable: bool,
+    /// The button label or the prompt shown until a signature field is signed.
     pub caption: String,
     pub action: Action,
     pub date_format: String,
@@ -232,6 +235,7 @@ impl Properties {
             editable: false,
             caption: match kind {
                 FieldType::Button => "Button".into(),
+                FieldType::Signature => DEFAULT_SIGNATURE_CAPTION.into(),
                 _ => String::new(),
             },
             action: Action::None,
@@ -754,8 +758,8 @@ fn mark_appearance(
     form_stream(doc, widget, w, h, body, Dictionary::new())
 }
 
-/// A push button with its caption, or an image field with its picture.
-fn button_appearance(
+/// A centered button label, unsigned signature prompt or image field.
+fn captioned_appearance(
     doc: &mut Document,
     widget: ObjectId,
     look: &Look,
@@ -954,6 +958,31 @@ fn read_button_action(doc: &Document, widget: &Dictionary) -> Option<Action> {
     }
 }
 
+/// /MK /CA keeps the editable caption separate from a field's name, tooltip
+/// and value. The normal appearance draws it for readers that ignore /CA.
+pub(crate) fn widget_caption(doc: &Document, widget: &Dictionary) -> String {
+    dict_of(doc, widget, b"MK")
+        .and_then(|appearance| appearance.get(b"CA").ok())
+        .map(|caption| text_of(resolve(doc, caption)))
+        .unwrap_or_default()
+}
+
+/// Regenerate an authored request's unsigned appearance after the signature
+/// has been cleared. An existing field with no caption stays unlabelled.
+pub(crate) fn signature_prompt(
+    doc: &mut Document,
+    field: ObjectId,
+    widget: ObjectId,
+) -> Option<ObjectId> {
+    let caption = widget_caption(doc, doc.get_dictionary(widget).ok()?);
+    if caption.trim().is_empty() || caption.chars().count() > 200 {
+        return None;
+    }
+    let look = look(doc, field, widget);
+    // A missing font on the recipient's computer must not prevent removal.
+    captioned_appearance(doc, widget, &look, &caption, None).ok()
+}
+
 /// Read the authored action for a visible, enabled push button on a page.
 pub(crate) fn page_button(doc: &Document, id: ObjectId) -> Option<(String, Action)> {
     let widget = doc.get_dictionary(id).ok()?;
@@ -966,10 +995,7 @@ pub(crate) fn page_button(doc: &Document, id: ObjectId) -> Option<(String, Actio
     if kind_of(doc, id) != Some(FieldType::Button) || flags(doc, id) & READ_ONLY != 0 {
         return None;
     }
-    let caption = dict_of(doc, widget, b"MK")
-        .and_then(|appearance| appearance.get(b"CA").ok())
-        .map(|caption| text_of(resolve(doc, caption)))
-        .unwrap_or_default();
+    let caption = widget_caption(doc, widget);
     Some((caption.trim().chars().take(200).collect(), action))
 }
 
@@ -1072,25 +1098,18 @@ pub(crate) fn refresh_display(
                 n.set("Off", off_id);
                 n.into()
             }
-            FieldType::Button | FieldType::Image => {
-                let caption = doc
-                    .get_dictionary(widget)
-                    .ok()
-                    .and_then(|d| dict_of(doc, d, b"MK"))
-                    .and_then(|mk| mk.get(b"CA").ok())
-                    .map(text_of)
-                    .unwrap_or_default();
-                let icon = icon_of(doc, widget);
-                button_appearance(doc, widget, &look, &caption, icon)?.into()
-            }
-            FieldType::Signature => {
+            FieldType::Button | FieldType::Image | FieldType::Signature => {
                 // A signed field keeps the appearance its signature drew.
-                if inherited(doc, field, b"V").is_some() {
+                if kind == FieldType::Signature && inherited(doc, field, b"V").is_some() {
                     continue;
                 }
-                let (w, h) = widget_size(doc, widget)?;
-                let body = frame(&look, w, h, false);
-                form_stream(doc, widget, w, h, body, Dictionary::new())?.into()
+                let caption = widget_caption(doc, doc.get_dictionary(widget)?);
+                let icon = if kind == FieldType::Signature {
+                    None
+                } else {
+                    icon_of(doc, widget)
+                };
+                captioned_appearance(doc, widget, &look, &caption, icon)?.into()
             }
         };
         doc.get_dictionary_mut(widget)?
@@ -1443,10 +1462,9 @@ fn read_properties(
         options: options_of(doc, field).into_iter().map(|(_, l)| l).collect(),
         editable: ff & EDIT != 0,
         caption: match kind {
-            FieldType::Button => mk
-                .and_then(|m| m.get(b"CA").ok())
-                .map(text_of)
-                .unwrap_or_default(),
+            FieldType::Button | FieldType::Signature => {
+                wd.map(|w| widget_caption(doc, w)).unwrap_or_default()
+            }
             _ => String::new(),
         },
         action: wd
@@ -1702,6 +1720,9 @@ fn write_properties(
                 mk.set("CA", Object::string_literal(p.check_style.character()))
             }
             FieldType::Button => mk.set("CA", pdf_text(&p.caption)),
+            FieldType::Signature if !p.caption.trim().is_empty() => {
+                mk.set("CA", pdf_text(p.caption.trim()))
+            }
             _ => {}
         }
         if kind == FieldType::Image {

@@ -385,6 +385,7 @@ impl Viewer {
                         .then_some(SignatureView {
                             field: SignatureField {
                                 name: field.name,
+                                caption: field.signature_caption,
                                 page: Some(page),
                                 rect: Some(rect),
                                 signed: false,

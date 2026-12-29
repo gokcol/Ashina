@@ -14,6 +14,7 @@ use underskrift::CryptoSigner;
 use zeroize::Zeroizing;
 
 mod manager;
+mod placement;
 use manager::{Look, ManagerState, SavedSignature};
 
 #[derive(Clone, Copy, PartialEq, Hash)]
@@ -337,6 +338,8 @@ pub(super) struct DigitalState {
     layout: AppearanceLayout,
     /// Quick Sign is waiting for a box on the page.
     pub(super) quick: bool,
+    /// Review the placement using the default ID, without opening the inspector.
+    pub(super) quick_review: bool,
     /// Quick Sign needs the passphrase of a .p12/.pfx identity.
     quick_prompt: bool,
     /// The next asset added to the library becomes the signature artwork.
@@ -363,7 +366,7 @@ pub(super) struct DigitalState {
     look: Look,
     /// Quick Sign into this empty form field: name, page and displayed rectangle.
     pub(super) target_field: Option<(String, usize, [f32; 4])>,
-    /// The placed box is a form field's: sign it at exactly that size.
+    /// A form field owns its page and rectangle for the whole review.
     exact: bool,
 }
 fn bounded_read(path: &std::path::Path, limit: u64) -> anyhow::Result<Vec<u8>> {
@@ -511,6 +514,7 @@ impl DigitalState {
             asset_id: appearance.asset_id,
             layout: appearance.layout,
             quick: false,
+            quick_review: false,
             quick_prompt: false,
             adopt_asset: false,
             report: None,
@@ -562,6 +566,7 @@ impl DigitalState {
             && self.document != Some(tab.id)
         {
             self.document = Some(tab.id);
+            self.exact = false;
             self.apply_default_signature();
             self.select_default();
             self.sign_password = Zeroizing::new(String::new());
@@ -1117,7 +1122,10 @@ impl Viewer {
         if !self.digital.scan_started && !self.digital.scanning {
             self.digital.refresh_store(ctx, None);
         }
-        if self.digital.open && !self.digital.was_open {
+        if self.digital.open
+            && !self.digital.was_open
+            && (self.digital.panel != Panel::Sign || self.digital.manager.sign_with.is_none())
+        {
             self.digital.select_default();
         }
         self.digital.was_open = self.digital.open;
@@ -1257,6 +1265,7 @@ impl Viewer {
                     }
                     self.digital.open = false;
                     self.digital.quick = false;
+                    self.digital.quick_review = false;
                     self.digital.quick_prompt = false;
                     self.digital.sign_password = Zeroizing::new(String::new());
                     self.editor.pending_sign_rect = None;
@@ -1326,6 +1335,12 @@ impl Viewer {
             self.status = Some(("The image is now part of your signature.".into(), false));
         }
         self.digital.manager.receive(ctx);
+        if self.digital.quick_review && (self.digital.open || !self.reviewing_placement()) {
+            self.digital.quick_review = false;
+            self.digital.quick_prompt = false;
+            self.digital.sign_password = Zeroizing::default();
+        }
+        self.placement_shortcuts(ctx);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && !egui::Popup::is_any_open(ctx);
@@ -1346,7 +1361,7 @@ impl Viewer {
             }
         }
         if let Some((tab, page, rect)) = self.editor.pending_sign_rect.take() {
-            let rect = if std::mem::take(&mut self.digital.exact) {
+            let rect = if self.digital.exact {
                 rect
             } else {
                 self.fit_signature_box(tab, page, rect)
@@ -1356,17 +1371,9 @@ impl Viewer {
             self.digital.request.rect = Some(rect);
             self.digital.visible = true;
             if std::mem::take(&mut self.digital.quick) {
-                let file = self
-                    .digital
-                    .entries
-                    .iter()
-                    .find(|e| Some(&e.id) == self.digital.selected.as_ref())
-                    .is_some_and(|e| matches!(e.source, Source::File { .. }));
-                if file && self.digital.sign_password.is_empty() {
-                    self.digital.quick_prompt = true;
-                } else {
-                    self.quick_sign_now(ctx);
-                }
+                // Choosing a position or an existing field never authorizes signing.
+                self.digital.panel = Panel::Sign;
+                self.digital.quick_review = true;
             } else {
                 self.digital.open = true;
                 self.digital.panel = Panel::Sign;
@@ -1376,7 +1383,11 @@ impl Viewer {
         }
     }
     pub(super) fn digital_docked(&self) -> bool {
-        self.digital.open
+        self.digital.open && self.reviewing_placement()
+    }
+
+    pub(super) fn reviewing_placement(&self) -> bool {
+        (self.digital.open || self.digital.quick_review)
             && self.digital.visible
             && matches!(self.digital.panel, Panel::Sign | Panel::Signatures)
             && self.editor.mode == editing::Mode::Sign
@@ -1392,7 +1403,7 @@ impl Viewer {
     }
 
     pub(super) fn signature_preview_region(&self) -> Option<(u64, usize, [f32; 4])> {
-        if !self.digital_docked() {
+        if !self.reviewing_placement() {
             return None;
         }
         Some((
@@ -1406,7 +1417,7 @@ impl Viewer {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<(u64, usize, [f32; 4], TextureHandle)> {
-        if !self.digital_docked() {
+        if !self.reviewing_placement() {
             return None;
         }
         let assets = self
@@ -1442,11 +1453,20 @@ impl Viewer {
         request.page = self.digital.request.page;
         request.rect = self.digital.request.rect;
         let tab = self.digital.document?;
-        let texture = self
-            .digital
-            .manager
-            .preview_for(ctx, &format!("page:{tab}"), &request)?
-            .ok()?;
+        // Only show the current signature. A previous signer's cached image
+        // must never be offered for approval while a new preview is rendering.
+        let texture = match self.digital.manager.preview(ctx, &request)? {
+            Ok(texture) => texture,
+            Err(error) => {
+                if self.digital.quick_review {
+                    self.digital.quick_review = false;
+                    self.digital.open = true;
+                    self.inspector = true;
+                    self.digital.error = Some(format!("Could not draw your signature. {error}"));
+                }
+                return None;
+            }
+        };
         Some((
             tab,
             request.page,
@@ -2075,14 +2095,14 @@ impl Viewer {
                                 .num_columns(2)
                                 .spacing(vec2(12., 8.))
                                 .show(ui, |ui| {
-                                    for (label, value, hint, limit) in [
-                                        ("Reason", &mut self.digital.request.reason, "Optional, such as “I approve this document”", 1000),
-                                        ("Location", &mut self.digital.request.location, "Optional, such as Istanbul", 300),
-                                        ("Field name", &mut self.digital.request.field, "New signature field", 100),
+                                    for (label, value, hint, limit, editable) in [
+                                        ("Reason", &mut self.digital.request.reason, "Optional, such as “I approve this document”", 1000, true),
+                                        ("Location", &mut self.digital.request.location, "Optional, such as Istanbul", 300, true),
+                                        ("Field name", &mut self.digital.request.field, "New signature field", 100, !self.digital.exact),
                                     ] {
                                         ui.label(RichText::new(label).color(theme::muted()));
                                         focus |= ui
-                                            .add(
+                                            .add_enabled(editable,
                                                 egui::TextEdit::singleline(value)
                                                     .margin(ui::FIELD_MARGIN)
                                                     .desired_width(f32::INFINITY)
@@ -2096,7 +2116,7 @@ impl Viewer {
                                         ui.label(RichText::new("Page").color(theme::muted()));
                                         let mut page = self.digital.request.page + 1;
                                         if ui
-                                            .add(egui::DragValue::new(&mut page).range(1..=tab.pages.len().max(1)))
+                                            .add_enabled(!self.digital.exact, egui::DragValue::new(&mut page).range(1..=tab.pages.len().max(1)))
                                             .changed()
                                         {
                                             self.digital.request.page = page - 1;
@@ -2105,6 +2125,7 @@ impl Viewer {
                                     }
                                 });
                             if self.digital.visible
+                                && !self.digital.exact
                                 && let Some(r) = &mut self.digital.request.rect
                             {
                                 egui::Grid::new("signature_rect").num_columns(4).show(ui, |ui| {
@@ -2112,17 +2133,20 @@ impl Viewer {
                                     let mut y = r[1];
                                     let mut w = r[2] - r[0];
                                     let mut h = r[3] - r[1];
+                                    let mut changed = false;
                                     for (i, (name, value)) in [("Left", &mut x), ("Top", &mut y), ("Width", &mut w), ("Height", &mut h)]
                                         .into_iter()
                                         .enumerate()
                                     {
                                         ui.label(RichText::new(name).color(theme::muted()));
-                                        ui.add(egui::DragValue::new(value).range(0.0..=1500.0).speed(1.0).suffix(" pt"));
+                                        changed |= ui.add(egui::DragValue::new(value).range(0.0..=1500.0).clamp_existing_to_range(false).speed(1.0).suffix(" pt")).changed();
                                         if i % 2 == 1 {
                                             ui.end_row();
                                         }
                                     }
-                                    *r = [x, y, x + w, y + h];
+                                    if changed {
+                                        *r = [x, y, x + w, y + h];
+                                    }
                                 });
                             }
                             self.editor.text_editing |= focus;
@@ -2149,17 +2173,7 @@ impl Viewer {
                                 .small()
                                 .color(theme::muted()),
                         );
-                        can_sign = active.is_some_and(|t| {
-                            t.bytes.is_some()
-                                && self.digital.document == Some(t.id)
-                                && t.capabilities.as_ref().is_some_and(|c| {
-                                    !(c.certified || c.encrypted || c.signed && c.needs_signing_preparation)
-                                })
-                        }) && self.digital.entries.iter().any(|e| {
-                            Some(&e.id) == self.digital.selected.as_ref()
-                                && e.eligible
-                                && !matches!(e.source, Source::Certificate)
-                        });
+                        can_sign = active.is_some_and(|tab| self.digital.can_sign(tab));
                     }
                     Panel::Trusted => {
                         ui.label(
@@ -2729,11 +2743,13 @@ impl Viewer {
             .is_some_and(|c| c.needs_signing_preparation);
         self.digital.open = false;
         self.digital.quick = false;
+        self.digital.quick_review = false;
         self.editor.mode = editing::Mode::Sign;
         self.editor.start_signature_rectangle();
         self.status = None;
     }
     pub(super) fn quick_sign(&mut self) {
+        self.digital.quick_review = false;
         let target = self.digital.target_field.take();
         if self.signing_problem() {
             return;
@@ -2800,6 +2816,8 @@ impl Viewer {
         match target {
             // A form's signature field: its name and box, no drawing needed.
             Some((name, page, rect)) => {
+                self.editor.mode = editing::Mode::Sign;
+                self.editor.select_tool(editing::Tool::Select);
                 self.digital.request.field = name;
                 self.digital.exact = true;
                 self.editor.pending_sign_rect = Some((self.tabs[self.active].id, page, rect));
@@ -2820,7 +2838,18 @@ impl Viewer {
         self.quick_sign();
     }
 
-    /// Sign the placed box at once, next to the original as “Name-signed.pdf”.
+    fn confirm_quick_sign(&mut self, ctx: &egui::Context) {
+        let file = self.digital.entries.iter().any(|e| {
+            Some(&e.id) == self.digital.selected.as_ref() && matches!(e.source, Source::File { .. })
+        });
+        if file && self.digital.sign_password.is_empty() {
+            self.digital.quick_prompt = true;
+        } else {
+            self.quick_sign_now(ctx);
+        }
+    }
+
+    /// Sign the approved box next to the original as “Name-signed.pdf”.
     fn quick_sign_now(&mut self, ctx: &egui::Context) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
@@ -4387,20 +4416,21 @@ mod tests {
             std::fs::write(temp.path().join("Contract-signed.pdf"), b"keep").unwrap();
 
             let ctx = egui::Context::default();
+            ctx.enable_accesskit();
             let mut app = Viewer::new(
                 &eframe::CreationContext::_new_kittest(ctx.clone()),
                 vec![pdf],
             );
             app.digital = DigitalState::at(temp.path().join("profile"));
             let frame = |app: &mut Viewer, events: Vec<egui::Event>| {
-                let _ = ctx.run(
+                ctx.run(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
                         events,
                         ..Default::default()
                     },
                     |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
-                );
+                )
             };
             let until = |app: &mut Viewer, ready: &dyn Fn(&Viewer) -> bool| {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -4519,6 +4549,25 @@ mod tests {
                 "{r:?} page {page:?} scale {}",
                 app.tabs[0].scale
             );
+            assert!(app.digital.quick_review && !app.digital.quick_prompt && !app.digital.busy);
+            until(&mut app, &|app| app.digital.previews_ready());
+            let preview = frame(
+                &mut app,
+                vec![egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let placed = app.digital.request.rect.unwrap();
+            assert_eq!(placed, [r[0] + 1., r[1], r[2] + 1., r[3]]);
+            assert!(!temp.path().join("Contract-signed 2.pdf").exists());
+            let at = crate::desktop::tests::test_button_center(&preview, "Sign and save a copy");
+            for pressed in [true, false] {
+                frame(&mut app, crate::desktop::tests::click_event(at, pressed));
+            }
             assert!(app.digital.quick_prompt);
             app.digital.sign_password = Zeroizing::new(passphrase.into());
             app.digital.quick_prompt = false;
@@ -4554,7 +4603,19 @@ mod tests {
                 std::fs::read(temp.path().join("Contract-signed.pdf")).unwrap(),
                 b"keep"
             );
-            let report = signing::verify(&std::fs::read(&signed).unwrap(), None).unwrap();
+            let signed_bytes = std::fs::read(&signed).unwrap();
+            let fields = mypdf_milestone0::signature_edit::signature_fields(&signed_bytes).unwrap();
+            let actual = fields
+                .iter()
+                .find(|field| field.signed)
+                .unwrap()
+                .rect
+                .unwrap();
+            assert!(
+                actual.iter().zip(placed).all(|(a, b)| (a - b).abs() < 0.02),
+                "{actual:?} vs {placed:?}"
+            );
+            let report = signing::verify(&signed_bytes, None).unwrap();
             assert_eq!(report.len(), 1);
             let at =
                 signing::parse_signing_time(report[0].claimed_signing_time.as_deref().unwrap())

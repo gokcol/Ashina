@@ -6,6 +6,8 @@ FILL AND SIGN
 • Undo your entry and its calculated results together. Export form values as CSV, FDF or XFDF.
 • Ashina runs a limited set of JavaScript field rules in a sandbox without file or network access. Opening a PDF never starts a script.
 • Save an ink signature or sign with a digital ID. Choose from four signature templates, preview them in English, Turkish or German and reuse your preferred setup with Quick Sign.
+• Move a new digital signature with your mouse, finger or arrow keys before signing a copy.
+• Add blank signature fields with a custom prompt for each signer. Save the PDF and share it yourself.
 
 AUTOMATE REPEATED TASKS
 • Open Tools → Automations and choose a script by name. Preview the result on a copy, then run it on other PDFs.
