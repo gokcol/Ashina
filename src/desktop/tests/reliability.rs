@@ -345,6 +345,21 @@ fn run_tab_stress(count: usize) {
         sources.push(Arc::downgrade(&tab.session.as_ref().unwrap().source));
     }
     assert_eq!(sources.len(), count);
+    // A successful render can leave the shared cache long before the last
+    // frame. Track every tab's work and both early and final texture releases.
+    let mut rendered = vec![false; count];
+    let mut textures = HashSet::new();
+    let mut freed = HashSet::new();
+    let mut observe = |tabs: &[Tab]| {
+        assert_eq!(tabs.len(), count);
+        for (i, tab) in tabs.iter().enumerate() {
+            assert!(tab.render_errors.is_empty() && tab.pending.len() <= 2);
+            for (key, raster) in &tab.rasters {
+                rendered[i] |= !key.thumbnail;
+                textures.insert(raster.texture.id());
+            }
+        }
+    };
     for minute in 0..=120 {
         app.active = minute % app.tabs.len();
         let tab = &mut app.tabs[app.active];
@@ -367,7 +382,7 @@ fn run_tab_stress(count: usize) {
         assert_eq!(session.annotations, [mark]);
         session.undo();
         assert!(session.annotations.is_empty());
-        let _ = ctx.run(
+        let frame = ctx.run(
             egui::RawInput {
                 time: Some((minute * 60) as f64),
                 screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 760.))),
@@ -375,40 +390,54 @@ fn run_tab_stress(count: usize) {
             },
             |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
         );
-        assert!(
-            app.tabs
-                .iter()
-                .all(|t| t.render_errors.is_empty() && t.pending.len() <= 2)
-        );
+        freed.extend(frame.textures_delta.free);
+        observe(&app.tabs);
         assert!(Instant::now() < deadline, "navigation timeout");
     }
-    let mut released = 0;
-    {
-        while app.tabs.iter().any(|t| !t.pending.is_empty()) {
-            app.events(&ctx);
-            assert!(Instant::now() < deadline, "render timeout");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let ids: Vec<_> = app
-            .tabs
-            .iter()
-            .flat_map(|tab| {
-                assert!(tab.rasters.keys().any(|k| !k.thumbnail));
-                tab.rasters.values().map(|r| r.texture.id())
-            })
-            .collect();
-        while !app.tabs.is_empty() {
-            app.close(app.active);
-        }
-        app.trim_cache();
-        let delta = ctx.run(Default::default(), |_| {}).textures_delta;
-        let manager = ctx.tex_manager();
-        for id in ids {
-            assert!(manager.read().meta(id).is_none() && delta.free.contains(&id));
-            released += 1;
-        }
-        assert_eq!(app.editor.image_cache_bytes(), 0);
+    while app.tabs.iter().any(|t| !t.pending.is_empty()) {
+        app.events(&ctx);
+        observe(&app.tabs);
+        assert!(Instant::now() < deadline, "render timeout");
+        std::thread::sleep(Duration::from_millis(1));
     }
+    for (i, seen) in rendered.into_iter().enumerate() {
+        assert!(seen, "tab {i} of {count} never rendered a page");
+    }
+    // The final worker results arrived outside update's normal eviction pass.
+    app.trim_cache();
+    let bytes: usize = app
+        .tabs
+        .iter()
+        .flat_map(|t| t.rasters.values().chain(t.stale.values()))
+        .map(|r| r.bytes)
+        .sum();
+    assert!(
+        bytes <= CACHE_BUDGET,
+        "retained {bytes} bytes for {count} tabs"
+    );
+    let active = &app.tabs[app.active];
+    assert!(
+        active
+            .rasters
+            .keys()
+            .any(|k| !k.thumbnail && k.page == active.page),
+        "active page {} was not retained for {count} tabs",
+        active.page
+    );
+    while !app.tabs.is_empty() {
+        app.close(app.active);
+    }
+    app.trim_cache();
+    freed.extend(ctx.run(Default::default(), |_| {}).textures_delta.free);
+    let manager = ctx.tex_manager();
+    let released = textures.len();
+    for id in textures {
+        assert!(
+            manager.read().meta(id).is_none() && freed.contains(&id),
+            "texture {id:?} leaked"
+        );
+    }
+    assert_eq!(app.editor.image_cache_bytes(), 0);
     while sources.iter().any(|s| s.strong_count() > 0) {
         assert!(Instant::now() < deadline, "source retained after close");
         std::thread::sleep(Duration::from_millis(1));

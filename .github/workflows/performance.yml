@@ -33,6 +33,7 @@ on:
       - src/desktop/ui.rs
       - src/bin/ashina.rs
       - src/desktop/edit_benchmark.rs
+      - src/desktop/tests/reliability.rs
       - tests/support/load_pdf.rs
       - tests/automation_load.rs
       - tests/scan_workload.rs
