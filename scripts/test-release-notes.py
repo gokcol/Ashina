@@ -1,5 +1,4 @@
 import importlib.util
-import json
 import unittest
 from pathlib import Path
 
@@ -19,7 +18,7 @@ class ReleaseNotesTests(unittest.TestCase):
             notes.render(data, "2.4.3")
 
     def test_bundled_release_entries_are_exportable(self):
-        data = json.loads((notes.ROOT / "changelog.json").read_text())
+        data = notes.read_changelog()
         for release in data["releases"]:
             github, store = notes.render(data, release["version"])
             self.assertTrue(github)
