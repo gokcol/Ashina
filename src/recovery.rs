@@ -25,6 +25,19 @@ pub struct Entry {
     pub file: PathBuf,
     pub metadata: Metadata,
 }
+impl Entry {
+    // One small receipt beside each snapshot, scoped to its session and tab.
+    // Include the PDF digest and revision so a replacement is offered again,
+    // even if both versions were written in the same second.
+    fn receipt(&self) -> PathBuf {
+        self.file.with_added_extension("seen")
+    }
+    fn receipt_id(&self) -> Result<[u8; 32]> {
+        Ok(crate::file_save::fingerprint(&serde_json::to_vec(
+            &self.metadata,
+        )?))
+    }
+}
 pub struct Store {
     root: PathBuf,
     own: PathBuf,
@@ -194,6 +207,34 @@ impl Store {
         );
         Ok(file)
     }
+    /// Missing or damaged receipts must never hide recoverable work.
+    pub fn was_shown(&self, entry: &Entry) -> bool {
+        let path = entry.receipt();
+        let check = || -> Result<bool> {
+            self.owned(&entry.file)?;
+            regular(&path)?;
+            let mut file = File::open(path)?;
+            let mut id = [0; 32];
+            ensure!(
+                file.metadata()?.len() == id.len() as u64,
+                "Invalid recovery receipt"
+            );
+            file.read_exact(&mut id)?;
+            Ok(id == entry.receipt_id()?)
+        };
+        check().unwrap_or(false)
+    }
+    /// Record only the exact snapshot presented by the recovery window.
+    pub fn mark_shown(&self, entry: &Entry) -> Result<()> {
+        self.open_snapshot(entry)?;
+        let path = entry.receipt();
+        regular_if_present(&path)?;
+        let dir = path.parent().context("Missing recovery directory")?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(&entry.receipt_id()?)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
         let file = self.open_snapshot(entry)?;
         let mut bytes = vec![];
@@ -287,7 +328,13 @@ impl Store {
                 "Recovery checksum failed; the copy was preserved"
             );
         }
-        self.remove_path(&entry.file)
+        self.remove_path(&entry.file)?;
+        // A failed receipt cleanup must not report the discarded PDF as retained.
+        let path = entry.receipt();
+        if regular_if_present(&path).unwrap_or(false) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
     }
     pub fn clear(&self, id: u64) -> Result<()> {
         self.remove_path(&self.own.join(format!("{id}.recovery")))
@@ -321,6 +368,69 @@ impl Drop for Store {
 mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom};
+
+    #[test]
+    fn only_the_presented_revision_is_remembered_and_no_pdf_bytes_change() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let blank = crate::convert::blank(300., 400.)?;
+        let first = Store::new(root.path())?;
+        first.write(1, "work.pdf".into(), 1, 0, &blank)?;
+        first.write(2, "work.pdf".into(), 2, 0, &blank)?;
+        drop(first);
+        let mut reader = Store::new(root.path())?;
+        let (mut copies, _) = reader.scan()?;
+        copies.sort_by_key(|e| e.metadata.revision);
+        let old = &copies[0];
+        let path = &old.file;
+        let before = fs::read(path)?;
+        reader.mark_shown(old)?;
+        assert!(reader.was_shown(old));
+        assert_eq!(fs::read(path)?, before);
+        assert!(!reader.was_shown(&copies[1]));
+
+        // The same path can now point to a different snapshot. A stale
+        // acknowledgement cannot silence its reminder.
+        fs::copy(&copies[1].file, path)?;
+        assert!(reader.mark_shown(old).is_err());
+        let current = reader
+            .scan()?
+            .0
+            .into_iter()
+            .find(|e| e.file == *path)
+            .unwrap();
+        assert!(!reader.was_shown(&current));
+        reader.mark_shown(&current)?;
+        assert!(reader.was_shown(&current));
+        fs::write(current.receipt(), b"broken")?;
+        assert!(!reader.was_shown(&current));
+        assert_eq!(reader.read(&current)?, blank);
+        reader.remove(&current)?;
+        assert!(!current.receipt().exists());
+        reader.remove(&copies[1])?;
+        assert!(reader.scan()?.0.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_a_receipt_cannot_hide_a_copy_or_change_another_file() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = Store::new(root.path())?;
+        let blank = crate::convert::blank(300., 400.)?;
+        first.write(1, "work.pdf".into(), 1, 0, &blank)?;
+        drop(first);
+        let mut reader = Store::new(root.path())?;
+        let entry = reader.scan()?.0.remove(0);
+        let outside = root.path().join("unrelated");
+        fs::write(&outside, entry.receipt_id()?)?;
+        std::os::unix::fs::symlink(&outside, entry.receipt())?;
+        assert!(!reader.was_shown(&entry));
+        assert!(reader.mark_shown(&entry).is_err());
+        assert!(entry.receipt().is_symlink());
+        assert_eq!(reader.read(&entry)?, blank);
+        assert_eq!(fs::read(&outside)?, entry.receipt_id()?);
+        Ok(())
+    }
 
     #[test]
     fn repeated_scan_keeps_healthy_copies_among_unavailable_sessions() -> Result<()> {

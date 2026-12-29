@@ -18,17 +18,37 @@ enum Command {
         original: Option<Arc<[u8]>>,
     },
     Clear(u64),
+    Shown(Vec<Entry>),
     Restore(Entry),
     Preview(Entry),
     Remove(Entry),
 }
 enum Event {
-    Scanned(Vec<Entry>, Vec<String>),
+    Scanned {
+        fresh: Vec<Entry>,
+        previous: Vec<Entry>,
+        warnings: Vec<String>,
+    },
     Written(u64, u64, Result<(), String>),
     Restored(Entry, Result<RestoredPdf, String>),
     Removed(PathBuf, Result<(), String>),
     Previewed(PathBuf, Result<Preview<egui::ColorImage>, String>),
     Error(String),
+}
+impl Event {
+    fn scan(store: &mut Store) -> Self {
+        match store.scan() {
+            Ok((entries, warnings)) => {
+                let (previous, fresh) = entries.into_iter().partition(|e| store.was_shown(e));
+                Self::Scanned {
+                    fresh,
+                    previous,
+                    warnings,
+                }
+            }
+            Err(e) => Self::Error(format!("Recovery scan failed: {e:#}")),
+        }
+    }
 }
 fn snapshot_details(entry: &Entry) -> String {
     let time = i64::try_from(entry.metadata.updated)
@@ -139,6 +159,8 @@ pub(super) struct Recovery {
     origins: HashMap<u64, Entry>,
     pending: HashMap<u64, Entry>,
     entries: Vec<Entry>,
+    previous: Vec<Entry>,
+    to_acknowledge: Vec<Entry>,
     busy: bool,
     pub open: bool,
     pub error: Option<String>,
@@ -168,17 +190,23 @@ impl Recovery {
                     return;
                 }
             };
-            match store.scan() {
-                Ok((e, w)) => {
-                    let _ = events.send(Event::Scanned(e, w));
-                }
-                Err(e) => {
-                    let _ = events.send(Event::Error(format!("Recovery scan failed: {e:#}")));
-                }
-            }
+            let _ = events.send(Event::scan(&mut store));
             wake.request_repaint();
             for command in commands {
                 match command {
+                    Command::Shown(entries) => {
+                        let mut failure = None;
+                        for entry in entries {
+                            if let Err(e) = store.mark_shown(&entry) {
+                                failure = Some(e);
+                            }
+                        }
+                        if let Some(e) = failure {
+                            let _ = events.send(Event::Error(format!(
+                                "Some recovery copies may appear again at startup: {e:#}"
+                            )));
+                        }
+                    }
                     Command::Write {
                         id,
                         path,
@@ -262,6 +290,8 @@ impl Recovery {
             origins: HashMap::new(),
             pending: HashMap::new(),
             entries: vec![],
+            previous: vec![],
+            to_acknowledge: vec![],
             busy: false,
             open: false,
             error: None,
@@ -270,6 +300,14 @@ impl Recovery {
             remove_error: None,
             previewing: None,
             preview: None,
+        }
+    }
+    pub(super) fn show_all(&mut self) {
+        self.open = true;
+        if !self.previous.is_empty() {
+            self.entries.append(&mut self.previous);
+            self.entries
+                .sort_by_key(|e| std::cmp::Reverse(e.metadata.updated));
         }
     }
     fn discard_copy(&mut self, entry: Entry) {
@@ -298,6 +336,10 @@ impl Recovery {
             return;
         }
         self.entries.retain(|entry| entry.file != file);
+        if self.entries.is_empty() && !self.previous.is_empty() {
+            // The last new copy was discarded. Older ones still belong in View.
+            self.open = false;
+        }
         if self.preview.as_ref().is_some_and(|(path, _)| *path == file) {
             self.preview = None;
         }
@@ -322,7 +364,7 @@ impl Recovery {
         self.entries.retain(|e| e.file != entry.file);
         self.preview = None;
         self.origins.insert(id, entry);
-        self.open = !self.entries.is_empty();
+        self.open &= !self.entries.is_empty();
         true
     }
     pub(super) fn failed(&mut self, id: u64, error: &str) {
@@ -365,11 +407,23 @@ impl Viewer {
     pub(super) fn recovery_tick(&mut self, ctx: &egui::Context) {
         for event in self.recovery.rx.try_iter().collect::<Vec<_>>() {
             match event {
-                Event::Scanned(entries, warnings) => {
-                    self.recovery.open = !entries.is_empty();
-                    self.recovery.entries = entries;
+                Event::Scanned {
+                    fresh,
+                    previous,
+                    warnings,
+                } => {
+                    let recovery = &mut self.recovery;
+                    recovery.to_acknowledge = fresh.clone();
+                    recovery.entries = fresh;
+                    recovery.previous = previous;
+                    if recovery.open {
+                        // View → Document Recovery was selected before the scan finished.
+                        recovery.show_all();
+                    } else {
+                        recovery.open = !recovery.entries.is_empty();
+                    }
                     if !warnings.is_empty() {
-                        self.recovery.error = Some(warnings.join("\n"));
+                        recovery.error = Some(warnings.join("\n"));
                     }
                 }
                 Event::Error(e) => self.recovery.error = Some(e),
@@ -524,12 +578,14 @@ impl Viewer {
         let mut open = true;
         let mut restore = None;
         let mut preview = None;
+        let mut visible = false;
         ui::window(ctx, "Document recovery")
             .open(&mut open)
             .default_width(460.)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                visible = ui.is_visible() && !ui.is_sizing_pass();
                 ui::window_escape(ui);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(44., 44.), egui::Sense::hover());
@@ -639,12 +695,20 @@ impl Viewer {
                     });
                 ui.label(
                     RichText::new(
-                        "Close this window to decide later. View → Document Recovery reopens it.",
+                        "Closing keeps these copies. View → Document Recovery shows all copies.",
                     )
                     .small()
                     .color(theme::muted()),
                 );
             });
+        // A scan alone doesn't mean the user saw the window. In particular,
+        // a startup failure must leave the next launch free to prompt again.
+        if visible && !ctx.will_discard() && !self.recovery.to_acknowledge.is_empty() {
+            let entries = std::mem::take(&mut self.recovery.to_acknowledge);
+            if self.recovery.tx.send(Command::Shown(entries)).is_err() {
+                self.recovery.error = Some("Recovery copies may appear again at startup.".into());
+            }
+        }
         self.recovery.open = open;
         if !open {
             self.recovery.preview = None;
@@ -725,6 +789,102 @@ mod tests {
         app.recovery.entries.push(entry.clone());
         app.recovery.open = true;
         (root, app, ctx, tx, entry)
+    }
+
+    #[test]
+    fn startup_only_offers_new_copies_and_view_reopens_them_all() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (root, mut app, ctx, events, old) = restore_fixture(&bytes);
+        let (tx, commands) = mpsc::channel();
+        app.recovery.tx = tx;
+        let present = |app: &mut Viewer, store: &Store| {
+            for _ in 0..4 {
+                let _ = ctx.run(egui::RawInput::default(), |ctx| app.recovery_window(ctx));
+            }
+            let Command::Shown(shown) = commands.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].file, app.recovery.entries[0].file);
+            store.mark_shown(&shown[0]).unwrap();
+            assert!(
+                commands.try_recv().is_err(),
+                "only one receipt per presentation"
+            );
+        };
+        app.recovery.open = false;
+        let mut store = Store::new(root.path()).unwrap();
+        events.send(Event::scan(&mut store)).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.open);
+        assert!(commands.try_recv().is_err(), "a scan is not a presentation");
+        assert!(!store.was_shown(&old));
+        present(&mut app, &store);
+        drop(store);
+
+        let mut store = Store::new(root.path()).unwrap();
+        app.recovery.open = false;
+        events.send(Event::scan(&mut store)).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(!app.recovery.open);
+        app.action("recovery", &ctx);
+        assert!(app.recovery.open);
+        assert_eq!(app.recovery.entries.len(), 1);
+        assert_eq!(store.read(&app.recovery.entries[0]).unwrap(), bytes);
+        drop(store);
+
+        // Even an identical PDF at the same path from another session is new.
+        let next = Store::new(root.path()).unwrap();
+        next.write(1, old.metadata.original.clone(), 1, 0, &bytes)
+            .unwrap();
+        drop(next);
+        let mut store = Store::new(root.path()).unwrap();
+        app.recovery.open = false;
+        events.send(Event::scan(&mut store)).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.open);
+        assert_eq!(app.recovery.entries.len(), 1);
+        let latest = app.recovery.entries[0].clone();
+        assert_ne!(latest.file, old.file);
+        present(&mut app, &store);
+        store.remove(&latest).unwrap();
+        app.recovery.removing = Some(latest.file.clone());
+        events.send(Event::Removed(latest.file, Ok(()))).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(!app.recovery.open);
+        app.action("recovery", &ctx);
+        assert_eq!(app.recovery.entries.len(), 1);
+        assert_eq!(app.recovery.entries[0].file, old.file);
+        assert_eq!(store.read(&old).unwrap(), bytes);
+    }
+
+    #[test]
+    fn manual_open_survives_a_late_scan_and_dismissal_survives_a_late_restore() {
+        let bytes = mypdf_milestone0::convert::blank(500., 700.).unwrap();
+        let (root, mut app, ctx, events, first) = restore_fixture(&bytes);
+        let mut store = Store::new(root.path()).unwrap();
+        store.scan().unwrap();
+        store.mark_shown(&first).unwrap();
+        app.recovery.entries.clear();
+        app.recovery.open = false;
+        app.action("recovery", &ctx);
+        events.send(Event::scan(&mut store)).unwrap();
+        app.recovery_tick(&ctx);
+        assert!(app.recovery.open);
+        assert_eq!(app.recovery.entries.len(), 1);
+        assert!(app.recovery.to_acknowledge.is_empty());
+        let second = Store::new(root.path()).unwrap();
+        second.write(2, "Second.pdf".into(), 1, 0, &bytes).unwrap();
+        drop(second);
+        events.send(Event::scan(&mut store)).unwrap();
+        app.recovery_tick(&ctx);
+        assert_eq!(app.recovery.entries.len(), 2);
+        assert_eq!(app.recovery.to_acknowledge.len(), 1);
+        app.recovery.pending.insert(7, first);
+        app.recovery.open = false;
+        assert!(app.recovery.loaded(7));
+        assert!(!app.recovery.open);
+        assert_eq!(app.recovery.entries.len(), 1);
     }
 
     #[test]

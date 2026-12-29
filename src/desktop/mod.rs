@@ -1344,7 +1344,7 @@ impl Viewer {
             }
             "sidebar" => self.sidebar = !self.sidebar,
             "inspector" => self.inspector = !self.inspector,
-            "recovery" => self.recovery.open = true,
+            "recovery" => self.recovery.show_all(),
             "page_text" => self.accessible_text = !self.accessible_text,
             "zoom_in" | "zoom_out" | "actual" | "fit_width" | "fit_page" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -2328,7 +2328,7 @@ impl Viewer {
                     }
                     if let Some(e) = self.recovery.issue(self.tabs.get(self.active).map(|t| t.id)) {
                         if ui.small_button("Autosave issue").on_hover_text(e).clicked() {
-                            self.recovery.open = true;
+                            self.recovery.show_all();
                         }
                     } else if ui.available_width() > 220. {
                         let message = if let Some((status, _)) = &self.status {
