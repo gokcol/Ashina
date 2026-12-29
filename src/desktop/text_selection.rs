@@ -157,6 +157,8 @@ pub(super) struct Handles {
 }
 
 impl Handles {
+    pub(super) const TOUCH_RADIUS: f32 = 22.;
+
     pub fn paint(
         ui: &egui::Ui,
         tab: &Tab,

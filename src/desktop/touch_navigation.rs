@@ -94,7 +94,9 @@ impl State {
                     if self.contacts.is_empty() {
                         self.read = read;
                         self.dragging = false;
-                        self.handle_drag = self.handles.and_then(|h| h.grab(*pos, 22.));
+                        self.handle_drag = self
+                            .handles
+                            .and_then(|h| h.grab(*pos, text_selection::Handles::TOUCH_RADIUS));
                         self.holding = self.handle_drag.is_some();
                         self.pinched = false;
                     }
