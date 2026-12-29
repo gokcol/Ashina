@@ -14,7 +14,7 @@ use underskrift::CryptoSigner;
 use zeroize::Zeroizing;
 
 mod manager;
-mod placement;
+pub(super) mod placement;
 use manager::{Look, ManagerState, SavedSignature};
 
 #[derive(Clone, Copy, PartialEq, Hash)]

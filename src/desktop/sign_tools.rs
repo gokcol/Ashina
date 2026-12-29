@@ -404,12 +404,14 @@ pub(super) fn empty_fields_overlay(
             page_rect.min + vec2(l, t) * scale,
             page_rect.min + vec2(r, b) * scale,
         );
-        let prompt = if field.caption.trim().is_empty() {
-            mypdf_milestone0::form_design::DEFAULT_SIGNATURE_CAPTION
+        // "Sign here" is a creation default. A cleared prompt stays blank
+        // even in Sign mode, with a shield and an accessible action instead.
+        let prompt = field.caption.trim();
+        let label = if prompt.is_empty() {
+            format!("Sign · {}", field.name)
         } else {
-            field.caption.trim()
+            format!("{prompt} · {}", field.name)
         };
-        let label = format!("{prompt} · {}", field.name);
         let response = ui
             .interact(
                 rect,
@@ -420,10 +422,15 @@ pub(super) fn empty_fields_overlay(
             .on_hover_text(&label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
         let active = response.hovered() || response.has_focus();
-        let text = painter.layout_no_wrap(prompt.into(), ui::strong(ui, 12.5), theme::on_accent());
-        let size = vec2(text.size().x + 34., 22.);
-        let fits = rect.width() >= size.x + 4. && rect.height() >= size.y + 4.;
-        if fits && !field.caption.is_empty() {
+        let badge = (!prompt.is_empty())
+            .then(|| {
+                let text =
+                    painter.layout_no_wrap(prompt.into(), ui::strong(ui, 12.5), theme::on_accent());
+                let size = vec2(text.size().x + 34., 22.);
+                (text, size)
+            })
+            .filter(|(_, size)| rect.width() >= size.x + 4. && rect.height() >= size.y + 4.);
+        if badge.is_some() {
             // Hide the printed prompt only when replacing it with a clickable badge.
             painter.rect_filled(rect, 0., theme::surface());
         }
@@ -438,7 +445,7 @@ pub(super) fn empty_fields_overlay(
             Stroke::new(if active { 3. } else { 2. }, theme::accent()),
             egui::StrokeKind::Inside,
         );
-        if fits {
+        if let Some((text, size)) = badge {
             let badge = Rect::from_center_size(rect.center(), size);
             painter.rect_filled(badge, 4., theme::accent());
             ui::draw_icon(
@@ -452,7 +459,7 @@ pub(super) fn empty_fields_overlay(
                 text,
                 theme::on_accent(),
             );
-        } else if field.caption.is_empty() && rect.width().min(rect.height()) >= 16. {
+        } else if prompt.is_empty() && rect.width().min(rect.height()) >= 16. {
             ui::draw_icon(
                 &painter,
                 Rect::from_center_size(rect.center(), vec2(14., 14.)),
@@ -867,12 +874,14 @@ mod tests {
         approval.caption = "Auditor approval".into();
         let (pdf, _) =
             form_design::add(&pages, 1, region, FieldType::Signature, &approval).unwrap();
+        let mut reviewer = Properties::new(FieldType::Signature, "Reviewer");
+        reviewer.caption.clear();
         let (pdf, _) = form_design::add(
             &pdf,
             1,
             [100., 320., 320., 370.],
             FieldType::Signature,
-            &Properties::new(FieldType::Signature, "Reviewer"),
+            &reviewer,
         )
         .unwrap();
         app.open_memory(PathBuf::from("Approval.pdf"), pdf, &ctx);
@@ -910,6 +919,16 @@ mod tests {
         assert!(app.signature_preview_region().is_none());
         click(&mut app, &ctx, arm);
         app.inspector = false;
+        assert_eq!(bounds(&mut app, &ctx, "Sign · Reviewer").len(), 1);
+        let output = frame(&mut app, &ctx, vec![]);
+        let painted = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+        };
+        assert!(painted("Auditor approval"));
+        assert!(!painted("Sign here"));
         let field = bounds(&mut app, &ctx, "Auditor approval · Approval")[0];
         click(&mut app, &ctx, field);
         assert_eq!(
