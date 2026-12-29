@@ -402,7 +402,26 @@ fn about_copies_its_own_build_and_feedback_requires_a_click_in_the_right_edition
                 usize::from(review)
             );
             if review {
-                let at = test_button_center(&output, edition.review_label());
+                // Longer highlights and each additional release can put this row
+                // below the fold. Scroll like a reader before clicking it.
+                let mut at = test_button_center(&output, edition.review_label());
+                if view == View::Notes {
+                    let center = pos2(390., 390.);
+                    frame(vec![egui::Event::PointerMoved(center)]);
+                    frame(vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0., -1000.),
+                        modifiers: egui::Modifiers::NONE,
+                    }]);
+                    for _ in 0..30 {
+                        frame(vec![]);
+                    }
+                    at = test_button_center(&frame(vec![]), edition.review_label());
+                }
+                assert!(
+                    at.y < test_button_center(&output, "Close").y,
+                    "{view:?} {at}"
+                );
                 frame(click_event(at, true));
                 let output = frame(click_event(at, false));
                 if edition == Edition::Direct {
