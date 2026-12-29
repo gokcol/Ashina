@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "4.0.1",
+      "changes": [
+        "Document Recovery opens at startup only for new recovery copies, including new changes to a PDF you’ve seen before.",
+        "Close the window to keep copies for later. Choose View → Document Recovery to preview, restore or discard them.",
+        "Copies from earlier versions may appear once after you update."
+      ]
+    },
+    {
       "version": "4.0.0",
       "changes": [
         "In Digital Sign and Quick Sign, drag a new signature preview with your mouse or finger. Nudge it with the arrow keys by 1 point, or hold Shift for 10 points. Existing signature fields stay in place.",
