@@ -171,6 +171,7 @@ fn exercise(dismiss: Dismiss) {
     };
     let cases: &[(&str, &[&str])] = &[
         ("about", &["Close"]),
+        ("help", &["Close"]),
         ("ocr_error", &["OK"]),
         ("ocr_result", &["Show page in PDF", "Save PDF…"]),
         ("tab_group", &["Create", "Cancel"]),
@@ -379,6 +380,148 @@ fn escape() {
 #[test]
 fn footer_cancel() {
     exercise(Dismiss::Cancel);
+}
+
+#[test]
+fn information_views_return_to_the_same_page_and_unsaved_selection() {
+    use mypdf_milestone0::{
+        annotations::{Annotation, Kind},
+        convert, pages,
+    };
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let bytes = pages::apply(
+        &convert::blank(420., 680.).unwrap(),
+        &pages::Operation::InsertBlank {
+            at: 1,
+            width: 420.,
+            height: 680.,
+        },
+    )
+    .unwrap();
+    app.open_memory("Annotated.pdf".into(), bytes.clone(), &ctx);
+    until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+    app.editor.mode = editing::Mode::Annotate;
+    app.tabs[0].jump(1);
+    let screen = small_screen();
+    settle(&mut app, &ctx, screen);
+    let note = Annotation::new(
+        1,
+        [34., 70., 69., 105.],
+        Kind::Note {
+            text: "Unsaved review note".into(),
+        },
+        Default::default(),
+    );
+    let tab = app.tabs[0].id;
+    let session = app.tabs[0].session.as_mut().unwrap();
+    session.commit(vec![note.clone()]).unwrap();
+    let revision = session.revision();
+    selection::set(&mut app.tabs[0], &mut app.editor, vec![note.id.clone()]);
+    let check_document = |app: &Viewer| {
+        assert!(!app.home.visible && app.close_intent.is_none());
+        assert!(app.editor.mode == editing::Mode::Annotate);
+        let active = &app.tabs[app.active];
+        assert_eq!(active.id, tab);
+        assert_eq!(active.page, 1);
+        assert_eq!(active.selected_annotation.as_ref(), Some(&note.id));
+        let session = active.session.as_ref().unwrap();
+        assert!(session.dirty());
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.source.as_ref(), bytes.as_slice());
+        assert_eq!(session.annotations.as_slice(), std::slice::from_ref(&note));
+    };
+    check_document(&app);
+    for action in ["help", "about", "whats_new"] {
+        for native_close in [true, false] {
+            app.action(action, &ctx);
+            let output = settle(&mut app, &ctx, screen);
+            assert!(app.updates.is_open(), "{action}");
+            assert!(button(&output, "Close").is_some());
+            // Native menu commands must not modify a PDF behind the dialog.
+            app.action("edit_undo", &ctx);
+            check_document(&app);
+            if native_close {
+                app.action("close", &ctx);
+            } else {
+                render(
+                    &mut app,
+                    &ctx,
+                    screen,
+                    key(egui::Key::Escape, egui::Modifiers::NONE),
+                );
+            }
+            settle(&mut app, &ctx, screen);
+            assert!(!app.updates.is_open(), "{action}");
+            check_document(&app);
+        }
+    }
+}
+
+#[test]
+fn information_commands_leave_active_tasks_and_microphone_permission_alone() {
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.new_blank(&ctx);
+    until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+    let assert_blocked = |app: &mut Viewer| {
+        for action in ["help", "about", "whats_new", "check_updates"] {
+            app.action(action, &ctx);
+            assert!(!app.updates.is_open(), "{action}");
+        }
+    };
+    // Do not render during this simulation. A real microphone is never started.
+    app.editor.voice.pending_permission = true;
+    assert_blocked(&mut app);
+    assert!(app.editor.voice.pending_permission);
+    app.editor.voice.pending_permission = false;
+    app.content.busy = true;
+    assert_blocked(&mut app);
+    assert!(app.content.busy);
+    app.content.busy = false;
+    app.action("help", &ctx);
+    assert!(app.updates.is_open());
+}
+
+#[test]
+fn find_a_tool_can_hand_off_keyboard_focus_to_help() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.new_blank(&ctx);
+    until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+    app.action("tool_search", &ctx);
+    let screen = small_screen();
+    settle(&mut app, &ctx, screen);
+    render(
+        &mut app,
+        &ctx,
+        screen,
+        vec![egui::Event::Text("tutorials".into())],
+    );
+    let results = settle(&mut app, &ctx, screen);
+    assert!(button(&results, command::HELP_LABEL).is_some());
+    render(
+        &mut app,
+        &ctx,
+        screen,
+        key(egui::Key::Enter, egui::Modifiers::NONE),
+    );
+    settle(&mut app, &ctx, screen);
+    assert!(
+        app.updates.is_open(),
+        "Enter in Find a Tool should open Help"
+    );
+    render(
+        &mut app,
+        &ctx,
+        screen,
+        key(egui::Key::Escape, egui::Modifiers::NONE),
+    );
+    settle(&mut app, &ctx, screen);
+    assert!(!app.updates.is_open());
+    assert!(!app.workbench_owns_shortcuts());
 }
 
 #[test]

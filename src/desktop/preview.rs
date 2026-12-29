@@ -499,16 +499,24 @@ fn update_windows_preview() {
     std::fs::create_dir_all(&root).unwrap();
     let ctx = egui::Context::default();
     let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
-    let mut preview = Preview::default();
-    app.about_open = true;
-    preview.settle(&mut app, &ctx);
-    let output = preview.capture(&mut app, &ctx);
-    preview.save(&ctx, output, &root.join("about.png"));
-    app.about_open = false;
-    app.updates.show(true);
-    preview.settle(&mut app, &ctx);
-    let output = preview.capture(&mut app, &ctx);
-    preview.save(&ctx, output, &root.join("whats-new.png"));
+    let mut preview = Preview {
+        size: Some(vec2(740., 660.)),
+        ..Default::default()
+    };
+    for (name, action, theme) in [
+        ("about", "about", egui::Theme::Light),
+        ("whats-new", "whats_new", egui::Theme::Light),
+        ("help", "help", egui::Theme::Dark),
+        ("about-dark", "about", egui::Theme::Dark),
+    ] {
+        ctx.set_theme(theme);
+        app.action(action, &ctx);
+        preview.settle(&mut app, &ctx);
+        let output = preview.capture(&mut app, &ctx);
+        preview.save(&ctx, output, &root.join(format!("{name}.png")));
+    }
+    ctx.set_theme(egui::Theme::Light);
+    preview.size = Some(vec2(720., 480.));
     for (name, channel) in [
         ("mac-update", mypdf_milestone0::updates::Channel::MacArm),
         ("store-update", mypdf_milestone0::updates::Channel::Store),

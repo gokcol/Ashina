@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 4.0.1** · macOS (Apple Silicon, build 340) and Windows (x64 and ARM64) · Microsoft Store (x64, 4.0.1.0)
+**Release 4.0.2** · macOS (Apple Silicon, build 341) and Windows (x64 and ARM64) · Microsoft Store (x64, 4.0.2.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -206,8 +206,8 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 - Distinct selected modes and tools, contextual settings icons and configurable interface density.
 - Reusable text/artwork styles, keyboard shortcuts and Find a Tool.
 - Save, Save As, Undo, Redo and document history where supported. Ashina verifies temporary output before replacing files and checks each autosave before replacing the previous recovery copy.
-- Turn on **Check daily while Ashina is open** to get reminders. Failed checks retry after 30 minutes, then every four hours. On Windows, unread notices survive restarts and **Later** dismisses only the current reminder.
-- Mac update checks use GitHub releases. In the Microsoft Store edition, **Update through Microsoft Store** opens Ashina PDF Editor in the Store app. If the check fails or no update is reported, **Open Microsoft Store** still takes you to the listing. Direct Windows downloads continue to use GitHub.
+- Open **Help & tutorials** while working on a PDF. Read **What’s New** offline and copy version and build details from **About**.
+- Optional automatic checks run at most once a day. A dismissible badge indicates a new update. Direct downloads use GitHub, and Store copies use their own Store. You choose when to start an update in Ashina.
 - Local document processing and libraries. Optional translation features and external conversion have their own platform/service requirements.
 
 ## Practical limits

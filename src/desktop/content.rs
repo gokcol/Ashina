@@ -10317,6 +10317,51 @@ mod tests {
     }
 
     #[test]
+    fn help_and_notes_leave_the_active_text_draft_in_place() {
+        use eframe::App;
+        let (mut app, ctx, source) = keyboard_fixture();
+        let mut draft = keyboard_run(&app, &source);
+        draft.text = "Uncommitted text".into();
+        draft.focus = true;
+        app.content.existing = Some(draft);
+        let render = |app: &mut Viewer, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 640.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            );
+        };
+        for _ in 0..4 {
+            render(&mut app, vec![]);
+        }
+        for action in ["help", "about", "whats_new"] {
+            app.action(action, &ctx);
+            for _ in 0..4 {
+                render(&mut app, vec![]);
+            }
+            assert!(app.updates.is_open(), "{action}");
+        }
+        render(
+            &mut app,
+            super::super::tests::key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        render(&mut app, vec![]);
+        assert!(!app.updates.is_open());
+        assert!(!app.content.busy);
+        assert_eq!(
+            app.content.existing.as_ref().unwrap().text,
+            "Uncommitted text"
+        );
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().source.as_ref(),
+            source
+        );
+    }
+
+    #[test]
     fn keyboard_escape_keeps_typed_pdf_text_and_invalid_drafts_remain_available() {
         let (mut app, ctx, source) = keyboard_fixture();
         let mut draft = keyboard_run(&app, &source);

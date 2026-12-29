@@ -1,6 +1,18 @@
 //! Shared command icons and shortcuts for the menus and Find a tool.
 use super::ui::Icon;
 use eframe::egui;
+use mypdf_milestone0::updates::Edition;
+
+pub(super) const HELP_LABEL: &str = "Help & tutorials";
+pub(super) const WHATS_NEW_LABEL: &str = "What’s New";
+pub(super) const ABOUT_LABEL: &str = "About Ashina";
+// Menus and the command palette use static labels. Only the Mac App Store
+// edition has a different verb. Windows selects its update source at runtime.
+pub(super) const UPDATE_LABEL: &str = if cfg!(all(target_os = "macos", feature = "mac-app-store")) {
+    Edition::MacAppStore.check_label()
+} else {
+    Edition::Direct.check_label()
+};
 
 pub(super) fn shortcut(id: &str) -> Option<egui::KeyboardShortcut> {
     use egui::{Key as K, Modifiers as M};
@@ -118,8 +130,10 @@ pub(super) fn icon(id: &str) -> Icon {
         "templates" => Icon::Document,
         "close" | "quit" => Icon::Close,
         "document_health" => Icon::Check,
-        "about" | "document_properties" | "whats_new" => Icon::Info,
-        "check_updates" => Icon::Redo,
+        "help" => Icon::Read,
+        "whats_new" => Icon::Sparkle,
+        "about" | "document_properties" => Icon::Info,
+        "check_updates" => Icon::Reload,
         _ => Icon::Document,
     }
 }

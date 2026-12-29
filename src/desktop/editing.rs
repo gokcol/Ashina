@@ -5645,7 +5645,7 @@ impl Viewer {
     }
     pub(super) fn approve_exit(&mut self, ctx: &egui::Context) {
         self.exit_approved = true;
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "mac-app-store")))]
         if super::mac_updater::resume_installation() {
             return;
         }

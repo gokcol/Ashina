@@ -202,10 +202,13 @@ const MENUS: &[(&str, &[Entry])] = &[
     (
         "Help",
         &[
+            C("help", command::HELP_LABEL),
+            C("whats_new", command::WHATS_NEW_LABEL),
+            C("check_updates", command::UPDATE_LABEL),
+            S,
+            C("about", command::ABOUT_LABEL),
+            S,
             C("tool_search", "Find a Tool…"),
-            C("whats_new", "What's New"),
-            C("check_updates", "Check for Updates…"),
-            C("about", "About Ashina"),
         ],
     ),
 ];
@@ -246,6 +249,7 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
                 | "reopen_closed"
                 | "workspace"
                 | "settings"
+                | "help"
                 | "whats_new"
                 | "check_updates"
                 | "quit"
@@ -527,6 +531,79 @@ pub(super) fn bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_entries_are_consistent_from_home_and_documents() {
+        let help = MENUS.iter().find(|(name, _)| *name == "Help").unwrap().1;
+        assert!(matches!(
+            help,
+            [
+                C("help", "Help & tutorials"),
+                C("whats_new", "What’s New"),
+                C("check_updates", command::UPDATE_LABEL),
+                S,
+                C("about", "About Ashina"),
+                S,
+                C("tool_search", "Find a Tool…")
+            ]
+        ));
+        assert_eq!(
+            command::UPDATE_LABEL,
+            mypdf_milestone0::updates::Edition::current().check_label()
+        );
+        for item in help {
+            if let C(id, _) = item {
+                assert!(enabled(id, false, false));
+                assert!(enabled(id, true, false));
+            }
+        }
+        assert_eq!(
+            shortcut("settings"),
+            Some(egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Comma
+            ))
+        );
+    }
+
+    #[test]
+    fn alt_h_reaches_tutorials_from_the_compact_menu_with_a_document_open() {
+        use super::super::tests::{click_event, test_button_center};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |events| {
+            let mut action = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(480., 320.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        action = hamburger(ui, true, false, &[], Default::default());
+                    });
+                },
+            );
+            (out, action)
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::Key {
+            key: egui::Key::H,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        }]);
+        frame(vec![]);
+        let at = test_button_center(&frame(vec![]).0, command::HELP_LABEL);
+        frame(click_event(at, true));
+        assert!(matches!(
+            frame(click_event(at, false)).1,
+            Some(recent_menu::Action::Command("help"))
+        ));
+    }
+
     #[test]
     fn compare_lives_in_tools_and_every_command_has_a_contextual_icon() {
         fn check(entries: &[Entry]) {

@@ -1494,6 +1494,7 @@ impl Viewer {
         }
         self.import_id_prompt(ctx);
         let mut close = false;
+        let mut info_action = None;
         let mut can_sign = false;
         let mut ink_place = None;
         let active = self.tabs.get(self.active);
@@ -1746,10 +1747,8 @@ impl Viewer {
                         });
                         ui.add_space(8.);
                         ui::settings_group(ui, Icon::Reload, "App updates", |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(format!("Ashina {}", env!("CARGO_PKG_VERSION"))).color(theme::muted()));
-                                if ui.add(ActionButton::new(Icon::Redo, "App updates & What's New…")).clicked() { self.updates.show(false); }
-                            });
+                            info_action = self.updates.settings(ui);
+                            close |= info_action.is_some();
                         });
                     },
                     Panel::Styles => styles::settings(ui),
@@ -2528,6 +2527,9 @@ impl Viewer {
             self.digital.export = None;
         }
         self.digital.open = open;
+        if let Some(action) = info_action {
+            self.update_action(action, ctx);
+        }
         if self.digital.open {
             self.digital.confirm_delete(ctx);
             self.digital.confirm_ink_delete(ctx, &mut self.editor);
