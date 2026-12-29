@@ -4,6 +4,7 @@
     {
       "version": "4.0.3",
       "changes": [
+        "In Read mode, the menu opens closer to selected text while leaving room to drag the blue handles.",
         "Opening several PDFs together and remembering reading positions require fewer disk writes.",
         "Edit and Forms reuse page data. Text editing previews use less memory at high zoom.",
         "Find visual styles, icon colors and light or dark mode together in Settings → Appearance.",
