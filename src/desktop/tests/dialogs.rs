@@ -280,6 +280,11 @@ fn exercise(dismiss: Dismiss) {
         let revision = app.tabs[0].session.as_ref().unwrap().revision();
         render(&mut app, &ctx, screen, vec![]);
         open(&mut app, &ctx, action);
+        if matches!(action, "templates" | "automations") {
+            // The snapshot disables Close. Measure its position only after
+            // the progress row disappears and the dialog recenters.
+            until(&mut app, &ctx, |a| !a.productivity.is_busy());
+        }
         let output = settle(&mut app, &ctx, screen);
         let x = match action {
             "automations" => "Close automations",
