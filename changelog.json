@@ -2,6 +2,14 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "3.9.0",
+      "changes": [
+        "If a daily update check fails, Ashina tries again after 30 minutes, then every four hours until the check succeeds.",
+        "On Windows, unread update reminders survive a restart. Choosing Later dismisses only the current reminder.",
+        "In the Microsoft Store edition, open Ashina’s Store page from Check for Updates even when the check fails or finds no update."
+      ]
+    },
+    {
       "version": "3.8.9",
       "changes": [
         "Toolbar icons show a single tooltip with the relevant shortcut or hint. Long filenames show the full path in one tooltip.",
