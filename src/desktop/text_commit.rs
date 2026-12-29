@@ -4,6 +4,7 @@ use text_block::NativeBackground;
 
 const MAX_BACKGROUND_BYTES: usize = 24 * 1024 * 1024;
 type Background = mpsc::Receiver<Arc<NativeBackground>>;
+pub(super) type Patch = ([f32; 4], egui::ColorImage);
 
 pub(super) struct Prepared {
     source: std::sync::Weak<[u8]>,
@@ -53,7 +54,7 @@ impl Erased {
         Some(self.prepared.take()?.pending)
     }
 
-    pub(super) fn texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureId> {
+    pub(super) fn texture(&mut self, ctx: &egui::Context) -> Option<([f32; 4], egui::TextureId)> {
         if let Some(rx) = &self.rx {
             let image = match rx.try_recv() {
                 Ok(image) => image,
@@ -61,12 +62,29 @@ impl Erased {
                 Err(mpsc::TryRecvError::Disconnected) => None,
             };
             self.rx = None;
-            self.texture = image.map(|image| {
-                ctx.load_texture("erased_block_page", image, egui::TextureOptions::LINEAR)
+            self.texture = image.map(|(bounds, image)| {
+                (
+                    bounds,
+                    ctx.load_texture("erased_block_patch", image, egui::TextureOptions::LINEAR),
+                )
             });
         }
-        self.texture.as_ref().map(TextureHandle::id)
+        self.texture
+            .as_ref()
+            .map(|(bounds, texture)| (*bounds, texture.id()))
     }
+}
+
+pub(super) fn mask_bounds(masks: &[[f32; 4]], scale: f32) -> [f32; 4] {
+    let mut bounds = Rect::NOTHING;
+    for &[x, y, r, b] in masks {
+        bounds = bounds.union(Rect::from_min_max(pos2(x, y), pos2(r, b)));
+    }
+    // The patch stays live across zoom changes. Keep the two screen points
+    // of masking at the minimum manual zoom (10%) or a smaller fit scale,
+    // without starting another render on every pinch.
+    let bounds = bounds.expand(2. / scale.min(0.1));
+    [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
 }
 
 pub(super) fn render_background(
@@ -74,11 +92,11 @@ pub(super) fn render_background(
     page: u32,
     selection: text_block::Selection,
     scale: f32,
+    bounds: [f32; 4],
     send: Option<mpsc::Sender<Arc<NativeBackground>>>,
-) -> anyhow::Result<egui::ColorImage> {
+) -> anyhow::Result<Patch> {
     let render = |bytes: &[u8]| -> anyhow::Result<_> {
-        let (size, rgba) = viewer::render_page(bytes, page as usize - 1, scale)?;
-        Ok(egui::ColorImage::from_rgba_premultiplied(size, &rgba))
+        viewer::PageRenderer::new(bytes)?.render_region(page as usize - 1, scale, bounds)
     };
     if let Some(send) = send {
         let clean = Arc::new(NativeBackground::prepare(bytes, page, selection)?);
@@ -184,7 +202,7 @@ impl ContentState {
             .filter(|e| e.key == draft.key && e.masks == block.masks)
             .and_then(|e| e.texture(ui.ctx()))
         {
-            paint_masks(&painter, clean, page_rect, &block.masks, screen);
+            paint_masks(&painter, clean, &block.masks, screen);
         } else if let Some(texture) =
             displayed_texture(tab, page, scale * ui.ctx().pixels_per_point())
         {
@@ -230,17 +248,58 @@ impl ContentState {
 
 pub(super) fn paint_masks(
     painter: &egui::Painter,
-    texture: egui::TextureId,
-    page_rect: Rect,
+    (bounds, texture): ([f32; 4], egui::TextureId),
     masks: &[[f32; 4]],
     screen: impl Fn([f32; 4]) -> Rect,
 ) {
-    let uv = egui::emath::RectTransform::from_to(
-        page_rect,
-        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-    );
+    let patch = screen(bounds);
+    let uv =
+        egui::emath::RectTransform::from_to(patch, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)));
     for mask in masks {
-        let r = screen(*mask).expand(2.);
-        painter.image(texture, r, uv.transform_rect(r), Color32::WHITE);
+        let r = screen(*mask).expand(2.).intersect(patch);
+        if r.is_positive() {
+            painter.image(texture, r, uv.transform_rect(r), Color32::WHITE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_patch_covers_mask_after_zooming_out() {
+        let masks = [[100., 100., 200., 120.]];
+        assert_eq!(mask_bounds(&masks, 4.), mask_bounds(&masks, 0.1));
+        assert_eq!(mask_bounds(&masks, 0.05), [60., 60., 240., 160.]);
+    }
+
+    #[test]
+    fn zoomed_multiline_patch_matches_full_page_pixels() {
+        let bytes = edit_benchmark::load_pdf::report(1, 128);
+        let renderer = viewer::PageRenderer::new(&bytes).unwrap();
+        let lines = [[39.4, 44.1, 155.6, 69.3], [32.6, 70., 202.1, 83.7]];
+        let scan = [[142.2, 271., 216.4, 286.7], [107., 299.5, 250.5, 326.]];
+        for scale in [1., 1.531, 3.062] {
+            let (size, pixels) = renderer.render(0, scale).unwrap();
+            for masks in [&lines, &scan] {
+                let wanted = mask_bounds(masks, scale);
+                let ([left, top, right, bottom], patch) =
+                    renderer.render_region(0, scale, wanted).unwrap();
+                assert!(left <= wanted[0] && top <= wanted[1]);
+                assert!(right >= wanted[2] && bottom >= wanted[3]);
+                assert!(patch.pixels.len() * 10 < size[0] * size[1]);
+                let x = (left * size[0] as f32 / 400.).round() as usize;
+                let y = (top * size[1] as f32 / 500.).round() as usize;
+                assert!(patch.pixels.iter().any(|p| *p != Color32::WHITE));
+                for (i, row) in patch.as_raw().chunks_exact(patch.width() * 4).enumerate() {
+                    let offset = ((y + i) * size[0] + x) * 4;
+                    assert!(
+                        row == &pixels[offset..offset + row.len()],
+                        "pixel mismatch at zoom {scale} row {i}, region {wanted:?}"
+                    );
+                }
+            }
+        }
     }
 }

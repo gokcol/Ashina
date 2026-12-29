@@ -1,5 +1,15 @@
 [
   {
+    "version": "4.0.3",
+    "changes": [
+      { "section": "Improved", "text": "Opening several PDFs together and remembering reading positions require fewer disk writes." },
+      { "section": "Improved", "text": "Edit and Forms reuse page data. Text editing previews use less memory at high zoom." },
+      { "section": "Improved", "text": "Find visual styles, icon colors and light or dark mode together in Settings → Appearance." },
+      { "section": "Fixed", "text": "Recovery keeps track of quick Undo and Redo changes. Saving checks again for external file changes." },
+      { "section": "Fixed", "text": "Signing preserves existing fields and comments in PDFs that store their lists separately." }
+    ]
+  },
+  {
     "version": "4.0.2",
     "changes": [
       { "section": "New", "text": "Open Help & tutorials while editing a PDF, then return to the same page with your changes intact." },

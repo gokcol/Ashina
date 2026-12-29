@@ -20,7 +20,7 @@ pub struct NativeMenu {
     recent: muda::Submenu,
     automations: muda::Submenu,
     shortcuts: Option<(Vec<super::productivity::Shortcut>, bool)>,
-    recent_items: Option<Vec<super::recent_menu::Recent>>,
+    recent_items: Option<std::sync::Arc<[super::recent_menu::Recent]>>,
     dialog_depth: DialogDepth,
 }
 #[cfg(target_os = "macos")]
@@ -56,8 +56,13 @@ impl NativeMenu {
         self.redo.set_text(title("Redo", &self.history.1));
     }
 
-    pub(super) fn recent_files(&mut self, items: &[super::recent_menu::Recent]) {
-        if self.recent_items.as_deref() == Some(items) {
+    pub(super) fn recent_files(&mut self, items: std::sync::Arc<[super::recent_menu::Recent]>) {
+        // Home retains the list across ordinary repaints and scroll checkpoints.
+        if self
+            .recent_items
+            .as_ref()
+            .is_some_and(|old| std::sync::Arc::ptr_eq(old, &items))
+        {
             return;
         }
         while self.recent.remove_at(0).is_some() {}
@@ -70,7 +75,7 @@ impl NativeMenu {
                     None,
                 ))?;
             } else {
-                for item in items {
+                for item in items.iter() {
                     self.recent.append(&muda::MenuItem::with_id(
                         format!(
                             "shell:{}",
@@ -88,7 +93,7 @@ impl NativeMenu {
             eprintln!("Could not refresh recent PDF menu: {error}");
             return;
         }
-        self.recent_items = Some(items.to_vec());
+        self.recent_items = Some(items);
         #[cfg(not(test))]
         decorate_native_menu(&self.menu);
     }
@@ -363,25 +368,12 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
             &MenuItem::with_id("flatten", "Flatten PDF…", true, None),
         ],
     );
-    let appearance = Submenu::with_items(
-        "Appearance",
-        true,
-        &[
-            &MenuItem::with_id("theme_system", "Match System", true, None),
-            &MenuItem::with_id("theme_light", "Light", true, None),
-            &MenuItem::with_id("theme_dark", "Dark", true, None),
-        ],
-    );
-    let Ok(appearance) = appearance else {
-        return (None, rx);
-    };
     let view = Submenu::with_items(
         "View",
         true,
         &[
             &MenuItem::with_id("home", "Home (⇧⌘H)", true, None),
             &MenuItem::with_id("zen", "Zen Mode (⇧⌘F)", true, None),
-            &appearance,
             &P::separator(),
             &item("zoom_in", "Zoom In", Code::Equal, Modifiers::empty()),
             &item("zoom_out", "Zoom Out", Code::Minus, Modifiers::empty()),
@@ -652,9 +644,6 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "redact" => "rectangle.fill",
         "watermark" => "drop",
         "ocr" => "text.viewfinder",
-        "theme_system" => "circle.lefthalf.filled",
-        "theme_light" => "sun.max",
-        "theme_dark" => "moon",
         "home" => "house",
         "zen" => "viewfinder",
         "zoom_in" => "plus.magnifyingglass",
@@ -682,7 +671,6 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
             "Translation" => "character.bubble",
             "Header and Footer" => "text.append",
             "Form" => "list.bullet.rectangle",
-            "Appearance" => "circle.lefthalf.filled",
             "Undo" => "arrow.uturn.backward",
             "Redo" => "arrow.uturn.forward",
             "Cut" => "scissors",

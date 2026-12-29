@@ -102,105 +102,67 @@ fn add_field_to_acroform(
     sig_field_id: ObjectId,
 ) -> Result<(), CoreError> {
     let catalog = doc
-        .get_object(catalog_id)
-        .map_err(|e| CoreError::AcroForm(format!("failed to get catalog: {e}")))?
-        .as_dict()
-        .map_err(|e| CoreError::AcroForm(format!("catalog is not a dictionary: {e}")))?
-        .clone();
-
-    if let Ok(acroform_ref) = catalog.get(b"AcroForm") {
-        // AcroForm exists — may be an indirect reference or inline dictionary
-        match acroform_ref {
-            Object::Reference(af_id) => {
-                let af_id = *af_id;
-                // Modify the existing AcroForm object
-                let acroform = doc
-                    .get_object_mut(af_id)
-                    .map_err(|e| {
-                        CoreError::AcroForm(format!("failed to get AcroForm object: {e}"))
-                    })?
-                    .as_dict_mut()
-                    .map_err(|e| {
-                        CoreError::AcroForm(format!("AcroForm is not a dictionary: {e}"))
-                    })?;
-                update_acroform_dict(acroform, sig_field_id)?;
-            }
-            Object::Dictionary(_) => {
-                // Inline dictionary in the catalog — clone it out, modify, create as indirect
-                let mut acroform_dict = acroform_ref
-                    .as_dict()
-                    .map_err(|e| CoreError::AcroForm(format!("AcroForm is not a dictionary: {e}")))?
-                    .clone();
-                update_acroform_dict(&mut acroform_dict, sig_field_id)?;
-                let af_id = doc.add_object(Object::Dictionary(acroform_dict));
-                // Update catalog to reference the new indirect AcroForm
-                let catalog_mut = doc
-                    .get_object_mut(catalog_id)
-                    .map_err(|e| CoreError::AcroForm(format!("failed to get catalog: {e}")))?
-                    .as_dict_mut()
-                    .map_err(|e| {
-                        CoreError::AcroForm(format!("catalog is not a dictionary: {e}"))
-                    })?;
-                catalog_mut.set("AcroForm", Object::Reference(af_id));
-            }
-            _ => {
-                return Err(CoreError::AcroForm(
-                    "AcroForm entry is neither a reference nor a dictionary".into(),
-                ));
-            }
-        }
-    } else {
-        // No AcroForm — create a new one
-        let mut acroform_dict = Dictionary::new();
-        acroform_dict.set(
+        .get_dictionary(catalog_id)
+        .map_err(|e| CoreError::AcroForm(format!("failed to get catalog: {e}")))?;
+    if !catalog.has(b"AcroForm") {
+        let mut form = Dictionary::new();
+        form.set(
             "Fields",
             Object::Array(vec![Object::Reference(sig_field_id)]),
         );
-        acroform_dict.set("SigFlags", Object::Integer(SIG_FLAGS));
-
-        let af_id = doc.add_object(Object::Dictionary(acroform_dict));
-        let catalog_mut = doc
-            .get_object_mut(catalog_id)
+        form.set("SigFlags", Object::Integer(SIG_FLAGS));
+        let id = doc.add_object(form);
+        doc.get_dictionary_mut(catalog_id)
             .map_err(|e| CoreError::AcroForm(format!("failed to get catalog: {e}")))?
-            .as_dict_mut()
-            .map_err(|e| CoreError::AcroForm(format!("catalog is not a dictionary: {e}")))?;
-        catalog_mut.set("AcroForm", Object::Reference(af_id));
+            .set("AcroForm", id);
+        return Ok(());
     }
 
-    Ok(())
+    // set_sig_flags promotes an inline form to an indirect dictionary.
+    set_sig_flags(doc)?;
+    let form_id = doc
+        .get_dictionary(catalog_id)
+        .and_then(|catalog| catalog.get(b"AcroForm"))
+        .and_then(Object::as_reference)
+        .map_err(|e| CoreError::AcroForm(format!("failed to get form: {e}")))?;
+    append_reference(doc, form_id, b"Fields", sig_field_id)
 }
 
-/// Updates an existing AcroForm dictionary: appends the sig field to /Fields
-/// and ensures /SigFlags is set.
-fn update_acroform_dict(
-    acroform: &mut Dictionary,
-    sig_field_id: ObjectId,
+/// The incremental writer emits the page and form. Copy indirect lists into
+/// those parents to preserve both their entries and any other users of the
+/// original arrays. A malformed list must never be silently overwritten.
+fn append_reference(
+    doc: &mut Document,
+    owner: ObjectId,
+    key: &[u8],
+    id: ObjectId,
 ) -> Result<(), CoreError> {
-    // Update SigFlags
-    acroform.set("SigFlags", Object::Integer(SIG_FLAGS));
-
-    // Add to Fields array
-    if let Ok(fields) = acroform.get_mut(b"Fields") {
-        match fields {
-            Object::Array(arr) => {
-                arr.push(Object::Reference(sig_field_id));
-            }
-            _ => {
-                // Fields exists but isn't an array — replace it
-                acroform.set(
-                    "Fields",
-                    Object::Array(vec![Object::Reference(sig_field_id)]),
-                );
-            }
+    let dict = doc
+        .get_dictionary_mut(owner)
+        .map_err(|e| CoreError::AcroForm(format!("invalid object {owner:?}: {e}")))?;
+    let invalid_list =
+        || CoreError::AcroForm(format!("invalid /{} array", String::from_utf8_lossy(key)));
+    let array_id = match dict.get_mut(key) {
+        Err(_) | Ok(Object::Null) => {
+            dict.set(key, Object::Array(vec![Object::Reference(id)]));
+            return Ok(());
         }
-    } else {
-        // No Fields array yet
-        acroform.set(
-            "Fields",
-            Object::Array(vec![Object::Reference(sig_field_id)]),
-        );
-    }
-
+        Ok(Object::Array(list)) => {
+            list.push(Object::Reference(id));
+            return Ok(());
+        }
+        Ok(Object::Reference(array_id)) => *array_id,
+        _ => return Err(invalid_list()),
+    };
+    let mut list = doc
+        .get_object(array_id)
+        .and_then(Object::as_array)
+        .map_err(|_| invalid_list())?
+        .clone();
+    list.push(Object::Reference(id));
+    doc.get_dictionary_mut(owner)
+        .map_err(|e| CoreError::AcroForm(format!("invalid object {owner:?}: {e}")))?
+        .set(key, Object::Array(list));
     Ok(())
 }
 
@@ -219,32 +181,5 @@ fn add_annot_to_page(
         ))
     })?;
 
-    // Get the page dictionary and update /Annots
-    let page = doc
-        .get_object_mut(page_id)
-        .map_err(|e| CoreError::AcroForm(format!("failed to get page object: {e}")))?
-        .as_dict_mut()
-        .map_err(|e| CoreError::AcroForm(format!("page is not a dictionary: {e}")))?;
-
-    if let Ok(annots) = page.get_mut(b"Annots") {
-        match annots {
-            Object::Array(arr) => {
-                arr.push(Object::Reference(annot_id));
-            }
-            Object::Reference(_annots_ref) => {
-                // /Annots is an indirect reference to an array.
-                // We need to dereference, clone, modify, and create a new indirect array.
-                // For simplicity, replace with inline array containing the old ref + new ref.
-                let old_ref = annots.clone();
-                *annots = Object::Array(vec![old_ref, Object::Reference(annot_id)]);
-            }
-            _ => {
-                page.set("Annots", Object::Array(vec![Object::Reference(annot_id)]));
-            }
-        }
-    } else {
-        page.set("Annots", Object::Array(vec![Object::Reference(annot_id)]));
-    }
-
-    Ok(())
+    append_reference(doc, page_id, b"Annots", annot_id)
 }

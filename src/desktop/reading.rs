@@ -1591,7 +1591,10 @@ mod tests {
 const READING_SAVE_QUIET: std::time::Duration = std::time::Duration::from_millis(600);
 pub(super) const READING_SAVE_CHECKPOINT: std::time::Duration = std::time::Duration::from_secs(10);
 const READING_SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
-const RAPID_TAB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(180);
+// Keep budgeted previews while cycling, then restore sharp pages after
+// about four quiet frames at 60 Hz. Use the same interval for both edges
+// so switching again after the sharp page arrives starts a fresh burst.
+const RAPID_TAB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(64);
 
 #[derive(Default)]
 pub(super) struct Memory {

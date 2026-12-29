@@ -465,8 +465,8 @@ struct Erased {
     prepared: Option<text_commit::Prepared>,
     key: Key,
     masks: Vec<[f32; 4]>,
-    rx: Option<mpsc::Receiver<Option<egui::ColorImage>>>,
-    texture: Option<TextureHandle>,
+    rx: Option<mpsc::Receiver<Option<text_commit::Patch>>>,
+    texture: Option<([f32; 4], TextureHandle)>,
 }
 impl ContentState {
     pub(super) fn active_text_layer(&self, tab: &Tab, page: usize) -> Option<&str> {
@@ -2055,18 +2055,26 @@ impl Viewer {
                 } else {
                     Default::default()
                 };
-                let text = mypdf_milestone0::text_geometry::inspect(
+                let inspection = content::inspect_page(
                     &bytes,
                     key.2 as u32 + 1,
                     (!want_guides).then_some(&mut guides.segments),
-                )
-                .map_err(|e| format!("{e:#}"));
-                let images =
-                    content::images(&bytes, key.2 as u32 + 1).map_err(|e| format!("{e:#}"));
-                let fields = forms::fields(&bytes).map_err(|e| format!("{e:#}"));
-                let designed =
-                    mypdf_milestone0::form_design::describe(&bytes).map_err(|e| format!("{e:#}"));
-                if want_guides && let Ok(runs) = &text {
+                );
+                let inspection = match inspection {
+                    Ok(info) => info,
+                    Err(error) => {
+                        let reason = format!("{error:#}");
+                        return Inspection {
+                            key,
+                            guides,
+                            text: Err(reason.clone()),
+                            images: Err(reason.clone()),
+                            fields: Err(reason.clone()),
+                            designed: Err(reason),
+                        };
+                    }
+                };
+                if want_guides && let Ok(runs) = &inspection.text {
                     for run in runs {
                         if let Some(layout) = &run.layout
                             && layout.direction[1].abs() < 0.02
@@ -2080,10 +2088,10 @@ impl Viewer {
                 Inspection {
                     key,
                     guides,
-                    text,
-                    images,
-                    fields,
-                    designed,
+                    text: inspection.text.map_err(|e| format!("{e:#}")),
+                    images: inspection.images.map_err(|e| format!("{e:#}")),
+                    fields: inspection.fields.map_err(|e| format!("{e:#}")),
+                    designed: inspection.designed.map_err(|e| format!("{e:#}")),
                 }
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
@@ -3926,7 +3934,7 @@ fn erased_page(
     session: &mypdf_milestone0::annotations::Session,
     ui: &egui::Ui,
     scale: f32,
-) -> Option<egui::TextureId> {
+) -> Option<([f32; 4], egui::TextureId)> {
     if erased
         .as_ref()
         .is_none_or(|e| e.key != key || e.masks != block.masks)
@@ -3934,6 +3942,7 @@ fn erased_page(
         let (tx, rx) = mpsc::channel();
         let source = session.source.clone();
         let selection = block.selection.clone();
+        let bounds = text_commit::mask_bounds(&block.masks, scale);
         let scale = scale * ui.ctx().pixels_per_point();
         let wake = ui.ctx().clone();
         let (prepared, send) = text_commit::Prepared::start(session, key, &selection).unzip();
@@ -3948,7 +3957,15 @@ fn erased_page(
                 } else {
                     &source[..]
                 };
-                text_commit::render_background(bytes, key.2 as u32 + 1, selection, scale, send).ok()
+                text_commit::render_background(
+                    bytes,
+                    key.2 as u32 + 1,
+                    selection,
+                    scale,
+                    bounds,
+                    send,
+                )
+                .ok()
             })
             .ok()
             .flatten();
@@ -5020,7 +5037,7 @@ fn existing_overlay(
             ui,
             page_rect.width() / tab.pages[page].width,
         ) {
-            text_commit::paint_masks(&painter, texture, page_rect, &block.masks, screen);
+            text_commit::paint_masks(&painter, texture, &block.masks, screen);
         } else if let Some(texture) =
             displayed_texture(tab, page, scale * ui.ctx().pixels_per_point())
         {
@@ -5339,7 +5356,28 @@ pub(super) fn overlay(
     if mode != editing::Mode::Edit || state.paused {
         return;
     }
+    // A finished edit can still be showing its temporary preview. Keep the
+    // Text tool's next click, but resolve it only against the new revision.
     if state.paint_text_commit(tab, ui, page, page_rect, scale) {
+        if !state.busy
+            && !state.new_placed
+            && state.add_target.is_some_and(|(id, _)| id == tab.id)
+            && let Some((revision, _)) = &state.text_drop
+        {
+            let response = ui.interact(
+                page_rect,
+                egui::Id::new((tab.id, page, "text_page_background")),
+                egui::Sense::click_and_drag(),
+            );
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                state.pending_text_hit = None;
+            } else if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let point = (pos - page_rect.min) / scale;
+                state.pending_text_hit = Some(((tab.id, *revision, page), [point.x, point.y]));
+            }
+        }
         return;
     }
     if let Some(g) = &state.image_drop
@@ -8883,30 +8921,31 @@ mod tests {
                 |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
             );
         };
-        let wait =
-            |app: &mut Viewer, ready: fn(&Viewer) -> bool| {
-                let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                for _ in 0..3 {
-                    frame(app, vec![]);
-                }
-                while !ready(app)
-                    || app.content.loading
-                    || !app.content.inspection.as_ref().is_some_and(|i| {
-                        i.key.1 == app.tabs[0].session.as_ref().unwrap().revision()
-                    })
-                {
-                    assert!(
-                        std::time::Instant::now() < end,
-                        "inline test timed out: {:?}",
-                        app.status
-                    );
-                    frame(app, vec![]);
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                for _ in 0..3 {
-                    frame(app, vec![]);
-                }
-            };
+        let wait = |app: &mut Viewer, ready: fn(&Viewer) -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            for _ in 0..3 {
+                frame(app, vec![]);
+            }
+            // Inspection can finish before the replacement document loads
+            // or the previous text overlay hands off to its new raster.
+            while !ready(app)
+                || app.content.loading
+                || app.fresh_inspection().is_none()
+                || !app.tabs[0].session.as_ref().is_some_and(|s| s.editable)
+                || app.content.text_drop.is_some()
+            {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "inline test timed out: {:?}",
+                    app.status
+                );
+                frame(app, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for _ in 0..3 {
+                frame(app, vec![]);
+            }
+        };
         let click = |app: &mut Viewer, p| {
             for pressed in [true, false] {
                 frame(
@@ -9766,10 +9805,11 @@ mod tests {
         draft.rect[3] += 90.;
         let expected = draft.rect[1];
         app.content.existing = Some(draft);
-        let paint = |app: &mut Viewer| {
+        let paint = |app: &mut Viewer, events| {
             ctx.run(
                 egui::RawInput {
                     screen_rect: Some(page),
+                    events,
                     ..Default::default()
                 },
                 |ctx| {
@@ -9800,7 +9840,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let _ = paint(&mut app);
+        let _ = paint(&mut app, vec![]);
         let erased = app.content.erased.as_mut().unwrap();
         let bytes = &app.tabs[0].session.as_ref().unwrap().source;
         assert!(
@@ -9821,7 +9861,7 @@ mod tests {
         app.finish_new_text(&ctx);
         assert!(app.content.busy && app.content.replacing_text);
         assert!(app.content.erased.as_ref().unwrap().prepared.is_none());
-        let frame = paint(&mut app);
+        let frame = paint(&mut app, vec![]);
         let before = preview(&frame);
         assert_eq!(before.len(), 1);
         assert!((before[0].0.y - expected).abs() < 1.);
@@ -9849,12 +9889,35 @@ mod tests {
         app.content
             .check_text_commit(Some(&app.tabs[0]), editing::Mode::Edit);
         app.tabs[0].page = 0;
-        assert_eq!(preview(&paint(&mut app)), before);
+        app.content.add_target = Some((key.0, 0));
+        assert_eq!(preview(&paint(&mut app, vec![])), before);
+        assert!(app.content.pending_text_hit.is_none());
+        let pos = pos2(80., expected + 5.);
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            assert_eq!(preview(&paint(&mut app, events)), before);
+        }
+        let revision = app.tabs[0].session.as_ref().unwrap().revision();
+        assert_eq!(
+            app.content.pending_text_hit,
+            Some(((key.0, revision, 0), [pos.x, pos.y]))
+        );
+        assert!(app.content.existing.is_none() && !app.content.new_placed);
+        app.content.add_target = None;
         app.tabs[0].stale.remove(&0);
         app.content
             .check_text_commit(Some(&app.tabs[0]), editing::Mode::Edit);
         assert!(app.content.erased.is_none() && app.content.text_drop.is_none());
-        assert!(preview(&paint(&mut app)).is_empty());
+        assert!(preview(&paint(&mut app, vec![])).is_empty());
+        assert!(app.content.pending_text_hit.is_none());
         app.editor_undo(false);
         let session = app.tabs[0].session.as_ref().unwrap();
         assert_eq!(&*session.source, &source);
@@ -9963,13 +10026,16 @@ mod tests {
             }),
             "the early edit uses the colored paper under the text"
         );
-        send.send(Some(egui::ColorImage::filled(size, Color32::LIGHT_BLUE)))
-            .unwrap();
+        send.send(Some((
+            [0., 0., 400., 500.],
+            egui::ColorImage::filled(size, Color32::LIGHT_BLUE),
+        )))
+        .unwrap();
         let out = frame(&mut app, vec![]);
         let words = ink(&out);
         assert_eq!(words.len(), 1);
         let erased = app.content.erased.as_ref().unwrap();
-        let clean = erased.texture.as_ref().unwrap().id();
+        let clean = erased.texture.as_ref().unwrap().1.id();
         assert!(
             out.shapes[..words[0]].iter().any(|s| matches!(&s.shape,
             egui::Shape::Mesh(m) if m.texture_id == clean)),

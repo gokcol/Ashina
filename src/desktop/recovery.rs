@@ -22,6 +22,7 @@ enum Command {
     Restore(Entry),
     Preview(Entry),
     Remove(Entry),
+    Shutdown(mpsc::Sender<()>),
 }
 enum Event {
     Scanned {
@@ -121,6 +122,7 @@ struct Tracking {
     revision: u64,
     changed: Instant,
     first: Instant,
+    writing: Option<u64>,
     written: Option<u64>,
     error: Option<String>,
 }
@@ -131,6 +133,7 @@ impl Tracking {
             revision,
             changed: now,
             first: now,
+            writing: None,
             written: None,
             error: None,
         }
@@ -170,6 +173,17 @@ pub(super) struct Recovery {
     previewing: Option<PathBuf>,
     preview: Option<(PathBuf, Result<Preview<egui::TextureHandle>, String>)>,
 }
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        // Rust doesn't wait for detached threads when the app exits. Let the
+        // serial worker finish any queued clears and receipts before quitting.
+        // Never hang shutdown on a stalled drive or a failed worker.
+        let (done, stopped) = mpsc::channel();
+        if self.tx.send(Command::Shutdown(done)).is_ok() {
+            let _ = stopped.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
 impl Recovery {
     pub fn new(ctx: &egui::Context) -> Self {
         let (tx, commands) = mpsc::channel();
@@ -194,6 +208,11 @@ impl Recovery {
             wake.request_repaint();
             for command in commands {
                 match command {
+                    Command::Shutdown(done) => {
+                        drop(store);
+                        let _ = done.send(());
+                        return;
+                    }
                     Command::Shown(entries) => {
                         let mut failure = None;
                         for entry in entries {
@@ -430,7 +449,13 @@ impl Viewer {
                 Event::Removed(file, result) => self.recovery.removed(file, result),
                 Event::Written(id, revision, result) => {
                     self.recovery.busy = false;
-                    if let Some(t) = self.recovery.tracking.get_mut(&id) {
+                    // Undo to saved, then Redo can re-create the tracker with
+                    // the very same revision while the old write is finishing.
+                    // Its Clear is already queued, so that copy won't survive.
+                    if let Some(t) = self.recovery.tracking.get_mut(&id)
+                        && t.writing == Some(revision)
+                    {
+                        t.writing = None;
                         t.first = Instant::now();
                         match result {
                             Ok(()) => {
@@ -565,7 +590,11 @@ impl Viewer {
                     original: tab.signed_original.clone(),
                 })
                 .is_ok();
-            if !self.recovery.busy {
+            if self.recovery.busy {
+                if let Some(t) = self.recovery.tracking.get_mut(&tab.id) {
+                    t.writing = Some(s.revision());
+                }
+            } else {
                 self.recovery.error =
                     Some("Autosave worker unavailable. Save to keep your changes.".into());
             }
@@ -1126,6 +1155,75 @@ mod tests {
             assert!(t.observe(i, now).unwrap() <= edit + Duration::from_secs(30));
         }
         assert!(t.observe(0, edit + Duration::from_secs(34)).is_none());
+    }
+
+    #[test]
+    fn undo_then_redo_while_writing_requires_a_fresh_recovery_copy() {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let (events, rx) = mpsc::channel();
+        let (tx, commands) = mpsc::channel();
+        app.recovery.rx = rx;
+        app.recovery.tx = tx;
+        app.new_blank(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.tabs[0].session.is_none() {
+            app.events(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let id = app.tabs[0].id;
+        let session = app.tabs[0].session.as_mut().unwrap();
+        session.mark_saved(0);
+        session
+            .commit(vec![annotations::Annotation::new(
+                0,
+                [12., 12., 32., 32.],
+                annotations::Kind::Rectangle,
+                Default::default(),
+            )])
+            .unwrap();
+        let revision = session.revision();
+        let expect_write = |app: &mut Viewer| {
+            app.recovery.tracking.get_mut(&id).unwrap().changed =
+                Instant::now() - Duration::from_secs(6);
+            app.recovery_tick(&ctx);
+            assert!(matches!(
+                commands.try_recv(),
+                Ok(Command::Write { id: tab, revision: rev, .. }) if tab == id && rev == revision
+            ));
+        };
+        app.recovery_tick(&ctx);
+        expect_write(&mut app);
+        app.tabs[0].session.as_mut().unwrap().undo();
+        app.recovery_tick(&ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::Clear(tab)) if tab == id));
+        app.tabs[0].session.as_mut().unwrap().redo();
+        app.recovery_tick(&ctx);
+        events.send(Event::Written(id, revision, Ok(()))).unwrap();
+        app.recovery_tick(&ctx);
+        assert_eq!(app.recovery.label(id, revision), "Unsaved changes");
+        expect_write(&mut app);
+        events.send(Event::Written(id, revision, Ok(()))).unwrap();
+        app.recovery_tick(&ctx);
+        assert_eq!(app.recovery.label(id, revision), "Recovery copy saved");
+    }
+
+    #[test]
+    fn clean_shutdown_drains_cleanup_commands_before_releasing_the_worker() {
+        let mut recovery = Recovery::new(&egui::Context::default());
+        let (tx, commands) = mpsc::channel();
+        recovery.tx = tx;
+        recovery.clear(42);
+        let worker = std::thread::spawn(move || {
+            assert!(matches!(commands.recv(), Ok(Command::Clear(42))));
+            let Command::Shutdown(done) = commands.recv().unwrap() else {
+                panic!("expected shutdown after cleanup");
+            };
+            done.send(()).expect("the app waited for cleanup");
+        });
+        drop(recovery);
+        worker.join().unwrap();
     }
 
     #[test]

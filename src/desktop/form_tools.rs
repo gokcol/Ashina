@@ -331,9 +331,10 @@ impl FormState {
     }
 }
 
-/// The inspection's designed fields, if it belongs to this tab.
-fn designed(inspection: Option<&Inspection>, tab: u64) -> Option<&[Designed]> {
-    let info = inspection.filter(|i| i.key.0 == tab)?;
+/// Widget IDs are only valid for the inspected document revision.
+fn designed<'a>(inspection: Option<&'a Inspection>, tab: &Tab) -> Option<&'a [Designed]> {
+    let revision = tab.session.as_ref()?.revision();
+    let info = inspection.filter(|i| i.key.0 == tab.id && i.key.1 == revision)?;
     info.designed.as_ref().ok().map(Vec::as_slice)
 }
 fn screen(page_rect: Rect, scale: f32, r: [f32; 4]) -> Rect {
@@ -397,7 +398,7 @@ pub(super) fn overlay(
     page_rect: Rect,
     scale: f32,
 ) {
-    let Some(fields) = designed(inspection, tab.id) else {
+    let Some(fields) = designed(inspection, tab) else {
         return;
     };
     let size = tab.pages[page];
@@ -417,7 +418,7 @@ pub(super) fn overlay(
                 egui::Sense::click()
             },
         )
-        .on_hover_cursor(if placing && !adjusting {
+        .on_hover_cursor(if placing && editable && !adjusting {
             egui::CursorIcon::Crosshair
         } else {
             egui::CursorIcon::Default
@@ -527,7 +528,7 @@ pub(super) fn overlay(
                 );
             }
         }
-    } else if background.clicked() {
+    } else if !placing && background.clicked() {
         state.selected = None;
     }
 
@@ -3142,7 +3143,7 @@ mod tests {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 frame(app, vec![]);
-                if !app.content.busy
+                if app.form_editable()
                     && app.fresh_inspection().is_some()
                     && app.forms.pending_edit.is_none()
                 {
@@ -3233,12 +3234,13 @@ mod tests {
                 |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
             );
         };
-        // Until the document is unchanged and inspected.
+        // Inspection may beat the new document's editability check. A disabled
+        // tool cannot own the first pointer press of the following gesture.
         let settle = |app: &mut Viewer| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 frame(app, vec![]);
-                if !app.content.busy
+                if app.form_editable()
                     && app.fresh_inspection().is_some()
                     && app.forms.pending_edit.is_none()
                 {

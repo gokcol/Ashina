@@ -1,6 +1,7 @@
-Ashina 4.0.2
+Ashina 4.0.3
 
-• Open Help & tutorials while editing a PDF, then return to the same page with your changes intact.
-• Read What’s New offline and expand previous releases. Copy the version and build from About when asking for help.
-• Choose whether to check for updates automatically. Checks run at most once a day and show a dismissible badge when an update is available.
-• Update checks now distinguish a failed check from an up-to-date installation. Store copies open the correct Store listing.
+• Opening several PDFs together and remembering reading positions require fewer disk writes.
+• Edit and Forms reuse page data. Text editing previews use less memory at high zoom.
+• Find visual styles, icon colors and light or dark mode together in Settings → Appearance.
+• Recovery keeps track of quick Undo and Redo changes. Saving checks again for external file changes.
+• Signing preserves existing fields and comments in PDFs that store their lists separately.

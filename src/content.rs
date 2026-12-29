@@ -338,7 +338,84 @@ pub fn add_text_styled(
 pub fn images(bytes: &[u8], page: u32) -> Result<Vec<ImageObject>> {
     let doc = Document::load_mem(bytes)?;
     let id = *doc.get_pages().get(&page).context("Page not found")?;
-    let resources = resources(&doc, id)?;
+    let source = doc.get_and_decode_page_content(id)?;
+    images_in(&doc, id, page, &source, &PageGeometry::new(bytes))
+}
+
+/// One transient inspection per edit target. A bad image, font or form must
+/// not make the other tools unavailable.
+pub struct PageInspection {
+    pub text: Result<Vec<crate::document::TextRun>>,
+    pub images: Result<Vec<ImageObject>>,
+    pub fields: Result<Vec<crate::forms::Field>>,
+    pub designed: Result<Vec<crate::form_design::Designed>>,
+}
+
+pub fn inspect_page(
+    bytes: &[u8],
+    page: u32,
+    borders: Option<&mut Vec<[f32; 4]>>,
+) -> Result<PageInspection> {
+    let doc = Document::load_mem(bytes)?;
+    let geometry = PageGeometry::new(bytes);
+    let fields = crate::forms::fields_with_geometry(&doc, &geometry);
+    let designed = crate::form_design::describe_in(&doc, &geometry);
+    let decoded = doc
+        .get_pages()
+        .get(&page)
+        .copied()
+        .context("Page not found")
+        .and_then(|id| Ok((id, doc.get_and_decode_page_content(id)?)));
+    let (images, text) = match decoded {
+        Ok((id, source)) => {
+            let images = images_in(&doc, id, page, &source, &geometry);
+            // The text probe rewrites operators in an analysis-only copy.
+            // It must consume the parsed document last, after all readers.
+            let text = crate::text_geometry::inspect_decoded(doc, id, source, bytes, page, borders);
+            (images, text)
+        }
+        Err(error) => (Err(anyhow::anyhow!("{error:#}")), Err(error)),
+    };
+    Ok(PageInspection {
+        text,
+        images,
+        fields,
+        designed,
+    })
+}
+
+// The geometry reader parses a second representation of the PDF. Share the
+// result (including any failure) without forcing it on text-only readers.
+type Transforms = Vec<(crate::annotations::Box2, [f64; 6])>;
+pub(crate) struct PageGeometry<'a> {
+    bytes: &'a [u8],
+    transforms: std::cell::OnceCell<Result<Transforms>>,
+}
+
+impl<'a> PageGeometry<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            transforms: Default::default(),
+        }
+    }
+
+    pub(crate) fn resolve(&self) -> Result<&Transforms> {
+        self.transforms
+            .get_or_init(|| crate::annotations::page_geometry(self.bytes))
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))
+    }
+}
+
+fn images_in(
+    doc: &Document,
+    id: ObjectId,
+    page: u32,
+    content: &Content,
+    geometry: &PageGeometry<'_>,
+) -> Result<Vec<ImageObject>> {
+    let resources = resources(doc, id)?;
     let xo = resources
         .get(b"XObject")
         .ok()
@@ -346,9 +423,9 @@ pub fn images(bytes: &[u8], page: u32) -> Result<Vec<ImageObject>> {
         .transpose()?
         .map(|(_, o)| o.as_dict())
         .transpose()?;
-    let geometry = crate::annotations::page_geometry(bytes)?;
     let display = Affine::new(
         geometry
+            .resolve()?
             .get(page.saturating_sub(1) as usize)
             .context("Page geometry missing")?
             .1,
@@ -357,7 +434,6 @@ pub fn images(bytes: &[u8], page: u32) -> Result<Vec<ImageObject>> {
     let mut ctm = Affine::IDENTITY;
     let mut stack = vec![];
     let mut result = vec![];
-    let content = doc.get_and_decode_page_content(id)?;
     ensure!(
         content.operations.len() < 1_000_000,
         "Page content is too complex"

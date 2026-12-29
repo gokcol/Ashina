@@ -2,6 +2,16 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "4.0.3",
+      "changes": [
+        "Opening several PDFs together and remembering reading positions require fewer disk writes.",
+        "Edit and Forms reuse page data. Text editing previews use less memory at high zoom.",
+        "Find visual styles, icon colors and light or dark mode together in Settings → Appearance.",
+        "Recovery keeps track of quick Undo and Redo changes. Saving checks again for external file changes.",
+        "Signing preserves existing fields and comments in PDFs that store their lists separately."
+      ]
+    },
+    {
       "version": "4.0.2",
       "changes": [
         "Open Help & tutorials while editing a PDF, then return to the same page with your changes intact.",

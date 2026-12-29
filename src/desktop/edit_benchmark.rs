@@ -298,6 +298,112 @@ fn desktop_navigation() {
     assert!(app.tabs.iter().all(|t| t.render_errors.is_empty()));
 }
 
+/// Includes the work that a warm in-memory scroll test misses. Stop timing
+/// when the expected texture is in the draw list, not on an earlier repaint
+/// of the tab strip, a placeholder, or the previous page. This excludes the
+/// display compositor; desktop_frames measures GPU completion separately.
+#[test]
+#[ignore = "disk-backed mixed session, use --release --nocapture"]
+fn mixed_session_latency() {
+    use mypdf_milestone0::home::ReadingState;
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = vec![];
+    for i in 0..15 {
+        let path = dir.path().join(format!("report-{i}.pdf"));
+        let side = if i % 5 == 4 { 3456 } else { 1408 };
+        std::fs::write(&path, load_pdf::report(40, side)).unwrap();
+        paths.push(path.canonicalize().unwrap());
+    }
+    let positions: Vec<_> = (0..1024)
+        .map(|i| {
+            (
+                dir.path().join(format!("older-{i}.pdf")),
+                ReadingState::default(),
+            )
+        })
+        .collect();
+    app.home.save_reading(&positions).unwrap();
+    let started = Instant::now();
+    for path in &paths {
+        app.open(path.clone(), &ctx);
+    }
+    let mut times = Vec::new();
+    let mut frame_times = Vec::new();
+    for index in (0..15).rev().chain(0..15) {
+        let begin = if times.is_empty() {
+            started
+        } else {
+            Instant::now()
+        };
+        app.active = index;
+        loop {
+            let frame = Instant::now();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 820.))),
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest()),
+            );
+            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+            frame_times.push(frame.elapsed().as_micros());
+            let tab = &app.tabs[index];
+            assert_eq!(tab.path, paths[index]);
+            assert!(
+                begin.elapsed() < Duration::from_secs(15),
+                "{:?}",
+                app.status
+            );
+            if let Some(&size) = tab.pages.first() {
+                let full = viewer::raster_key(0, size, tab.scale * output.pixels_per_point, false);
+                if let Some(raster) = tab.rasters.get(&full)
+                    && primitives.iter().any(|p| {
+                        matches!(&p.primitive,
+                        epaint::Primitive::Mesh(mesh) if mesh.texture_id == raster.texture.id())
+                    })
+                {
+                    assert_eq!(tab.page, 0);
+                    times.push(begin.elapsed().as_micros());
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert_eq!(app.home.recent_paths().len(), paths.len());
+    let mut saves = Vec::new();
+    for page in 1..=20 {
+        let state = ReadingState {
+            page,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        app.home
+            .save_reading(&[(paths[0].clone(), state.clone())])
+            .unwrap();
+        saves.push(start.elapsed().as_micros());
+        assert_eq!(app.home.reading(&paths[0]), Some(state));
+    }
+    println!("first_page_us={}", times[0]);
+    for (metric, values) in [
+        ("switch_to_full_page", &mut times[1..]),
+        ("ui_frame", &mut frame_times[..]),
+        ("reading_checkpoint", &mut saves[..]),
+    ] {
+        values.sort_unstable();
+        let n = values.len();
+        println!(
+            "{metric} samples={n} p50_us={} p95_us={} max_us={} over_50ms={}",
+            values[(n - 1) / 2],
+            values[(95 * n).div_ceil(100) - 1],
+            values[n - 1],
+            values.iter().filter(|&&us| us > 50_000).count()
+        );
+    }
+}
+
 #[test]
 #[ignore = "long session stress test, synthetic documents only"]
 fn repeated_tab_lifetime() {
