@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 4.0.2** · macOS (Apple Silicon, build 341) and Windows (x64 and ARM64) · Microsoft Store (x64, 4.0.2.0)
+**Release 4.0.3** · macOS (Apple Silicon, build 343) and Windows (x64 and ARM64) · Microsoft Store (x64, 4.0.3.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -15,7 +15,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Reorder tabs, use named groups and restore a workspace. Ashina suggests grouping once when you reach ten tabs.
 - With several PDFs open, choose **Current document**, **Current tab group** or **All open documents** in Search. Click a result to jump to it, or use Enter and Shift+Enter to move between matches. Search uses indexed text. Locked or restricted documents may be unavailable. Scanned pages need OCR first. Ashina indicates when it reaches a search limit of 1,000 results per page or 10,000 per document.
 - In **Settings → Appearance → Document tabs**, use − and + or type a limit from 1 to 64 (default 32). Optionally close inactive saved tabs after a chosen number of days. Active tabs and unsaved work stay open.
-- In Read mode, right-click or long-press a word or passage. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.
+- In Read mode, right-click or long-press a word or passage. The menu stays close to the selection while leaving room for both handles. Drag the blue handles to refine the selection, then copy, translate, annotate or choose a highlight color.
 - Home with file opening and drag-and-drop, tool shortcuts, recent documents, favorites and page previews.
 - Customize Home section order and visibility.
 - Open **Home → Performance** to see how much memory open PDFs account for. Hover or drag across **Memory trend** to inspect up to five minutes of readings. The chart refreshes every 15 seconds and clears when you close Performance.
