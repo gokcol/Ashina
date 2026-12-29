@@ -3,7 +3,7 @@
 use super::*;
 use egui::{CursorIcon, Key, Modifiers, PointerButton, Pos2, Vec2};
 
-enum Decision {
+pub(in crate::desktop) enum Decision {
     Approve,
     Cancel,
 }
@@ -108,6 +108,50 @@ fn translated(rect: [f32; 4], delta: Vec2, page: PageSize) -> [f32; 4] {
     [x, y, (x + w).min(page.width), (y + h).min(page.height)]
 }
 
+/// Shared by signatures and empty requests. The grab is tracked relative to
+/// the original box so a change of zoom never rounds each movement separately.
+pub(in crate::desktop) fn move_box(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: Rect,
+    original: [f32; 4],
+    page: PageSize,
+    sheet: Rect,
+    scale: f32,
+) -> Option<[f32; 4]> {
+    let hit = Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(32.)));
+    let response = ui.interact(hit.intersect(sheet), id, egui::Sense::drag());
+    let dragging = response.dragged_by(PointerButton::Primary);
+    let released = response.drag_stopped_by(PointerButton::Primary);
+    let response = response.on_hover_and_drag_cursor(if dragging {
+        CursorIcon::Grabbing
+    } else {
+        CursorIcon::Grab
+    });
+    if response.drag_started_by(PointerButton::Primary)
+        && let Some(press) = ui.input(|input| input.pointer.press_origin())
+    {
+        ui.data_mut(|data| data.insert_temp(id, Grab { press, original }));
+    }
+    let next = if dragging || released {
+        let grab = ui.data(|data| data.get_temp::<Grab>(id));
+        grab.zip(ui.ctx().pointer_interact_pos())
+            .map(|(grab, pos)| translated(grab.original, (pos - grab.press) / scale, page))
+    } else if sheet.intersect(ui.clip_rect()).intersects(rect)
+        && (!ui.ctx().wants_keyboard_input() || response.has_focus())
+        && !ui.input(|input| input.pointer.any_down())
+    {
+        let [dx, dy] = selection_keys::arrow_delta(ui.ctx());
+        (dx != 0. || dy != 0.).then(|| translated(original, vec2(dx, dy), page))
+    } else {
+        None
+    };
+    if released {
+        ui.data_mut(|data| data.remove::<Grab>(id));
+    }
+    next
+}
+
 impl Preview {
     pub(in crate::desktop) fn show(
         &mut self,
@@ -133,44 +177,13 @@ impl Preview {
             && !state.exact
             && let Some(original) = state.request.rect
         {
-            let hit = Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(32.)));
-            let response = ui.interact(hit.intersect(sheet), id, egui::Sense::drag());
-            let dragging = response.dragged_by(PointerButton::Primary);
-            let released = response.drag_stopped_by(PointerButton::Primary);
-            let response = response.on_hover_and_drag_cursor(if dragging {
-                CursorIcon::Grabbing
-            } else {
-                CursorIcon::Grab
-            });
-            if response.drag_started_by(PointerButton::Primary)
-                && let Some(press) = ui.input(|input| input.pointer.press_origin())
-            {
-                ui.data_mut(|data| data.insert_temp(id, Grab { press, original }));
-            }
-            let next = if dragging || released {
-                let grab = ui.data(|data| data.get_temp::<Grab>(id));
-                grab.zip(ui.ctx().pointer_interact_pos())
-                    .map(|(grab, pos)| {
-                        translated(grab.original, (pos - grab.press) / scale, tab.pages[page])
-                    })
-            } else if clip.intersects(rect)
-                && (!ui.ctx().wants_keyboard_input() || response.has_focus())
-                && !ui.input(|input| input.pointer.any_down())
-            {
-                let [dx, dy] = selection_keys::arrow_delta(ui.ctx());
-                (dx != 0. || dy != 0.).then(|| translated(original, vec2(dx, dy), tab.pages[page]))
-            } else {
-                None
-            };
+            let next = move_box(ui, id, rect, original, tab.pages[page], sheet, scale);
             if let Some(next) = next
                 && original != next
             {
                 state.request.rect = Some(next);
                 rect = rect.translate(vec2(next[0] - original[0], next[1] - original[1]) * scale);
                 ui.ctx().request_repaint();
-            }
-            if released {
-                ui.data_mut(|data| data.remove::<Grab>(id));
             }
         } else {
             ui.data_mut(|data| data.remove::<Grab>(id));
@@ -207,7 +220,14 @@ impl Preview {
             if reviewing { "" } else { "Signature preview" },
         );
         if reviewing && clip.intersects(rect) {
-            self.decision = controls(ui, id, rect, state.can_sign(tab) && self.texture.is_some());
+            self.decision = controls(
+                ui,
+                id,
+                rect,
+                state.can_sign(tab) && self.texture.is_some(),
+                "Sign and save a copy",
+                "Cancel signature placement",
+            );
         }
     }
 
@@ -249,7 +269,14 @@ fn control_rect(view: Rect, rect: Rect, side: f32) -> Option<Rect> {
     Some(Rect::from_min_size(pos2(x, y), size))
 }
 
-fn controls(ui: &mut egui::Ui, id: egui::Id, rect: Rect, ready: bool) -> Option<Decision> {
+pub(in crate::desktop) fn controls(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: Rect,
+    ready: bool,
+    approve: &str,
+    cancel: &str,
+) -> Option<Decision> {
     let bar = control_rect(ui.clip_rect(), rect, ui::control_height())?;
     ui::shadow(ui.painter(), bar, 12, 1);
     ui.painter().rect(
@@ -269,16 +296,14 @@ fn controls(ui: &mut egui::Ui, id: egui::Id, rect: Rect, ready: bool) -> Option<
     if row
         .add_enabled(
             ready,
-            ActionButton::new(Icon::Check, "Sign and save a copy")
-                .compact()
-                .primary(),
+            ActionButton::new(Icon::Check, approve).compact().primary(),
         )
         .clicked()
     {
         return Some(Decision::Approve);
     }
     if row
-        .add(ActionButton::new(Icon::Close, "Cancel signature placement").compact())
+        .add(ActionButton::new(Icon::Close, cancel).compact())
         .clicked()
     {
         return Some(Decision::Cancel);

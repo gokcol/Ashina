@@ -2,14 +2,14 @@
 
 # Ashina — native Rust desktop PDF editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 4.0** (Mac build **337**) lets you fine-tune signature placement and add personalized prompts for other signers.
+**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 4.0** (Mac build **338**) lets you fine-tune signature placement and add personalized prompts for other signers.
 
 [Download Ashina 4.0.0](https://github.com/gokcol/Ashina/releases/tag/v4.0.0) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
 
 ## Recent improvements
 
 - In **Digital Sign** and **Quick Sign**, drag a new signature preview with a mouse or finger, or nudge it with the arrow keys. Choose **✓** to sign a copy or **×** to cancel.
-- Choose **Sign → Request signature** to place a blank field. Keep “Sign here” or give each field its own prompt, then save and share the PDF.
+- Choose **Sign → Request signature** to preview a field. Keep “Sign here”, change it or clear it. Confirm the position, then save and share the PDF.
 - In the Microsoft Store edition, choose **☰ → Help → Check for Updates…** to go straight to Ashina’s listing even if the check fails. **Later** dismisses just the current reminder.
 - Toolbar icons show a single tooltip with a shortcut or hint. Windows menus fit more commands on screen while keeping the same button height for mouse and touch.
 - Hover over a shortened filename in **Open Recent** to see the full path in one tooltip.
@@ -334,7 +334,7 @@ Choose **Sign → Digital Sign** to pick a saved signature and review its settin
 
 **Digital Sign** opens the **Sign** panel after placement. Choose a saved signature and use **More options** to set a reason, location or precise coordinates for a new box. **Quick Sign** uses the signature you starred when **Use my default digital signature** is selected. If that signature is unavailable, setup explains what is missing. Keychain and token IDs may ask for authorization. File IDs prompt for a passphrase. Quick Sign opens the signed copy in a new tab and saves it next to the original as *Name-signed.pdf* (then *Name-signed 2.pdf*, …). Unsaved new documents ask for a filename.
 
-To request another person’s signature, choose **Sign → Request signature** and click or drag on the page. In the field’s properties, change **Signing prompt** from “Sign here” to wording such as “Auditor signature” and choose **Apply changes**. The prompt is separate from the field name. Save and share the PDF yourself. Ashina does not send invitations.
+To request another person’s signature, choose **Sign → Request signature** and click or drag on the page. Change **Signing prompt** from “Sign here” to wording such as “Auditor signature”, or clear it to leave the box blank. Drag the preview or use the arrow keys to position it. Choose **✓** or **Add field** to insert it, or **×** to cancel. Later, select the field in **Forms**, edit the prompt under **Properties** and choose **Apply changes**. The prompt is separate from the field name. Save and share the PDF yourself. Ashina does not send invitations.
 
 Settings groups **Ink signatures**, **Digital signatures**, **Digital IDs** and **Trusted** as tabs under **Signatures**, with **Appearance** as the second main section.
 

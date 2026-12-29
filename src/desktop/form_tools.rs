@@ -1,6 +1,7 @@
 //! Forms mode: add fields of every kind by dragging on the page; select,
 //! move and resize them; fill them and change their properties; and run the
 //! form-wide tools: detect fields, tab order, clear, flatten, import and export.
+mod request;
 use super::*;
 use content::{Edit, Inspection};
 use mypdf_milestone0::{
@@ -242,6 +243,7 @@ struct ValueDraft {
 pub(super) struct FormState {
     /// The field type placed by the next drag or click on the page.
     pub tool: Option<FieldType>,
+    request: Option<request::Request>,
     /// A layout placed by the next drag or click on the page.
     pub layout: Option<Layout>,
     /// The layout being set up in its dialog.
@@ -309,6 +311,7 @@ impl FormState {
     pub fn new() -> Self {
         Self {
             tool: None,
+            request: None,
             layout: None,
             layout_dialog: None,
             recent_layouts: vec![],
@@ -403,22 +406,23 @@ pub(super) fn overlay(
     let to_page = |p: egui::Pos2| (p - page_rect.min) / scale;
     // Behind the fields: clicks on empty paper deselect, drags with a tool create.
     let placing = state.tool.is_some() || state.layout.is_some();
+    let adjusting = state.request.as_ref().is_some_and(|r| r.area.is_some());
     let background = ui
         .interact(
             page_rect,
             egui::Id::new((tab.id, page, "form_page")),
-            if placing && editable {
+            if placing && editable && !adjusting {
                 egui::Sense::click_and_drag()
             } else {
                 egui::Sense::click()
             },
         )
-        .on_hover_cursor(if placing {
+        .on_hover_cursor(if placing && !adjusting {
             egui::CursorIcon::Crosshair
         } else {
             egui::CursorIcon::Default
         });
-    if placing && editable {
+    if placing && editable && !adjusting {
         // Capture the press before the drag threshold. Native input can deliver
         // the final movement and release in one frame, in which case egui never
         // reports `drag_started`/`drag_stopped` for this response.
@@ -468,6 +472,10 @@ pub(super) fn overlay(
                     let [w, h] = layout.default_size();
                     [w.min(size.width - 24.), h.min(size.height - 24.)]
                 }
+                (None, Some(FieldType::Signature)) => {
+                    let [w, h] = FieldType::Signature.default_size();
+                    [w.min(size.width), h.min(size.height)]
+                }
                 (None, Some(kind)) => kind.default_size(),
                 (None, None) => [100., 22.],
             };
@@ -479,6 +487,9 @@ pub(super) fn overlay(
             });
             if let Some(layout) = state.layout.take() {
                 state.pending_edit = Some(Edit::InsertLayout { page, rect, layout });
+            } else if let Some(request) = &mut state.request {
+                request.area = Some((page, rect));
+                ui.ctx().request_repaint();
             } else if let Some(kind) = state.tool.take() {
                 // A radio button joins the selected radio group; anything else gets a new name.
                 let group = state
@@ -702,6 +713,9 @@ pub(super) fn overlay(
             }
         }
     }
+    if editable && let Some(request) = &mut state.request {
+        request.overlay(ui, tab, page, page_rect, scale);
+    }
 }
 /// A layout's shading, lines, field boxes and labels, for previews.
 fn paint_plan(
@@ -801,11 +815,16 @@ impl Viewer {
         self.forms.layout = None;
         self.forms.grab = None;
         self.forms.tool = tool;
+        self.forms.request = None;
+        if tool == Some(FieldType::Signature) {
+            self.forms.selected = None;
+            self.forms.request = self.tabs.get(self.active).and_then(request::Request::new);
+        }
         panels::reveal_tool_properties(ctx, &mut self.inspector);
         // Keep guidance in the status bar so the page does not shift.
         self.status = tool.map(|kind| {
             let hint = if kind == FieldType::Signature {
-                "Click or drag to place an empty signature field · Esc cancels".into()
+                "Preview a signature field, then choose ✓ to add it · Esc cancels".into()
             } else {
                 format!(
                     "Drag where the {} goes, or click to place it · Esc cancels",
@@ -1094,6 +1113,11 @@ impl Viewer {
         self.home.visible = false;
         self.inspector = true;
         self.editor.mode = editing::Mode::Forms;
+        if self.forms.request.take().is_some() {
+            self.forms.tool = None;
+            self.forms.grab = None;
+            self.status = None;
+        }
         self.forms.pending_focus = Some((tab, field));
         if let Some(designed) = self
             .fresh_inspection()
@@ -1121,6 +1145,7 @@ impl Viewer {
 
     /// Edits requested on the page, selection upkeep and keys.
     pub(super) fn form_events(&mut self, ctx: &egui::Context) {
+        self.request_events(ctx);
         if self.editor.mode != editing::Mode::Forms {
             self.forms.tool = None;
             self.forms.layout = None;
@@ -1442,6 +1467,10 @@ impl Viewer {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if let Some(request) = &mut self.forms.request {
+                            ui.add_enabled_ui(editable && !loading, |ui| request.panel(ui));
+                            return;
+                        }
                         let selected = self.forms.selected.and_then(|(f, w)| {
                             let field = fields.iter().find(|d| d.id == f)?;
                             let widget = field.widgets.iter().find(|x| x.id == w)?;
@@ -1977,26 +2006,11 @@ impl Viewer {
         let mut focus = false;
         ui::section(ui, "Properties", |ui| {
             if kind == FieldType::Signature {
-                let prompt = ui::field(ui, "Signing prompt", |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut p.caption)
-                            .margin(ui::FIELD_MARGIN)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(form_design::DEFAULT_SIGNATURE_CAPTION)
-                            .char_limit(120),
-                    )
-                });
-                prompt.widget_info(|| {
-                    let mut info = egui::WidgetInfo::text_edit(
-                        true,
-                        &draft.original.caption,
-                        &p.caption,
-                        form_design::DEFAULT_SIGNATURE_CAPTION,
-                    );
-                    info.label = Some(format!("{} signing prompt", field.name));
-                    info
-                });
-                focus |= prompt.has_focus();
+                focus |= request::prompt(
+                    ui,
+                    &mut p.caption,
+                    &format!("{} signing prompt", field.name),
+                );
             }
             focus |= ui::field(
                 ui,
@@ -2685,6 +2699,54 @@ mod tests {
             .unwrap()
             .rect;
         click(&mut app, page.center());
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+        assert!(app.forms.request.as_ref().unwrap().area.is_some());
+        assert_eq!(app.forms.request.as_ref().unwrap().caption, "Sign here");
+        control(&mut app, "Clear prompt");
+        assert_eq!(app.forms.request.as_ref().unwrap().caption, "");
+        control(&mut app, "Cancel signature request");
+        assert!(app.forms.request.is_none() && app.forms.tool.is_none());
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+        app.action("request_signature", &ctx);
+        frame(&mut app, vec![]);
+        control(&mut app, "Clear prompt");
+        click(&mut app, page.center());
+        control(&mut app, "Add field");
+        wait(&mut app, |a| a.forms.selected.is_some());
+        let source = &app.tabs[0].session.as_ref().unwrap().source;
+        let fields = mypdf_milestone0::signature_edit::signature_fields(source).unwrap();
+        assert_eq!(fields[0].caption, "");
+        app.editor_undo(false);
+        wait(&mut app, |a| a.fresh_inspection().is_some());
+        let revision = app.tabs[0].session.as_ref().unwrap().revision();
+        app.action("request_signature", &ctx);
+        frame(&mut app, vec![]);
+        click(&mut app, page.center());
+        let placed = |app: &Viewer| app.forms.request.as_ref().unwrap().area.unwrap().1;
+        let start = placed(&app);
+        frame(&mut app, click_event(page.center(), true));
+        let dest = page.center() + vec2(50., 30.);
+        frame(&mut app, vec![egui::Event::PointerMoved(dest)]);
+        frame(&mut app, click_event(dest, false));
+        assert!(placed(&app)[0] > start[0] && placed(&app)[1] > start[1]);
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+        let after_drag = placed(&app);
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(placed(&app)[0], after_drag[0] + 1.);
+        control(&mut app, "Clear prompt");
+        control(&mut app, "Request signing prompt");
+        frame(&mut app, vec![egui::Event::Text("Applicant".into())]);
+        let approved = placed(&app);
+        control(&mut app, "Add signature field");
         wait(&mut app, |a| a.forms.selected.is_some());
         assert!(app.inspector && app.forms.tool.is_none());
         assert!(!app.digital.open && !app.digital.quick && !app.digital.quick_review);
@@ -2693,7 +2755,8 @@ mod tests {
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].page, Some(0));
         assert!(!fields[0].signed && fields[0].rect.is_some());
-        assert_eq!(fields[0].caption, "Sign here");
+        assert_eq!(fields[0].caption, "Applicant");
+        assert!((fields[0].rect.unwrap()[0] - approved[0]).abs() < 0.01);
 
         control(&mut app, "Signature1 signing prompt");
         frame(

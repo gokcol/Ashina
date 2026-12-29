@@ -207,11 +207,14 @@ fn signature_request_caption_survives_edit_resize_and_reopen() {
     // Render only the field interior, independently of any desktop overlay.
     assert!(darkest(&bytes, [90., 210., 310., 240.]) < 80);
 
-    // Captionless fields from older PDFs must remain blank on redraw.
+    // Clearing the caption leaves a signable field with no printed prompt.
     properties.caption.clear();
     let bytes = form_design::update(&bytes, id, id, &properties).unwrap();
     let bytes = form_design::place(&bytes, id, [80., 202., 320., 250.]).unwrap();
     assert!(find(&bytes, "Signature1").properties.caption.is_empty());
+    let fields = forms::fields(&bytes).unwrap();
+    assert!(fields[0].signature_caption.is_empty());
+    assert_eq!(fields[0].signable_widget().unwrap().id, id);
     assert!(darkest(&bytes, [90., 210., 310., 240.]) > 200);
 }
 
