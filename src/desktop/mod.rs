@@ -1232,6 +1232,7 @@ impl Viewer {
                 self.digital.open_settings(true);
             }
             "sign_ink" | "sign_digital" | "sign_quick" => self.signing_ribbon_action(action),
+            "request_signature" => self.request_signature_field(ctx),
             "quick_sign" => self.quick_sign(),
             "edit_table" => {
                 self.automatic_edit(ctx);
@@ -2462,11 +2463,7 @@ impl Viewer {
     fn document(&mut self, ctx: &egui::Context) {
         let switching = self.reading_memory.switching(ctx);
         let tab_count = self.tabs.len();
-        let preview = self.live_signature_preview(ctx);
-        let preview_region = preview
-            .as_ref()
-            .map(|(tab, page, bounds, _)| (*tab, *page, *bounds))
-            .or_else(|| self.signature_preview_region());
+        let mut preview = self.signature_overlay(ctx);
         let offer_signature_fields = self.signature_fields_visible();
         let mut signature_field = None;
         let mut form_button = None;
@@ -2732,6 +2729,9 @@ impl Viewer {
                             // annotation handles or other overlaid tools.
                             editing::page_interaction(&mut self.editor, tab, ui, page, page_rect, scale, &mut self.status);
                             if !self.organizer.busy { content::page_menu(&mut self.content, &mut self.editor, tab, ui, page, page_rect, scale); }
+                            if let Some(preview) = &mut preview {
+                                preview.show(&mut self.digital, ui, tab, page, page_rect, scale);
+                            }
                             continue;
                         }
                         if matches!(self.editor.mode, editing::Mode::Edit|editing::Mode::Annotate) && self.table.owns_page(tab.id, page) && let Some(session) = &tab.session {
@@ -2783,19 +2783,8 @@ impl Viewer {
                         {
                             signature_field = Some((tab.id, field));
                         }
-                        if let Some((target, target_page, [l, t, r, b], texture)) = &preview
-                            && *target == tab.id && *target_page == page {
-                            let rect = Rect::from_min_max(
-                                page_rect.min + vec2(*l, *t) * scale,
-                                page_rect.min + vec2(*r, *b) * scale);
-                            ui.painter().with_clip_rect(ui.clip_rect().intersect(page_rect)).image(
-                                texture.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
-                        }
-                        if let Some((target, target_page, [l, t, r, b])) = preview_region
-                            && target == tab.id && target_page == page
-                        {
-                            let rect = Rect::from_min_max(page_rect.min + vec2(l, t) * scale, page_rect.min + vec2(r, b) * scale);
-                            sign_tools::paint_signature_region(ui, page_rect, rect, "Signature preview");
+                        if let Some(preview) = &mut preview {
+                            preview.show(&mut self.digital, ui, tab, page, page_rect, scale);
                         }
                         workbench::reveal_overlay(&self.workbench,tab,ui,page,page_rect,scale);
                         if let Some(target) = navigate::link_overlay(tab, self.editor.mode, ui, page, page_rect, scale) {
@@ -2843,6 +2832,9 @@ impl Viewer {
                     tab.page_input = (visible_page + 1).to_string();
                 }
             });
+        if let Some(preview) = preview {
+            preview.finish(self, ctx);
+        }
         if let Some((tab, field)) = signature_field {
             self.place_in_signature_field(tab, field);
         }

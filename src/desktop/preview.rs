@@ -886,6 +886,7 @@ const SCENES: &[&str] = &[
     "SignDocument",
     "QuickPrompt",
     "QuickSign",
+    "SignaturePlacement",
     "HeaderFooter",
     "Trusted",
     "Redact",
@@ -1498,9 +1499,20 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
     if collection == "QuickPrompt" {
         app.digital.preview_quick_prompt();
     }
-    if collection == "QuickSign" {
+    if matches!(collection, "QuickSign" | "SignaturePlacement") {
         app.digital.preview_identities(digital::Panel::Sign);
         app.quick_sign();
+        if collection == "SignaturePlacement" {
+            app.sidebar = false;
+            app.editor.select_tool(editing::Tool::Select);
+            app.editor.pending_sign_rect = Some((app.tabs[0].id, 0, [222., 382., 462., 454.]));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !app.digital.previews_ready() {
+                assert!(std::time::Instant::now() < deadline);
+                preview.capture(&mut app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
     }
     if collection == "Redact" {
         app.start_redaction();
@@ -2218,6 +2230,10 @@ fn assert_scene(scene: &str, app: &Viewer, output: &egui::FullOutput) {
     }
     if scene == "ShareMenu" {
         assert!(text.iter().any(|s| s.contains("Review comments (2)")));
+    }
+    if scene == "SignaturePlacement" {
+        assert!(app.digital.quick_review && !app.digital.busy);
+        assert!(text.iter().any(|s| s == "Review your digital signature"));
     }
     if scene == "SignFields" {
         assert!(text.iter().any(|s| s.contains("2 empty signature fields")));

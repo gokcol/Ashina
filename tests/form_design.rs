@@ -185,6 +185,37 @@ fn every_field_type_is_created_described_and_filled() {
 }
 
 #[test]
+fn signature_request_caption_survives_edit_resize_and_reopen() {
+    let blank = convert::blank(595., 842.).unwrap();
+    let (bytes, id) = add(&blank, FieldType::Signature, [60., 100., 260., 154.]);
+    let mut properties = find(&bytes, "Signature1").properties;
+    assert_eq!(properties.caption, "Sign here");
+    assert!(darkest(&bytes, [80., 110., 240., 144.]) < 80);
+
+    properties.caption = "Lütfen imzalayın · Gökçöl".into();
+    properties.tooltip = "Applicant signature".into();
+    let bytes = form_design::update(&bytes, id, id, &properties).unwrap();
+    let bytes = form_design::place(&bytes, id, [80., 200., 320., 250.]).unwrap();
+    let restored = find(&bytes, "Signature1");
+    assert_eq!(restored.properties.caption, properties.caption);
+    assert_eq!(restored.properties.tooltip, properties.tooltip);
+    assert!(!restored.signed);
+    let fields = forms::fields(&bytes).unwrap();
+    assert_eq!(fields[0].signature_caption, properties.caption);
+    assert_eq!(fields[0].signable_widget().unwrap().id, id);
+    assert!(fields[0].value.is_empty());
+    // Render only the field interior, independently of any desktop overlay.
+    assert!(darkest(&bytes, [90., 210., 310., 240.]) < 80);
+
+    // Captionless fields from older PDFs must remain blank on redraw.
+    properties.caption.clear();
+    let bytes = form_design::update(&bytes, id, id, &properties).unwrap();
+    let bytes = form_design::place(&bytes, id, [80., 202., 320., 250.]).unwrap();
+    assert!(find(&bytes, "Signature1").properties.caption.is_empty());
+    assert!(darkest(&bytes, [90., 210., 310., 240.]) > 200);
+}
+
+#[test]
 fn properties_change_names_looks_choices_and_actions() {
     let bytes = every_field();
     let text = find(&bytes, "Text1");

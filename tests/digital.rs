@@ -1141,6 +1141,7 @@ async fn a_form_signature_field_is_signed_in_place() {
     let mut properties =
         form_design::Properties::new(form_design::FieldType::Signature, "Applicant signature");
     properties.tooltip = "Sign here".into();
+    properties.caption = "Başvuran imzası".into();
     let (form, field) = form_design::add(
         &blank,
         0,
@@ -1162,6 +1163,17 @@ async fn a_form_signature_field_is_signed_in_place() {
     let signed = signing::sign_custom(&form, &signer, &request)
         .await
         .unwrap();
+    let appearance = |bytes: &[u8]| {
+        let doc = signature_graph(bytes, &request.field);
+        let normal = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+        doc.get_object(normal)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .get_plain_content()
+            .unwrap()
+    };
+    assert_ne!(appearance(&signed), appearance(&form));
     let report = signing::verify(&signed, None).unwrap();
     assert_eq!(report.len(), 1);
     assert_eq!(report[0].field, "Applicant signature");
@@ -1185,6 +1197,9 @@ async fn a_form_signature_field_is_signed_in_place() {
     let cleared = signature_edit::remove_signature(&signed, &request.field).unwrap();
     assert!(cleared.starts_with(&signed));
     assert!(signing::verify(&cleared, None).unwrap().is_empty());
+    let restored = signature_edit::signature_fields(&cleared).unwrap();
+    assert_eq!(restored[0].caption, properties.caption);
+    assert_eq!(appearance(&cleared), appearance(&form));
     assert_eq!(
         signing::empty_signature_field(&cleared, &request.field),
         Some(field)

@@ -166,6 +166,8 @@ fn removal_records(doc: &Document) -> &[Object] {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignatureField {
     pub name: String,
+    /// The reusable field's unsigned prompt, separate from the signer's name.
+    pub caption: String,
     /// Zero-based page index of the widget, when it has one.
     pub page: Option<usize>,
     /// Displayed page coordinates (left, top, right, bottom); `None` when invisible.
@@ -278,6 +280,7 @@ pub fn signature_fields(bytes: &[u8]) -> Result<Vec<SignatureField>> {
                 });
             SignatureField {
                 name: field_name(&field),
+                caption: crate::form_design::widget_caption(&doc, widget),
                 page,
                 rect,
                 signed: field.get(b"V").is_ok(),
@@ -359,8 +362,16 @@ pub fn remove_signature(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
         let field_dict = next.get_dictionary_mut(field_id)?;
         field_dict.remove(b"V");
         field_dict.remove(b"Lock");
-        // An empty appearance hides the old graphic while keeping the field usable.
+        // Restore a reusable request's prompt. Fields without one keep their
+        // previous clearing behavior, including invisible and legacy fields.
         for widget in widgets {
+            if let Some(appearance) =
+                crate::form_design::signature_prompt(&mut next, field_id, widget)
+            {
+                next.get_dictionary_mut(widget)?
+                    .set("AP", dictionary! { "N" => appearance });
+                continue;
+            }
             let size = next
                 .get_dictionary(widget)?
                 .get(b"Rect")

@@ -766,6 +766,56 @@ impl Viewer {
                 .and_then(|t| t.session.as_ref())
                 .is_some_and(|s| s.editable)
     }
+
+    pub(super) fn can_request_signature(&self) -> bool {
+        !self.home.visible
+            && self.active_document_ready()
+            && self.form_editable()
+            && !self.digital.busy
+            && !self.digital.open
+            && !self.digital.quick_review
+            && !self.editor.signature_open
+            && self.tabs[self.active].xfa.is_none()
+            && self.tabs[self.active]
+                .capabilities
+                .as_ref()
+                .is_some_and(|caps| !caps.xfa && !caps.certified)
+    }
+
+    /// Hand off to the same empty PDF field tool used by Forms. No identity
+    /// is needed, and nothing is signed or sent when the field is created.
+    pub(super) fn request_signature_field(&mut self, ctx: &egui::Context) {
+        if !self.can_request_signature() || !self.apply_pending_annotation() {
+            return;
+        }
+        self.cancel_signing_tool();
+        self.tabs[self.active].signatures.show_panel(false);
+        self.editor.mode = editing::Mode::Forms;
+        self.forms.selected = None;
+        self.choose_field_tool(ctx, Some(FieldType::Signature));
+        // The Sign ribbon has already drawn this frame. Replace it with Forms.
+        ctx.request_discard("Switch to signature field placement");
+    }
+
+    fn choose_field_tool(&mut self, ctx: &egui::Context, tool: Option<FieldType>) {
+        self.forms.layout = None;
+        self.forms.grab = None;
+        self.forms.tool = tool;
+        panels::reveal_tool_properties(ctx, &mut self.inspector);
+        // Keep guidance in the status bar so the page does not shift.
+        self.status = tool.map(|kind| {
+            let hint = if kind == FieldType::Signature {
+                "Click or drag to place an empty signature field · Esc cancels".into()
+            } else {
+                format!(
+                    "Drag where the {} goes, or click to place it · Esc cancels",
+                    kind.label().to_lowercase()
+                )
+            };
+            (hint, false)
+        });
+    }
+
     /// The current inspection, when it is up to date with the active document.
     pub(super) fn fresh_inspection(&self) -> Option<&Inspection> {
         let tab = self.tabs.get(self.active)?;
@@ -812,18 +862,7 @@ impl Viewer {
                             )
                             .clicked()
                         {
-                            self.forms.tool = (!selected).then_some(kind);
-                            panels::reveal_tool_properties(ctx, &mut self.inspector);
-                            // In the status bar, so the page does not shift.
-                            self.status = (!selected).then(|| {
-                                (
-                                    format!(
-                                        "Drag where the {} goes, or click to place it · Esc cancels",
-                                        kind.label().to_lowercase()
-                                    ),
-                                    false,
-                                )
-                            });
+                            self.choose_field_tool(ctx, (!selected).then_some(kind));
                         }
                     }
                     let layouts = ui.add_enabled(
@@ -1183,10 +1222,15 @@ impl Viewer {
                         };
                         d(a).total_cmp(&d(b))
                     })
-                    .map(|w| (f.id, w.id))
+                    .map(|w| ((f.id, w.id), f.kind))
             });
-            if found.is_some() {
-                self.forms.selected = found;
+            if let Some((selection, kind)) = found {
+                self.forms.selected = Some(selection);
+                if kind == FieldType::Signature {
+                    // Show the signing prompt after placement, including when
+                    // a floating inspector was minimized to keep the page clear.
+                    self.inspector = true;
+                }
             }
         }
         if self.forms.selected.is_some_and(|(f, w)| {
@@ -1932,6 +1976,28 @@ impl Viewer {
         let p = &mut draft.edited;
         let mut focus = false;
         ui::section(ui, "Properties", |ui| {
+            if kind == FieldType::Signature {
+                let prompt = ui::field(ui, "Signing prompt", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.caption)
+                            .margin(ui::FIELD_MARGIN)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(form_design::DEFAULT_SIGNATURE_CAPTION)
+                            .char_limit(120),
+                    )
+                });
+                prompt.widget_info(|| {
+                    let mut info = egui::WidgetInfo::text_edit(
+                        true,
+                        &draft.original.caption,
+                        &p.caption,
+                        form_design::DEFAULT_SIGNATURE_CAPTION,
+                    );
+                    info.label = Some(format!("{} signing prompt", field.name));
+                    info
+                });
+                focus |= prompt.has_focus();
+            }
             focus |= ui::field(
                 ui,
                 if kind == FieldType::Radio {
@@ -2561,6 +2627,103 @@ impl Viewer {
 mod tests {
     use super::*;
     use eframe::App;
+
+    #[test]
+    fn request_signature_places_an_unsigned_field_and_edits_its_prompt() {
+        use crate::desktop::tests::{click_event, test_button_center};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        assert!(!app.can_request_signature());
+        let blank = convert::blank(595., 842.).unwrap();
+        app.open_memory(PathBuf::from("Request.pdf"), blank.clone(), &ctx);
+        app.editor.mode = editing::Mode::Sign;
+        app.tabs[0].zoom = Zoom::Page;
+        let frame = |app: &mut Viewer, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1300., 1000.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+            )
+        };
+        let wait = |app: &mut Viewer, ready: fn(&Viewer) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready(app) {
+                assert!(std::time::Instant::now() < deadline, "{:?}", app.status);
+                frame(app, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for _ in 0..3 {
+                frame(app, vec![]);
+            }
+        };
+        let click = |app: &mut Viewer, at| {
+            for pressed in [true, false] {
+                frame(app, click_event(at, pressed));
+            }
+        };
+        let control = |app: &mut Viewer, label: &str| {
+            let at = test_button_center(&frame(app, vec![]), label);
+            click(app, at);
+        };
+        wait(&mut app, Viewer::can_request_signature);
+        app.digital.busy = true;
+        app.action("request_signature", &ctx);
+        assert!(app.forms.tool.is_none() && app.editor.mode == editing::Mode::Sign);
+        app.digital.busy = false;
+        control(&mut app, "Request signature");
+        assert!(app.editor.mode == editing::Mode::Forms);
+        assert_eq!(app.forms.tool, Some(FieldType::Signature));
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+        wait(&mut app, |a| a.fresh_inspection().is_some());
+        let page = ctx
+            .read_response(egui::Id::new((app.tabs[0].id, 0_usize, "form_page")))
+            .unwrap()
+            .rect;
+        click(&mut app, page.center());
+        wait(&mut app, |a| a.forms.selected.is_some());
+        assert!(app.inspector && app.forms.tool.is_none());
+        assert!(!app.digital.open && !app.digital.quick && !app.digital.quick_review);
+        let source = &app.tabs[0].session.as_ref().unwrap().source;
+        let fields = mypdf_milestone0::signature_edit::signature_fields(source).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].page, Some(0));
+        assert!(!fields[0].signed && fields[0].rect.is_some());
+        assert_eq!(fields[0].caption, "Sign here");
+
+        control(&mut app, "Signature1 signing prompt");
+        frame(
+            &mut app,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text("Manager approval".into()),
+            ],
+        );
+        assert!(app.pending_form_edits(app.tabs[0].id));
+        control(&mut app, "Apply changes");
+        wait(&mut app, |a| {
+            !a.content.busy && a.fresh_inspection().is_some()
+        });
+        let fields = app.fresh_inspection().unwrap().designed.as_ref().unwrap();
+        assert_eq!(fields[0].properties.caption, "Manager approval");
+        assert!(!fields[0].signed && !app.pending_form_edits(app.tabs[0].id));
+        app.editor_undo(false);
+        app.editor_undo(false);
+        assert_eq!(
+            app.tabs[0].session.as_ref().unwrap().source.as_ref(),
+            blank.as_slice()
+        );
+    }
 
     #[test]
     fn forms_list_unlocks_editing_and_deletes_a_leftover_signature_field() {

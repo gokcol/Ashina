@@ -151,7 +151,7 @@ impl Viewer {
 }
 
 /// Count each key press, including repeats coalesced into the same frame.
-fn arrow_delta(ctx: &egui::Context) -> [f32; 2] {
+pub(super) fn arrow_delta(ctx: &egui::Context) -> [f32; 2] {
     let mut delta = [0., 0.];
     ctx.input_mut(|input| {
         input.events.retain(|event| {

@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 3.9.0** · macOS (Apple Silicon, build 336) and Windows (x64 and ARM64) · Microsoft Store (x64, 3.9.0.0)
+**Release 4.0.0** · macOS (Apple Silicon, build 337) and Windows (x64 and ARM64) · Microsoft Store (x64, 4.0.0.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -149,7 +149,9 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Draw, type, generate handwriting from your name or import an image. Reuse saved signatures from **Sign in ink**.
 - Certificate-based digital signing, signature inspection and verification reporting.
 - Four digital signature templates with a live page preview and English, Turkish or German signing details.
-- Quick Sign with a chosen default identity and visual appearance.
+- With Digital Sign or Quick Sign, drag the preview with a mouse or finger, or nudge it with the arrow keys (1 pt, or 10 pt with Shift). Choose ✓ to sign a copy or × to discard the preview. Existing signature fields stay in place.
+- **Quick Sign** uses your default identity and appearance.
+- **Sign → Request signature** places a blank signature field for someone else. In the field’s properties, change **Signing prompt** from “Sign here” to your own wording and apply the changes. Save and share the PDF when ready.
 - Digital signatures, including Quick Sign, record the signer’s local time and UTC offset. Dated designs show both on the page.
 - Signing a copy keeps pending unsaved changes in the original tab and retains its recovery copy.
 - Supported signing and editing workflows preserve existing signed revisions; changes may affect a signature's document-modification status.

@@ -247,7 +247,6 @@ impl ManagerState {
             .collect()
     }
     /// The preview of `request`, drawn in the background the first time.
-    #[cfg(test)]
     pub fn preview(
         &mut self,
         ctx: &egui::Context,
@@ -360,7 +359,8 @@ fn request_key(request: &DesktopSigningRequest, now: signing::SigningTime) -> u6
         .hash(&mut h);
     request
         .rect
-        .map(|r| [(r[2] - r[0]).to_bits(), (r[3] - r[1]).to_bits()])
+        // Ignore fractional rounding noise when moving a box without resizing it.
+        .map(|r| [(r[2] - r[0]), (r[3] - r[1])].map(|n| (n * 1000.).round() as i64))
         .hash(&mut h);
     h.finish()
 }
