@@ -33,7 +33,7 @@ mod interface;
 mod line_labels;
 #[cfg(target_os = "macos")]
 mod mac_touch;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "mac-app-store")))]
 mod mac_updater;
 mod manipulation;
 mod memory;
@@ -453,7 +453,6 @@ pub struct Viewer {
     save_batch: Option<save::Batch>,
     #[cfg(target_os = "windows")]
     printing: print::State,
-    about_open: bool,
     updates: updates::State,
     #[cfg(target_os = "macos")]
     mac_touch: Option<mac_touch::TouchBridge>,
@@ -575,7 +574,6 @@ impl Viewer {
             save_batch: None,
             #[cfg(target_os = "windows")]
             printing: print::State::new(cc),
-            about_open: false,
             updates: updates::State::new(cc),
             save_events,
             save_tx,
@@ -1066,13 +1064,13 @@ impl Viewer {
             }
             return;
         }
+        if self.update_action(action, ctx) {
+            return;
+        }
         if self.productivity_action(action, ctx) {
             return;
         }
         if self.thumbnail_command(action, ctx) {
-            return;
-        }
-        if self.update_action(action, ctx) {
             return;
         }
         if action == "settings" {
@@ -1168,7 +1166,6 @@ impl Viewer {
             return;
         }
         match action {
-            "about" => self.about_open = true,
             "window_minimize" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             "window_maximize" => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
                 !ctx.input(|i| i.viewport().maximized.unwrap_or(false)),
@@ -1587,7 +1584,8 @@ impl Viewer {
         if self.printing.previewing() {
             return;
         }
-        if ctx.memory(|m| m.top_modal_layer().is_some())
+        if self.updates.is_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
             || self.workflow_owns_input()
             || self.content.context.bookmark.is_some()
         {
@@ -1786,95 +1784,6 @@ impl Viewer {
         let mut action = None;
         let mut file_action = None;
         let recent = self.home.menu_items();
-        if self.about_open {
-            let mut close = false;
-            let modal = egui::Modal::new(egui::Id::new("about_mypdf"))
-                .frame(ui::modal_frame())
-                .show(ctx, |ui| {
-                    ui.set_width(ui::dialog_width(ctx, 420.));
-                    ui::modal_close(ui, true);
-                    ui.add_space(ui::control_height() - 8.);
-                    ui::dialog_body(ui, "about_body", 440., |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(12.);
-                            let (mark, _) =
-                                ui.allocate_exact_size(vec2(80., 80.), egui::Sense::hover());
-                            ui::logo(ui.painter(), mark);
-                            ui.add_space(12.);
-                            ui.label(
-                                RichText::new("Ashina")
-                                    .font(ui::bold(ui, 32.))
-                                    .color(theme::ink()),
-                            );
-                            ui.label(
-                                RichText::new("Native PDF editor")
-                                    .size(15.)
-                                    .color(theme::muted()),
-                            );
-                            ui.add_space(10.);
-                            egui::Frame::new()
-                                .fill(theme::accent_soft())
-                                .corner_radius(12)
-                                .inner_margin(egui::Margin::symmetric(12, 5))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(concat!(
-                                            "Version ",
-                                            env!("CARGO_PKG_VERSION")
-                                        ))
-                                        .size(12.)
-                                        .color(theme::accent()),
-                                    );
-                                });
-                            ui.add_space(16.);
-                            ui.label(
-                                RichText::new("Developed by Orhan Gökçöl")
-                                    .font(ui::strong(ui, 14.)),
-                            );
-                            ui.add_space(18.);
-                        });
-                        ui.columns(2, |columns| {
-                            columns[0].vertical_centered(|ui| {
-                                if ui
-                                    .add(ActionButton::new(Icon::Info, "What's New"))
-                                    .clicked()
-                                {
-                                    action = Some("whats_new");
-                                    close = true;
-                                }
-                            });
-                            columns[1].vertical_centered(|ui| {
-                                if ui
-                                    .add(ActionButton::new(Icon::Redo, "Check for Updates…"))
-                                    .clicked()
-                                {
-                                    action = Some("check_updates");
-                                    close = true;
-                                }
-                            });
-                        });
-                        ui.add_space(18.);
-                        ui.separator();
-                        ui.add_space(12.);
-                        ui.label(RichText::new(menu::ABOUT).size(12.).color(theme::muted()));
-                        ui.add_space(8.);
-                    });
-                    ui.add_space(10.);
-                    ui.horizontal(|ui| {
-                        ui.hyperlink_to("GitHub", "https://github.com/gokcol/Ashina");
-                        ui.add_space(10.);
-                        ui.hyperlink_to("Support", "mailto:orhan.gokcol@hotmail.com");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close |= ui
-                                .add(ActionButton::new(Icon::Close, "Close").primary())
-                                .clicked();
-                        });
-                    });
-                });
-            if close || modal.should_close() {
-                self.about_open = false;
-            }
-        }
         #[cfg(any(not(target_os = "macos"), test))]
         let (windows_menu, show_menu_bar) = portable_menu::layout(ctx);
         #[cfg(any(not(target_os = "macos"), test))]
@@ -3404,7 +3313,7 @@ mod tests {
             app.update(ctx, &mut eframe::Frame::_new_kittest())
         });
     }
-    fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    pub(super) fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![
             egui::Event::Key {
                 key,

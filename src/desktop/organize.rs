@@ -939,7 +939,7 @@ impl Viewer {
             && !self.editor.signature_open
             && !self.editor.library_open
             && !self.editor.selection_dialog_open()
-            && !self.about_open
+            && !self.updates.is_open()
             && !self.recovery.open
             && self.close_intent.is_none()
             && !self.workflow_owns_input()

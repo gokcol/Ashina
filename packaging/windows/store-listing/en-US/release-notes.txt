@@ -1,5 +1,6 @@
-Ashina 4.0.1
+Ashina 4.0.2
 
-• Document Recovery opens at startup only for new recovery copies, including new changes to a PDF you’ve seen before.
-• Close the window to keep copies for later. Choose View → Document Recovery to preview, restore or discard them.
-• Copies from earlier versions may appear once after you update.
+• Open Help & tutorials while editing a PDF, then return to the same page with your changes intact.
+• Read What’s New offline and expand previous releases. Copy the version and build from About when asking for help.
+• Choose whether to check for updates automatically. Checks run at most once a day and show a dismissible badge when an update is available.
+• Update checks now distinguish a failed check from an up-to-date installation. Store copies open the correct Store listing.

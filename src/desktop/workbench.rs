@@ -480,6 +480,18 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Document recovery", "recovery", "autosave backup"),
     ("Fit width", "fit_width", "zoom"),
     ("Zen mode", "zen", "fullscreen reading"),
+    (command::HELP_LABEL, "help", "guide support how to"),
+    (
+        command::WHATS_NEW_LABEL,
+        "whats_new",
+        "what's new whats new release notes changelog",
+    ),
+    (command::UPDATE_LABEL, "check_updates", "check for updates"),
+    (
+        command::ABOUT_LABEL,
+        "about",
+        "version build edition credits",
+    ),
 ];
 fn commands(query: &str) -> Vec<usize> {
     let query = query.trim().trim_end_matches('…').to_lowercase();
@@ -516,6 +528,10 @@ fn commands(query: &str) -> Vec<usize> {
     matches.sort_unstable();
     matches.into_iter().map(|(_, i)| i).collect()
 }
+pub(super) fn palette_id() -> egui::Id {
+    egui::Id::new("find_a_tool")
+}
+
 impl Viewer {
     pub(super) fn workflow_owns_input(&self) -> bool {
         self.review.owns_input()
@@ -1456,7 +1472,8 @@ impl Viewer {
         match command {
             "new" | "open" | "insert_files" | "guides" | "recovery" | "workspace"
             | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates"
-            | "automations" | "scripts" | "script_editor" => true,
+            | "automations" | "scripts" | "script_editor" | "help" | "whats_new"
+            | "check_updates" | "about" => true,
             "record_workflow" if self.productivity.recording() => true,
             "sign_manage" => !self.digital.busy,
             "save_all" => {
@@ -1474,7 +1491,7 @@ impl Viewer {
             return;
         }
         let mut action = None;
-        let modal = egui::Modal::new(egui::Id::new("find_a_tool"))
+        let modal = egui::Modal::new(palette_id())
             .frame(ui::modal_frame())
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 72.).clamp(180., 460.));
@@ -2407,6 +2424,13 @@ mod tests {
             ("script library", "scripts"),
             ("ocr", "ocr"),
             ("merge", "merge_files"),
+            ("help", "help"),
+            ("tutorials", "help"),
+            ("what's new", "whats_new"),
+            ("whats new", "whats_new"),
+            ("check for updates", "check_updates"),
+            ("version build", "about"),
+            ("about", "about"),
         ] {
             assert_eq!(
                 commands(query).first().map(|&i| COMMANDS[i].1),
@@ -2466,7 +2490,9 @@ mod tests {
         ] {
             assert!(!app.palette_enabled(command));
         }
-        assert!(app.palette_enabled("open"));
+        for command in ["open", "help", "whats_new", "check_updates", "about"] {
+            assert!(app.palette_enabled(command));
+        }
         search_and_press_return(&mut app, &ctx, "review comments");
         assert_eq!(app.workbench.query, "review comments");
         assert!(app.workbench.palette);

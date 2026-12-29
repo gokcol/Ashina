@@ -3,10 +3,20 @@
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(mypdf_apple_translation)");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=packaging/Info.plist");
+    let build = include_str!("packaging/Info.plist")
+        .split_once("<key>CFBundleVersion</key>")
+        .and_then(|(_, v)| v.trim_start().strip_prefix("<string>"))
+        .and_then(|v| v.split_once("</string>"))
+        .and_then(|(value, _)| value.parse::<u32>().ok())
+        .expect("Ashina needs a numeric CFBundleVersion");
+    println!("cargo:rustc-env=ASHINA_BUILD={build}");
     println!("cargo:rerun-if-changed=packaging/windows/MyPDF.ico");
     println!("cargo:rerun-if-changed=native/translation/TranslationBridge.swift");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        build_mac_updater();
+        if std::env::var_os("CARGO_FEATURE_MAC_APP_STORE").is_none() {
+            build_mac_updater();
+        }
         build_mac_microphone();
         build_apple_translation();
     }

@@ -1,0 +1,60 @@
+[
+  {
+    "version": "4.0.2",
+    "changes": [
+      { "section": "New", "text": "Open Help & tutorials while editing a PDF, then return to the same page with your changes intact." },
+      { "section": "Improved", "text": "Read What’s New offline and expand previous releases. Copy the version and build from About when asking for help." },
+      { "section": "Improved", "text": "Choose whether to check for updates automatically. Checks run at most once a day and show a dismissible badge when an update is available." },
+      { "section": "Fixed", "text": "Update checks now distinguish a failed check from an up-to-date installation. Store copies open the correct Store listing." }
+    ]
+  },
+  {
+    "version": "4.0.1",
+    "changes": [
+      { "section": "Improved", "text": "Close Document Recovery to keep copies for later. Open View → Document Recovery to preview, restore or discard them." },
+      { "section": "Fixed", "text": "Ashina now reminds you at startup only when it finds new recovery copies. Older copies may appear once after this update." }
+    ]
+  },
+  {
+    "version": "4.0.0",
+    "changes": [
+      { "section": "New", "text": "Use Sign → Request signature to place a signature field and customize its “Sign here” prompt." },
+      { "section": "Improved", "text": "Drag a signature preview or nudge it with the arrow keys before signing a copy. Hold Shift for larger steps." }
+    ]
+  },
+  {
+    "version": "3.9.0",
+    "changes": [
+      { "section": "Improved", "audience": "MicrosoftStore", "text": "Open Ashina’s Microsoft Store page from Check for Updates even if the check fails." },
+      { "section": "Fixed", "audience": "WindowsUpdates", "text": "Unread update reminders survive a restart." }
+    ]
+  },
+  {
+    "version": "3.8.9",
+    "changes": [
+      { "section": "Improved", "audience": "Windows", "text": "Menus take up less space while keeping the same button height for mouse and touch." },
+      { "section": "Fixed", "text": "Toolbar buttons show one tooltip with the relevant shortcut or hint." }
+    ]
+  },
+  {
+    "version": "3.8.8",
+    "changes": [
+      { "section": "Fixed", "text": "Place and Cancel stay in position and respond to clicks while Edit Table scans a page." }
+    ]
+  },
+  {
+    "version": "3.8.7",
+    "changes": [
+      { "section": "New", "text": "Shape lines and arrows with Bézier handles, attach them to shapes and curve labels along a path." },
+      { "section": "Improved", "text": "Drag the line preview sideways to change pattern spacing or vertically to adjust height." },
+      { "section": "Fixed", "text": "Watermark previews show text and images in front of or behind page content as selected." }
+    ]
+  },
+  {
+    "version": "3.8.6",
+    "changes": [
+      { "section": "New", "text": "Compare a PDF with its last saved version and preview recovery copies before opening them." },
+      { "section": "Improved", "text": "Search the current PDF, a tab group or all open PDFs from the same panel." }
+    ]
+  }
+]

@@ -59,6 +59,7 @@ pub(super) fn allows_command(action: &str) -> bool {
     matches!(
         action,
         "about"
+            | "help"
             | "whats_new"
             | "check_updates"
             | "settings"

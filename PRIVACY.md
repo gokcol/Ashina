@@ -2,11 +2,10 @@
 
 The app was previously named MyPDF. Its local storage and application identity remain the same after the rename.
 
-Effective date: 15 November 2026
+Effective date: 29 December 2026
 
-This policy covers Ashina, the Microsoft Store edition of Ashina by
-Orhan Gökçöl, and the Ashina desktop application distributed through the project's
-GitHub releases. It describes the behavior in version 3.1.2.
+This policy covers the desktop editions of Ashina PDF Editor by Orhan Gökçöl
+for direct download, Microsoft Store and Mac App Store. It describes version 4.0.2.
 
 ## Information processed on your device
 
@@ -101,6 +100,23 @@ the signed PDF may be able to read that information. Signature verification
 uses local information; Ashina does not contact an online timestamp or
 certificate-revocation service.
 
+## Updates and optional feedback
+
+Ashina includes current and recent release highlights for offline reading.
+Opening What’s New does not start an update check.
+
+If you request a check or enable daily checks, direct downloads contact GitHub
+and eligible Microsoft Store installations use Microsoft’s Store service.
+Ashina saves your preference, check times and results locally. Automatic checks
+are off by default and run at most once every 24 hours, even after a failure.
+They do not send PDFs, document names or file paths. The Mac App Store edition
+leaves checks to Apple. Store settings control automatic Store updates.
+
+Giving feedback is optional. Where available, the star or rating button opens
+the project or Store review page. You decide whether to submit feedback there.
+Ashina does not record clicks or submit a rating for you. External services
+may receive connection details such as your IP address under their own policies.
+
 ## External services and information you choose to share
 
 Ashina can open a document's web or email link in your browser or mail application
@@ -136,9 +152,9 @@ must be managed through that system or provider.
 
 ## Contact and policy changes
 
-For privacy questions, contact the maintainer through
-[the Ashina issue tracker](https://github.com/gokcol/Ashina/issues).
-GitHub issues are public; do not include confidential documents, passwords or
+For privacy questions, use Support in About Ashina or contact the maintainer through
+the Ashina issue tracker at https://github.com/gokcol/Ashina/issues.
+GitHub issues are public. Do not include confidential documents, passwords or
 private keys. Information you voluntarily provide there is used to address
 your request and is also subject to GitHub's policies and retention controls.
 

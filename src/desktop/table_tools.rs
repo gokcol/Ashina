@@ -151,7 +151,7 @@ impl Viewer {
             || self.workbench_owns_shortcuts()
             || self.organizer.busy
             || self.redaction.active
-            || self.about_open
+            || self.updates.is_open()
             || self.recovery.open
             || self.close_intent.is_some()
             || self.link_confirm.is_some()

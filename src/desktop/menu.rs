@@ -175,11 +175,12 @@ impl NativeMenu {
     pub fn history_labels(&self, _: Option<String>, _: Option<String>, _: bool) {}
 }
 
-/// What Ashina is, in the About window and the README.
+/// Attribution and disclaimer, available from Help & tutorials.
 pub(super) const ABOUT: &str = "Ashina was built with the help of Claude, Anthropic's AI assistant, to make everyday business paperwork easier. It is provided as is, without warranty of any kind: keep copies of important documents and use it at your own risk.";
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String>) {
+    use super::command;
     use muda::{
         Menu, MenuItem, PredefinedMenuItem as P, Submenu,
         accelerator::{Accelerator, Code, Modifiers},
@@ -198,11 +199,13 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
         "Ashina",
         true,
         &[
-            &MenuItem::with_id("about", "About Ashina", true, None),
-            &MenuItem::with_id("whats_new", "What's New", true, None),
-            &MenuItem::with_id("check_updates", "Check for Updates…", true, None),
+            &MenuItem::with_id("about", command::ABOUT_LABEL, true, None),
+            &MenuItem::with_id("whats_new", command::WHATS_NEW_LABEL, true, None),
+            &MenuItem::with_id("check_updates", command::UPDATE_LABEL, true, None),
             &P::separator(),
             &item("settings", "Settings…", Code::Comma, Modifiers::empty()),
+            &P::separator(),
+            &P::services(None),
             &P::separator(),
             &P::hide(None),
             &P::hide_others(None),
@@ -455,13 +458,25 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
         return (None, rx);
     };
     let result = (|| -> muda::Result<()> {
+        // Escape the ampersand so muda preserves it in the native menu title.
+        let help = Submenu::with_items(
+            "Help",
+            true,
+            &[&MenuItem::with_id(
+                "help",
+                command::HELP_LABEL.replace('&', "&&"),
+                true,
+                None,
+            )],
+        )?;
         menu.append_items(&[
-            &app?, &file?, &edit, &edit_pdf?, &tools, &view?, &sign?, &window?,
+            &app?, &file?, &edit, &edit_pdf?, &tools, &view?, &sign?, &window?, &help,
         ])?;
         // Keep muda's action targets, accelerators and predefined Cocoa commands.
         // Only decorate each native row after the menu hierarchy exists.
         decorate_native_menu(&menu);
         menu.init_for_nsapp();
+        help.set_as_help_menu_for_nsapp();
         Ok(())
     })();
     if let Err(e) = result {
@@ -651,7 +666,9 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "inspector" => "sidebar.right",
         "guides" => "ruler",
         "history" => "clock.arrow.circlepath",
-        "whats_new" => "info.circle",
+        "help" => "questionmark.circle",
+        "whats_new" => "sparkles",
+        "about" => "info.circle",
         "check_updates" => "arrow.clockwise",
         "templates" => "doc.text",
         "batch" => "square.stack.3d.up",
@@ -676,7 +693,7 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
             "Zoom" => "arrow.up.left.and.arrow.down.right",
             "Hide Ashina" | "Hide Others" => "eye.slash",
             "Show All" => "eye",
-            "About Ashina" => "info.circle",
+            "Services" => "gearshape.2",
             _ => "doc",
         },
     }
@@ -717,6 +734,17 @@ mod tests {
     use super::*;
     #[test]
     fn native_icons_cover_edit_panels_submenus_and_standard_window_actions() {
+        assert_eq!(
+            native_symbol("help", "Help & tutorials"),
+            "questionmark.circle"
+        );
+        assert_eq!(native_symbol("about", "About Ashina"), "info.circle");
+        assert_eq!(native_symbol("whats_new", "What’s New"), "sparkles");
+        assert_eq!(
+            native_symbol("check_updates", "Open Mac App Store"),
+            "arrow.clockwise"
+        );
+        assert_eq!(native_symbol("generated", "Services"), "gearshape.2");
         assert_eq!(
             native_symbol("save_as", "Save As…"),
             "square.and.arrow.down.on.square"
