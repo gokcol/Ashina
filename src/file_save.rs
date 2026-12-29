@@ -261,9 +261,27 @@ fn publish(
             same_destination(&before, &std::fs::symlink_metadata(path)?),
             "The PDF changed outside Ashina. Use Save As to preserve both versions"
         );
-        // The Windows share mode blocks renames, including our own.
         #[cfg(windows)]
-        drop(_destination);
+        {
+            use windows_sys::Win32::Foundation::{
+                ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+            };
+            // Release our own sharing restriction. Another open reader may
+            // still block MoveFileExW. Never fall back to writing in place.
+            drop(_destination);
+            temporary.persist(path).map_err(|failure| {
+                // Drop the uncommitted file even while the caller holds the error.
+                let cause = failure.error;
+                let message = match cause.raw_os_error().map(|code| code as u32) {
+                    Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => {
+                        format!("Windows could not replace {}. Close other copies of the PDF and retry, or use Save As to save a separate copy", path.display())
+                    }
+                    _ => format!("cannot replace {}", path.display()),
+                };
+                anyhow::Error::new(cause).context(message)
+            })?;
+        }
+        #[cfg(not(windows))]
         temporary
             .persist(path)
             .with_context(|| format!("cannot replace {}", path.display()))?;
@@ -554,12 +572,38 @@ mod tests {
         assert_eq!(fs::read(&path)?, b"original");
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         drop(guard);
+        // Unix readers can keep the old inode open through the replacement.
+        // A Windows reader may prevent replacement until it closes.
+        #[cfg(unix)]
         let mut reader = File::open(&path)?;
         write(&path, b"mine", Some(hash))?;
         assert_eq!(fs::read(path)?, b"mine");
-        let mut previous = Vec::new();
-        reader.read_to_end(&mut previous)?;
-        assert_eq!(previous, b"original");
+        #[cfg(unix)]
+        {
+            let mut previous = Vec::new();
+            reader.read_to_end(&mut previous)?;
+            assert_eq!(previous, b"original");
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_denying_rename_preserves_the_original_and_allows_a_later_retry() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shared.pdf");
+        let hash = write(&path, b"original", None)?;
+        // Allow verification but deterministically deny deletion/rename.
+        let reader = File::options().read(true).share_mode(1).open(&path)?;
+        let error = write(&path, b"mine", Some(hash)).unwrap_err();
+        assert!(error.to_string().contains("Save As"), "{error:#}");
+        assert_eq!(fs::read(&path)?, b"original");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        drop(reader);
+        write(&path, b"mine", Some(hash))?;
+        assert_eq!(fs::read(path)?, b"mine");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
     }
 
