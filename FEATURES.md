@@ -198,7 +198,7 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 
 - **File → Save All** saves changed documents in sequence. When closing several edited tabs, leave checked the files whose changes you want to save. Unchecked changes are discarded only when closing succeeds. Cancelling during a save leaves tabs open and allows the current file to finish. Files already saved stay saved.
 - **Tools → Compare with Last Saved** compares the current document with its saved version. This requires a saved PDF without password protection. If another app changed the file, Ashina stops the comparison.
-- Choose **View → Document Recovery → Preview** to inspect a recovery copy before restoring it. Restoring opens a separate document. Save it to a new name to keep the original.
+- Only new recovery copies appear automatically at startup. Choose **View → Document Recovery** to see all available copies, then **Preview** to inspect one before restoring it. Restoring opens a separate document. Save it to a new name to keep the original.
 - Resizable windows including Review comments and Document history remember their placement and adjust to smaller displays.
 
 - Five visual styles: Studio (default), Sage, Graphite, Glacier and Calico.
