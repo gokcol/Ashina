@@ -1,5 +1,6 @@
 //! Opt-in, windowed desktop latency probe. No code in the shipping application.
 //! Run with cargo bench --bench desktop_frames -- --scripted (or --manual).
+//! Add --menus to exercise Read mode's context menu before the usual workload.
 //! Only durations and counts leave the process. Never log input payloads.
 use eframe::{egui, egui_wgpu};
 use std::collections::BTreeMap;
@@ -53,8 +54,57 @@ mod desktop {
         app
     }
 
+    pub(super) const MENU_OPENS: usize = 48;
+    pub(super) const MENU_FRAMES: usize = MENU_OPENS * 3;
+
+    // A real secondary press, release, then Escape. Verify that the expected
+    // page's popup opened and closed, including after the last dismissal.
+    fn menu_step(tab: &Tab, ctx: &egui::Context, n: usize, raw: &mut egui::RawInput) {
+        let id = egui::Id::new((tab.id, 0usize, "contextual_page_menu"));
+        assert_eq!(
+            egui::Popup::is_id_open(ctx, id),
+            n % 3 == 2,
+            "menu frame {n}"
+        );
+        if n == MENU_FRAMES {
+            return;
+        }
+        if n % 3 == 2 {
+            for pressed in [true, false] {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+        } else {
+            let (view, offset, _) = tab.document_view.unwrap();
+            let page = tab.document_layout.as_ref().unwrap().rects[0]
+                .translate(view.min.to_vec2() - offset);
+            let pos = page.intersect(view).center();
+            assert!(view.contains(pos) && page.contains(pos));
+            raw.events.extend([
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: n.is_multiple_of(3),
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+    }
+
     // One action per native input frame. Check the effects, not just the event count.
-    pub(super) fn step(app: &mut Viewer, n: usize, raw: &mut egui::RawInput) -> bool {
+    pub(super) fn step(
+        app: &mut Viewer,
+        ctx: &egui::Context,
+        n: usize,
+        menu_frames: usize,
+        raw: &mut egui::RawInput,
+    ) -> bool {
         use egui::{Event, Key, Modifiers};
         let tab = &app.tabs[app.active];
         if n == 0
@@ -64,6 +114,13 @@ mod desktop {
         {
             return false;
         }
+        if menu_frames > 0 && n <= menu_frames {
+            menu_step(tab, ctx, n, raw);
+            if n < menu_frames {
+                return true;
+            }
+        }
+        let n = n - menu_frames;
         let key = |key, modifiers, pressed| Event::Key {
             key,
             physical_key: None,
@@ -217,6 +274,11 @@ fn action(raw: &egui::RawInput, dragging: bool) -> Option<&'static str> {
             ..
         } if modifiers.ctrl => Some("tabs"),
         Event::MouseWheel { .. } | Event::Zoom(_) => Some("scroll"),
+        Event::PointerButton {
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            ..
+        } => Some("menu"),
         Event::PointerMoved(_) if dragging => Some("drag"),
         _ => None,
     })
@@ -225,6 +287,7 @@ fn action(raw: &egui::RawInput, dragging: bool) -> Option<&'static str> {
 struct Probe {
     app: desktop::Viewer,
     manual: bool,
+    menu_frames: usize,
     frame: usize,
     start: Instant,
     current: Option<Sample>,
@@ -242,7 +305,7 @@ impl eframe::App for Probe {
         if !self.manual {
             raw.events.clear();
             raw.modifiers = Default::default();
-            if desktop::step(&mut self.app, self.frame, raw) {
+            if desktop::step(&mut self.app, ctx, self.frame, self.menu_frames, raw) {
                 self.frame += 1;
             }
         }
@@ -250,7 +313,8 @@ impl eframe::App for Probe {
         self.current = action(raw, ctx.input(|i| i.pointer.primary_down())).map(|kind| {
             let gap_us = self
                 .previous
-                .filter(|(k, _)| *k == kind && !self.manual)
+                // Menu openings are separated by two deliberate input frames.
+                .filter(|(k, _)| *k == kind && !self.manual && kind != "menu")
                 .map(|(_, t)| now.duration_since(t).as_micros() as u64);
             self.previous = Some((kind, now));
             self.expected += 1;
@@ -267,7 +331,9 @@ impl eframe::App for Probe {
         if ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if (!self.manual && self.frame > 279 && self.results.lock().unwrap().len() == self.expected)
+        if (!self.manual
+            && self.frame > 279 + self.menu_frames
+            && self.results.lock().unwrap().len() == self.expected)
             || self.start.elapsed() >= Duration::from_secs(45)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -293,6 +359,7 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let manual = args.iter().any(|x| x == "--manual");
     let memory = args.iter().any(|x| x == "--memory");
+    let menus = !manual && args.iter().any(|x| x == "--menus");
     if !manual && !memory && !args.iter().any(|x| x == "--scripted") {
         return Ok(());
     }
@@ -359,6 +426,7 @@ fn main() -> anyhow::Result<()> {
             Ok(Box::new(Probe {
                 app: desktop::fixture(cc, full_backdrop),
                 manual,
+                menu_frames: if menus { desktop::MENU_FRAMES } else { 0 },
                 frame: 0,
                 start: Instant::now(),
                 current: None,
@@ -382,7 +450,11 @@ fn main() -> anyhow::Result<()> {
         }
     }
     if !manual {
-        for (name, n) in [("scroll", 64), ("tabs", 72), ("typing", 64), ("drag", 64)] {
+        let series = [("scroll", 64), ("tabs", 72), ("typing", 64), ("drag", 64)];
+        for (name, n) in series
+            .into_iter()
+            .chain(menus.then_some(("menu", desktop::MENU_OPENS)))
+        {
             anyhow::ensure!(
                 metrics.get(&format!("{name}_gpu_done_us")).map(Vec::len) == Some(n),
                 "incomplete series: {name}, received {:?}",
@@ -395,12 +467,13 @@ fn main() -> anyhow::Result<()> {
         values.sort_unstable();
         let n = values.len();
         println!(
-            "{key} n={n} p50={} p95={} p99={} max={} over_60hz_budget={}",
+            "{key} n={n} p50={} p95={} p99={} max={} over_60hz_budget={} over_50ms={}",
             values[(n - 1) / 2],
             values[(95 * n).div_ceil(100) - 1],
             values[(99 * n).div_ceil(100) - 1],
             values[n - 1],
-            values.iter().filter(|&&v| v > 16_666).count()
+            values.iter().filter(|&&v| v > 16_666).count(),
+            values.iter().filter(|&&v| v > 50_000).count()
         );
     }
     Ok(())

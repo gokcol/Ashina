@@ -1,8 +1,7 @@
-Ashina 4.0.3
+Ashina 4.0.4
 
-• In Read mode, the menu opens closer to selected text while leaving room to drag the blue handles.
-• Opening several PDFs together and remembering reading positions require fewer disk writes.
-• Edit and Forms reuse page data. Text editing previews use less memory at high zoom.
-• Find visual styles, icon colors and light or dark mode together in Settings → Appearance.
-• Recovery keeps track of quick Undo and Redo changes. Saving checks again for external file changes.
-• Signing preserves existing fields and comments in PDFs that store their lists separately.
+• Pages that fit in memory can appear at full resolution sooner when you switch PDFs. Scrolling gives visible pages priority.
+• Idle tabs keep fewer page previews. Editing text at high zoom uses smaller temporary images.
+• Reading positions take less space and Ashina skips unnecessary writes when your view hasn’t changed.
+• Saving checks for files replaced by other apps, and recovery handles Undo during an autosave.
+• Repeated annotation edits preserve more of the original PDF structure. Ashina protects unreadable comment lists from accidental replacement.

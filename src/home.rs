@@ -42,15 +42,27 @@ impl Default for ReadingOptions {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ReadingState {
+    #[serde(skip_serializing_if = "is_default")]
     pub left: f32,
+    #[serde(skip_serializing_if = "is_default")]
     pub options: ReadingOptions,
     pub page: usize,
+    #[serde(skip_serializing_if = "is_default")]
     pub top: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
+    #[serde(skip_serializing_if = "is_default")]
     pub fit_page: bool,
+    #[serde(skip_serializing_if = "is_default")]
     pub layout: u8,
+    #[serde(skip_serializing_if = "is_default")]
     pub sidebar: bool,
     pub inspector: bool,
+}
+// Older readers already fill omitted fields from ReadingState::default.
+// Keep inspector explicit: its default is true, unlike bool::default().
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 impl Default for ReadingState {
     fn default() -> Self {
@@ -326,6 +338,17 @@ impl History {
         );
         let _lock = self.lock()?;
         let mut positions = Self::positions(&self.root)?;
+        // Check the locked copy, not a window's last known position. Another
+        // window may have moved this entry or saved a different view meanwhile.
+        if let [(path, state)] = states
+            && let Some((first, saved)) = positions.first()
+            && *first == path_key(path)
+            && *saved == state.for_reopen()
+        {
+            self.positions = positions;
+            self.refresh_positions();
+            return Ok(());
+        }
         for (path, state) in states {
             let key = path_key(path);
             positions.retain(|(k, _)| k != &key);
@@ -367,6 +390,48 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_history_keeps_legacy_views_and_observes_other_windows() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.pdf");
+        let file = temp.path().join("reading.json");
+        let legacy = serde_json::json!([[path_key(&path), {
+            "left":0.0, "top":0.0, "page":2, "inspector":true, "sidebar":false,
+            "scale":null, "fit_page":false, "layout":0,
+            "options":{"grid":4, "cover":true, "rtl":false, "remember_layout":true}
+        }]]);
+        let original = serde_json::to_vec(&legacy).unwrap();
+        std::fs::write(&file, &original).unwrap();
+        let load = || History::load(temp.path().into()).unwrap();
+        let mut a = load();
+        let mut b = load();
+        let view = ReadingState {
+            page: 2,
+            ..Default::default()
+        };
+        a.save_reading(&[(path.clone(), view.clone())]).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        let changed = ReadingState {
+            left: 1.25,
+            top: 9.,
+            page: 4,
+            scale: Some(2.5),
+            fit_page: true,
+            layout: 2,
+            sidebar: true,
+            inspector: false,
+            options: ReadingOptions {
+                rtl: true,
+                ..Default::default()
+            },
+        };
+        b.save_reading(&[(path.clone(), changed.clone())]).unwrap();
+        assert_eq!(load().reading(&path), Some(changed));
+        a.save_reading(&[(path.clone(), view.clone())]).unwrap();
+        assert_eq!(load().reading(&path), Some(view));
+        assert!(std::fs::read(&file).unwrap().len() < original.len() / 2);
+    }
+
     #[test]
     fn recording_a_batch_preserves_order_favorites_and_positions_from_another_window() {
         let temp = tempfile::tempdir().unwrap();

@@ -640,6 +640,20 @@ mod tests {
     }
 
     #[test]
+    fn rapid_switch_avoids_a_second_render_when_full_pages_fit() {
+        let size = PageSize {
+            width: 400.,
+            height: 500.,
+        };
+        let full = viewer::raster_key(0, size, 3., false);
+        assert_eq!(tab_preview_key(full, size, 15), full);
+        // The same view on a Retina display, or with more tabs, no longer fits.
+        let retina = viewer::raster_key(0, size, 6., false);
+        assert!(tab_preview_key(retina, size, 15).scale < retina.scale);
+        assert!(tab_preview_key(full, size, 32).scale < full.scale);
+    }
+
+    #[test]
     fn tab_previews_respect_the_shared_budget_and_never_upscale() {
         for count in [2, 8, 16, 32, 64] {
             for size in [
@@ -1592,9 +1606,9 @@ const READING_SAVE_QUIET: std::time::Duration = std::time::Duration::from_millis
 pub(super) const READING_SAVE_CHECKPOINT: std::time::Duration = std::time::Duration::from_secs(10);
 const READING_SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 // Keep budgeted previews while cycling, then restore sharp pages after
-// about four quiet frames at 60 Hz. Use the same interval for both edges
+// about two quiet frames at 60 Hz. Use the same interval for both edges
 // so switching again after the sharp page arrives starts a fresh burst.
-const RAPID_TAB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(64);
+const RAPID_TAB_INTERVAL: std::time::Duration = std::time::Duration::from_millis(32);
 
 #[derive(Default)]
 pub(super) struct Memory {

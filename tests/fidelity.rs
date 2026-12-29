@@ -8,6 +8,9 @@ use mypdf_milestone0::{
 };
 use std::{fs, path::Path, process::Command};
 
+#[path = "fidelity/mixed.rs"]
+mod mixed;
+
 const EDIT: [f32; 4] = [40., 120., 220., 50.];
 
 fn original() -> Result<Vec<u8>> {
@@ -458,6 +461,77 @@ fn indirect_form_arrays(bytes: &[u8]) -> Result<Vec<u8>> {
     content::serialize(&mut doc)
 }
 
+#[test]
+fn editing_the_appendix_keeps_foreign_annotation_lists_intact() -> Result<()> {
+    use annotations::{Annotation, Kind};
+    let mut doc = Document::load_mem(&indirect_form_arrays(&original()?)?)?;
+    let front = doc.get_pages()[&1];
+    let list = doc.get_dictionary(front)?.get(b"Annots")?.clone();
+    let mark = Annotation::new(1, [30., 40., 60., 70.], Kind::Rectangle, Default::default());
+    // Even an unreadable list on a different page must not silently disappear.
+    for value in [
+        list.clone(),
+        Object::Reference((999, 0)),
+        Object::Integer(42),
+    ] {
+        doc.get_dictionary_mut(front)?.set("Annots", value.clone());
+        let source = content::serialize(&mut doc)?;
+        let saved = annotations::export(&source, std::slice::from_ref(&mark))?;
+        let reopened = Document::load_mem(&saved)?;
+        assert_eq!(reopened.get_dictionary(front)?.get(b"Annots")?, &value);
+        if value == list {
+            check_semantics(&saved)?;
+            assert_eq!(doc.dereference(&list)?.1, reopened.dereference(&list)?.1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn editing_refuses_to_overwrite_a_damaged_annotation_list() -> Result<()> {
+    use annotations::{Annotation, Kind};
+    let mark = Annotation::new(0, [30., 40., 60., 70.], Kind::Rectangle, Default::default());
+    for broken in [Object::Reference((999, 0)), Object::Integer(42)] {
+        let mut doc = Document::load_mem(&original()?)?;
+        let front = doc.get_pages()[&1];
+        doc.get_dictionary_mut(front)?.set("Annots", broken);
+        let source = content::serialize(&mut doc)?;
+        assert!(annotations::export(&source, std::slice::from_ref(&mark)).is_err());
+        assert!(annotations::append(&source, &mark).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn writing_to_empty_or_null_annotation_lists_only_changes_the_target_page() -> Result<()> {
+    use annotations::{Annotation, Kind};
+    let mut base = Document::load_mem(&original()?)?;
+    base.catalog_mut()?.remove(b"AcroForm");
+    let pages = base.get_pages();
+    let mark = Annotation::new(0, [30., 40., 60., 70.], Kind::Rectangle, Default::default());
+    for value in [
+        Object::Null,
+        Object::Reference(base.add_object(Object::Null)),
+        Object::Reference(base.add_object(Object::Array(vec![]))),
+    ] {
+        let mut doc = base.clone();
+        for page in pages.values() {
+            doc.get_dictionary_mut(*page)?.set("Annots", value.clone());
+        }
+        let source = content::serialize(&mut doc)?;
+        for output in [
+            annotations::append(&source, &mark)?,
+            annotations::export(&source, std::slice::from_ref(&mark))?,
+        ] {
+            let saved = Document::load_mem(&output)?;
+            assert_eq!(annotations::load(&saved), std::slice::from_ref(&mark));
+            assert_eq!(saved.get_dictionary(pages[&2])?.get(b"Annots")?, &value);
+            assert_eq!(doc.dereference(&value)?.1, saved.dereference(&value)?.1);
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn signing_refuses_to_overwrite_an_unreadable_field_or_annotation_list() -> Result<()> {
     use mypdf_milestone0::{identity, signing};
@@ -693,10 +767,28 @@ async fn repeated_signed_review_preserves_original_signature_and_multilingual_th
     Ok(())
 }
 
+fn four_stop_gradient() -> annotations::Gradient {
+    use mypdf_milestone0::fill::GradientStop;
+    annotations::Gradient {
+        end: [0.9, 0.2, 0.1],
+        angle: 75.,
+        stops: vec![
+            GradientStop {
+                percent: 17,
+                color: [1., 1., 0.],
+            },
+            GradientStop {
+                percent: 66,
+                color: [0., 1., 0.5],
+            },
+        ],
+    }
+}
+
 #[test]
 fn grouped_fills_and_multilingual_replies_survive_undo_and_repeated_saves() -> Result<()> {
-    use annotations::{Annotation, FillPattern, Gradient, Kind, Session, Style};
-    use mypdf_milestone0::{fill::GradientStop, review::Reply};
+    use annotations::{Annotation, FillPattern, Kind, Session, Style};
+    use mypdf_milestone0::review::Reply;
     let bytes = original()?;
     let mut session = Session::new(bytes.clone().into(), vec![], true);
     let mut marks = vec![];
@@ -720,20 +812,7 @@ fn grouped_fills_and_multilingual_replies_survive_undo_and_repeated_saves() -> R
         a.rotate_by(15.);
         a.flip_horizontal();
         if i == 0 {
-            a.style.gradient = Some(Gradient {
-                end: [0.9, 0.2, 0.1],
-                angle: 75.,
-                stops: vec![
-                    GradientStop {
-                        percent: 17,
-                        color: [1., 1., 0.],
-                    },
-                    GradientStop {
-                        percent: 66,
-                        color: [0., 1., 0.5],
-                    },
-                ],
-            });
+            a.style.gradient = Some(four_stop_gradient());
             a.object.review.author = "Öykü".into();
             a.object.review.created = 1700000000;
             a.object.review.replies.push(Reply {

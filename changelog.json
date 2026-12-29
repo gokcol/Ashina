@@ -2,6 +2,16 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "4.0.4",
+      "changes": [
+        "Pages that fit in memory can appear at full resolution sooner when you switch PDFs. Scrolling gives visible pages priority.",
+        "Idle tabs keep fewer page previews. Editing text at high zoom uses smaller temporary images.",
+        "Reading positions take less space and Ashina skips unnecessary writes when your view hasn’t changed.",
+        "Saving checks for files replaced by other apps, and recovery handles Undo during an autosave.",
+        "Repeated annotation edits preserve more of the original PDF structure. Ashina protects unreadable comment lists from accidental replacement."
+      ]
+    },
+    {
       "version": "4.0.3",
       "changes": [
         "In Read mode, the menu opens closer to selected text while leaving room to drag the blue handles.",

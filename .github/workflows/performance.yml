@@ -23,6 +23,11 @@ on:
       - src/annotations.rs
       - src/desktop/home.rs
       - src/desktop/menu.rs
+      - src/desktop/context_menu.rs
+      - src/desktop/reading.rs
+      - src/desktop/tabs.rs
+      - src/home.rs
+      - src/file_save.rs
       - src/desktop/content.rs
       - src/desktop/mod.rs
       - src/desktop/ui.rs

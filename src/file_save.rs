@@ -16,13 +16,16 @@ pub fn fingerprint(bytes: &[u8]) -> Fingerprint {
 /// Snapshot a Save As destination after the native dialog confirms replacement.
 pub fn existing(path: &Path) -> Result<Option<Fingerprint>> {
     match std::fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(destination_hash(path, &meta)?)),
+        Ok(meta) => {
+            let mut file = open_destination(path, &meta)?;
+            Ok(Some(hash_open_destination(path, &meta, &mut file)?))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
 
-fn destination_hash(path: &Path, before: &Metadata) -> Result<Fingerprint> {
+fn open_destination(path: &Path, before: &Metadata) -> Result<File> {
     ensure!(
         before.is_file() && !before.file_type().is_symlink(),
         "Choose a regular PDF file, not a folder or symbolic link"
@@ -37,13 +40,12 @@ fn destination_hash(path: &Path, before: &Metadata) -> Result<Fingerprint> {
         const FILE_SHARE_READ: u32 = 1;
         options.share_mode(FILE_SHARE_READ);
     }
-    let file = options.open(path).context(
+    options.open(path).context(
         "Cannot verify the PDF. Close other editors or use Save As to save a separate copy",
-    )?;
-    hash_open_destination(path, before, file)
+    )
 }
 
-fn hash_open_destination(path: &Path, before: &Metadata, file: File) -> Result<Fingerprint> {
+fn hash_open_destination(path: &Path, before: &Metadata, file: &mut File) -> Result<Fingerprint> {
     let limit = crate::viewer::MAX_FILE_BYTES;
     let mut reader = file.take(limit + 1);
     let mut digest = Sha256::new();
@@ -110,7 +112,11 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     publish(path, None, bytes, |file| file.write_all(bytes))
 }
 
-fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Permissions> {
+fn checked_destination(
+    path: &Path,
+    expected: Fingerprint,
+    previous: Option<&Metadata>,
+) -> Result<(Metadata, File)> {
     let meta = std::fs::symlink_metadata(path)
         .context("The file is no longer available. Use Save As to choose a destination")?;
     if !meta.is_file() || meta.file_type().is_symlink() {
@@ -119,21 +125,45 @@ fn checked_permissions(path: &Path, expected: Fingerprint) -> Result<std::fs::Pe
     if meta.permissions().readonly() {
         bail!("The PDF is read-only. Use Save As to save elsewhere");
     }
-    if destination_hash(path, &meta)? != expected {
+    let mut file = open_destination(path, &meta)?;
+    if let Some(previous) = previous {
+        // The file may have been replaced with a byte-identical copy, e.g.
+        // one carrying new permissions or other metadata from a sync client.
+        ensure!(
+            same_destination(previous, &meta),
+            "The PDF changed outside Ashina. Use Save As to preserve both versions"
+        );
+        // Serialize cooperating writers across processes. Ordinary readers can
+        // stay open. Keep checking the hash and metadata for editors that do
+        // not participate in advisory locking.
+        #[cfg(unix)]
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+                // Some network mounts implement no advisory locking.
+            }
+            Err(e) => {
+                return Err(e)
+                    .context("The PDF could not be locked. Close other editors or use Save As");
+            }
+        }
+    }
+    if hash_open_destination(path, &meta, &mut file)? != expected {
         bail!("The PDF changed outside Ashina. Use Save As to preserve both versions");
     }
-    Ok(meta.permissions())
+    Ok((meta, file))
 }
 
 /// Verify the synced bytes before replacing either a document or its last
 /// recovery copy. Separate slices let recovery include its header without
 /// allocating another document-sized buffer.
-pub(crate) fn verify_stage(staged: &mut std::fs::File, parts: &[&[u8]]) -> Result<()> {
+pub(crate) fn verify_stage(staged: &mut File, parts: &[&[u8]]) -> Result<Metadata> {
     staged
         .sync_all()
         .context("Cannot flush the temporary file")?;
+    let verified = staged.metadata()?;
     ensure!(
-        staged.metadata()?.len() == parts.iter().map(|p| p.len() as u64).sum::<u64>(),
+        verified.len() == parts.iter().map(|p| p.len() as u64).sum::<u64>(),
         "The temporary file has an unexpected length. The output was not published"
     );
     staged
@@ -155,7 +185,43 @@ pub(crate) fn verify_stage(staged: &mut std::fs::File, parts: &[&[u8]]) -> Resul
         staged.read(&mut block[..1])? == 0,
         "The temporary file grew during verification. The output was not published"
     );
-    Ok(())
+    Ok(verified)
+}
+
+// persist() renames a path, whereas verify_stage() reads an open handle.
+// A sync client can move the original and put a different file at the
+// temporary name while the destination PDF is being checked.
+pub(crate) fn check_stage_name(
+    mut temporary: tempfile::NamedTempFile,
+    verified: &Metadata,
+) -> Result<tempfile::NamedTempFile> {
+    // If the name no longer belongs to us, dropping a NamedTempFile would
+    // otherwise unlink an unrelated file. Only resume cleanup after proving it.
+    temporary.disable_cleanup(true);
+    let path = temporary.path();
+    let named = std::fs::symlink_metadata(path)?;
+    ensure!(
+        named.is_file(),
+        "The temporary file is no longer a regular file"
+    );
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt;
+        (verified.dev(), verified.ino()) == (named.dev(), named.ino())
+    };
+    #[cfg(windows)]
+    let same_file = same_file::Handle::from_file(temporary.as_file().try_clone()?)?
+        == same_file::Handle::from_path(path)?;
+    ensure!(
+        same_file,
+        "The temporary file was replaced. The output was not published"
+    );
+    temporary.disable_cleanup(false);
+    ensure!(
+        same_destination(verified, &temporary.as_file().metadata()?),
+        "The temporary file changed after verification. The output was not published"
+    );
+    Ok(temporary)
 }
 
 // All fallible staging work happens before the destination is touched. Keep
@@ -173,34 +239,43 @@ fn publish(
     if expected.is_none() {
         std::fs::create_dir_all(parent)?;
     }
-    let permissions = expected
-        .map(|hash| checked_permissions(path, hash))
+    let before = expected
+        .map(|hash| checked_destination(path, hash, None).map(|(meta, _)| meta))
         .transpose()?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     write(temporary.as_file_mut()).context("Cannot write the complete temporary file")?;
-    if let Some(mode) = &permissions {
-        temporary.as_file().set_permissions(mode.clone())?;
+    if let Some(meta) = &before {
+        temporary.as_file().set_permissions(meta.permissions())?;
     }
-    verify_stage(temporary.as_file_mut(), &[bytes])?;
-    if let Some(hash) = expected {
+    let verified = verify_stage(temporary.as_file_mut(), &[bytes])?;
+    if let (Some(hash), Some(before)) = (expected, before) {
         // Serialize Ashina's final checks and replacements. External programs can
         // still write between the last filesystem check and rename.
         static REPLACE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = REPLACE.lock().unwrap_or_else(|e| e.into_inner());
+        let destination = checked_destination(path, hash, Some(&before));
+        let temporary = check_stage_name(temporary, &verified)?;
+        let (_, _destination) = destination?;
+        #[cfg(unix)]
         ensure!(
-            Some(checked_permissions(path, hash)?) == permissions,
-            "The PDF permissions changed. Use Save As to preserve both versions"
+            same_destination(&before, &std::fs::symlink_metadata(path)?),
+            "The PDF changed outside Ashina. Use Save As to preserve both versions"
         );
+        // The Windows share mode blocks renames, including our own.
+        #[cfg(windows)]
+        drop(_destination);
         temporary
             .persist(path)
             .with_context(|| format!("cannot replace {}", path.display()))?;
     } else {
-        temporary.persist_noclobber(path).with_context(|| {
-            format!(
-                "cannot create {}; existing files are preserved",
-                path.display()
-            )
-        })?;
+        check_stage_name(temporary, &verified)?
+            .persist_noclobber(path)
+            .with_context(|| {
+                format!(
+                    "cannot create {}; existing files are preserved",
+                    path.display()
+                )
+            })?;
     }
     Ok(())
 }
@@ -381,6 +456,113 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replacing_the_temporary_name_neither_publishes_nor_deletes_the_replacement() -> Result<()> {
+        for replace in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("document.pdf");
+            let moved = dir.path().join("moved");
+            if replace {
+                fs::write(&path, b"original")?;
+            }
+            let expected = existing(&path)?;
+            let mut foreign = None;
+            let result = publish(&path, expected, b"mine", |file| {
+                file.write_all(b"mine")?;
+                let staged = fs::read_dir(dir.path())?
+                    .map(|item| item.unwrap().path())
+                    .find(|item| *item != path)
+                    .unwrap();
+                fs::rename(&staged, &moved)?;
+                fs::write(&staged, b"peer")?;
+                foreign = Some(staged);
+                Ok(())
+            });
+            assert!(result.unwrap_err().to_string().contains("replaced"));
+            assert_eq!(existing(&path)?, expected);
+            assert_eq!(fs::read(foreign.unwrap())?, b"peer");
+            assert_eq!(fs::read(moved)?, b"mine");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn late_write_failure_keeps_original_and_last_good_recovery_copy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shared.pdf");
+        let copies = dir.path().join("recovery");
+        let original = crate::convert::blank(300., 400.)?;
+        let edited = crate::convert::blank(350., 400.)?;
+        let hash = write(&path, &original, None)?;
+        let store = crate::recovery::Store::new(&copies)?;
+        store.write(1, path.clone(), 5, 0, &edited)?;
+        for kind in [
+            ErrorKind::StorageFull,
+            ErrorKind::ConnectionReset,
+            ErrorKind::TimedOut,
+        ] {
+            let result = publish(&path, Some(hash), &edited, |file| {
+                file.write_all(&edited)?;
+                Err(kind.into())
+            });
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .downcast_ref::<std::io::Error>()
+                    .unwrap()
+                    .kind(),
+                kind
+            );
+            assert_eq!(fs::read(&path)?, original);
+            assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        }
+        drop(store);
+        let mut next = crate::recovery::Store::new(&copies)?;
+        let (entries, warnings) = next.scan()?;
+        assert!(warnings.is_empty());
+        assert_eq!(entries.len(), 1);
+        let restored = next.read(&entries[0])?;
+        assert_eq!(restored, edited);
+        write(&path, &restored, Some(hash))?;
+        assert_eq!(fs::read(path)?, edited);
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_process_cannot_replace_a_pdf_during_the_final_check() -> Result<()> {
+        const CHILD: &str = "ASHINA_SAVE_CONFLICT_CHILD";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let path = Path::new(&path);
+            let expected = existing(path)?;
+            assert_eq!(expected, Some(fingerprint(b"original")));
+            assert!(write(path, b"competing save", expected).is_err());
+            std::process::exit(75);
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("shared.pdf");
+        let hash = write(&path, b"original", None)?;
+        let meta = fs::symlink_metadata(&path)?;
+        let (_, guard) = checked_destination(&path, hash, Some(&meta))?;
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "file_save::tests::a_second_process_cannot_replace_a_pdf_during_the_final_check",
+            ])
+            .env(CHILD, &path)
+            .output()?;
+        assert_eq!(result.status.code(), Some(75), "{result:?}");
+        assert_eq!(fs::read(&path)?, b"original");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        drop(guard);
+        let mut reader = File::open(&path)?;
+        write(&path, b"mine", Some(hash))?;
+        assert_eq!(fs::read(path)?, b"mine");
+        let mut previous = Vec::new();
+        reader.read_to_end(&mut previous)?;
+        assert_eq!(previous, b"original");
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn replacement_while_hashing_cannot_pass_on_the_old_file_handle() {
@@ -389,7 +571,7 @@ mod tests {
         let update = root.path().join("new-version");
         fs::write(&path, b"original").unwrap();
         let before = fs::symlink_metadata(&path).unwrap();
-        let opened = File::open(&path).unwrap();
+        let mut opened = File::open(&path).unwrap();
         // Keep the same size, permissions and modification time as the old
         // version. A sync client may preserve all three when it swaps a file.
         fs::write(&update, b"external").unwrap();
@@ -400,7 +582,7 @@ mod tests {
             .set_modified(before.modified().unwrap())
             .unwrap();
         fs::rename(&update, &path).unwrap();
-        let error = hash_open_destination(&path, &before, opened).unwrap_err();
+        let error = hash_open_destination(&path, &before, &mut opened).unwrap_err();
         assert!(error.to_string().contains("changed outside"));
         assert_eq!(fs::read(&path).unwrap(), b"external");
     }

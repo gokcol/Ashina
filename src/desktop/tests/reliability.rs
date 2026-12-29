@@ -238,6 +238,15 @@ fn document_view_wins_over_earlier_sidebar_and_skipped_page_requests() {
         scale: 20,
         thumbnail,
     };
+    tab.want_raster(key(1, false), RasterPriority::Nearby);
+    tab.want_raster(key(2, false), RasterPriority::Nearby);
+    tab.submit_rasters();
+    assert_eq!(tab.pending, HashSet::from([key(1, false)]));
+    tab.want_raster(key(3, false), RasterPriority::Visible);
+    tab.submit_rasters();
+    assert_eq!(tab.pending, HashSet::from([key(1, false), key(3, false)]));
+    until(&mut app, &ctx, |a| a.tabs[0].pending.is_empty());
+    let tab = &mut app.tabs[0];
     for page in 0..8 {
         tab.want_raster(key(page, true), RasterPriority::Thumbnail);
     }

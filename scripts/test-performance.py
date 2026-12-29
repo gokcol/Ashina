@@ -59,6 +59,8 @@ class BenchmarkTests(unittest.TestCase):
                 workload = baseline.get("workload", "cpu")
                 if workload == perf.FRAME_WORKLOAD:
                     self.assertEqual(baseline["host"]["counts"], perf.FRAME_COUNTS)
+                if workload == perf.MENU_WORKLOAD:
+                    self.assertEqual(baseline["host"]["counts"], perf.MENU_COUNTS)
                 self.assertEqual(baseline["summary"], perf.compare(baseline["samples"], workload=workload))
 
     def test_drawing_reports_require_both_timings(self):
@@ -120,6 +122,29 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in run.call_args_list], [
                 [binary, "--scripted"] for binary in ("old", "new", "new", "old")])
             self.assertEqual(samples[0]["base"], samples[1]["candidate"])
+
+    def test_menu_comparison_checks_architecture_counts_and_stalls(self):
+        config = "arch=aarch64 requested_queue=Some(1)\nbackend=Dx12 device_type=Cpu\nsoftware_backdrop=true\n"
+        output = config + "".join(
+            f"{name} n={n} p50=10 p95=22 p99=51000 max=51000 over_60hz_budget=2 over_50ms=1\n"
+            for name, n in perf.MENU_COUNTS.items())
+        programs = dict(base="old", candidate="new")
+        host = {}
+        with patch.object(perf.subprocess, "check_output", return_value=output) as run:
+            pairs = perf.window_pairs(programs, 5, menus=True, host=host)
+            self.assertTrue(all(c.args[0][1:] == ["--scripted", "--menus"] for c in run.call_args_list))
+            self.assertEqual(host["arch"], "aarch64")
+            self.assertEqual(host["over_50ms"]["base"], [dict.fromkeys(perf.MENU_COUNTS, 1)] * 5)
+            self.assertEqual(perf.compare(pairs, workload=perf.MENU_WORKLOAD)["menu_gpu_done_us"]["base"], 22)
+        for invalid in (output.replace("n=48 ", "n=47 "), output.replace("aarch64", "x86_64"),
+                        output.replace("Some(1)", "None"), output.replace("true", "false"),
+                        output.replace("over_50ms=1", "over_50ms=0"),
+                        output.replace("over_50ms=1", "over_50ms=3"),
+                        output.replace("over_50ms=1", ""), output.replace(config, ""),
+                        "\n".join(s for s in output.splitlines() if not s.startswith("menu_"))):
+            with patch.object(perf.subprocess, "check_output", side_effect=[output, invalid]):
+                with self.assertRaises(ValueError):
+                    perf.window_pairs(programs, 1, menus=True)
 
     def test_windows_graphics_uses_one_probe_and_checks_its_configuration(self):
         samples = "".join(f"{k} n={n} p50=10 p95=22 p99=30 max=40\n"

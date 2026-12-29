@@ -309,8 +309,8 @@ impl Store {
         path: &Path,
         parts: &[&[u8]],
     ) -> Result<()> {
-        crate::file_save::verify_stage(tmp.as_file_mut(), parts)?;
-        tmp.persist(path)?;
+        let verified = crate::file_save::verify_stage(tmp.as_file_mut(), parts)?;
+        crate::file_save::check_stage_name(tmp, &verified)?.persist(path)?;
         #[cfg(unix)]
         File::open(&self.own)?.sync_all()?;
         Ok(())

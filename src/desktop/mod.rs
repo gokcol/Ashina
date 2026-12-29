@@ -218,11 +218,19 @@ enum RasterPriority {
     Nearby,
 }
 
-// Reserve half the shared cache for full-size pages, thumbnails and the
-// eventual full-resolution replacement. Only the texture changes, never
-// the page layout, hit testing, zoom or the underlying PDF.
+// If the sharp page fits its share, render it once. Keep headroom for
+// thumbnails, and avoid a large upload on every step through a short list.
+// At higher zoom use the smaller preview pool until switching settles.
 fn tab_preview_key(key: RasterKey, size: PageSize, tabs: usize) -> RasterKey {
-    let pixels = CACHE_BUDGET / 2 / tabs.max(1) / std::mem::size_of::<Color32>();
+    let tabs = tabs.max(1);
+    let pixel_bytes = std::mem::size_of::<Color32>();
+    let scale = key.factor();
+    let pixels = (size.width * scale).ceil() * (size.height * scale).ceil();
+    let share = (CACHE_BUDGET * 7 / 8 / tabs).min(8 * 1024 * 1024);
+    if pixels <= (share / pixel_bytes) as f32 {
+        return key;
+    }
+    let pixels = CACHE_BUDGET / 2 / tabs / pixel_bytes;
     let scale = (pixels as f32 / (size.width * size.height)).sqrt();
     RasterKey {
         scale: key.scale.min((scale * 100.).floor().max(1.) as u16),
@@ -332,8 +340,12 @@ impl Tab {
             if self.pending.len() >= 2 {
                 break;
             }
-            // Keep one slot available for a new document view.
-            if priority != RasterPriority::Visible && self.pending.iter().any(|p| p.thumbnail) {
+            // Never put a second full-size speculative page ahead of a new
+            // viewport. A completed request already schedules a repaint.
+            if (priority == RasterPriority::Nearby && !self.pending.is_empty())
+                || (priority == RasterPriority::Thumbnail
+                    && self.pending.iter().any(|p| p.thumbnail))
+            {
                 continue;
             }
             self.request(key);
