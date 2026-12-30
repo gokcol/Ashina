@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use underskrift::{
     CryptoSigner, PdfSigner, SigningOptions,
-    trust::{TrustStore, TrustStoreSet},
+    trust::TrustStoreSet,
     verify::{CryptoValidity, SignatureVerifier},
     visual::{
         Border, SignatureLayout, SignatureRect, TextConfig, TextLine, VisibleSignatureConfig,
@@ -34,9 +34,15 @@ pub use templates::{SignatureDesign, SignatureLanguage, SignatureTemplate};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SignatureEvidence {
+    /// The object ID, rather than the (possibly repeated) display name.
+    pub field_id: lopdf::ObjectId,
+    pub revision_end: Option<usize>,
     pub field: String,
     pub signer: Option<crate::identity::IdentityInfo>,
     pub status: String,
+    /// Unknown algorithms and missing information do not prove tampering.
+    pub verification_incomplete: bool,
+    pub issues: Vec<String>,
     pub crypto_valid: bool,
     pub digest_matches: bool,
     pub byte_range_valid: bool,
@@ -50,6 +56,7 @@ pub struct SignatureEvidence {
     pub revocation: String,
     pub timestamp: Option<String>,
     pub certificate_binding_valid: bool,
+    pub binding_required: bool,
     /// The signer's certificate, for display, export and session trust.
     #[serde(skip)]
     pub signer_der: Option<Vec<u8>>,
@@ -60,61 +67,99 @@ pub fn verify(bytes: &[u8], trusted_cert: Option<&[u8]>) -> Result<Vec<Signature
 }
 /// Verify against several explicitly trusted certificates.
 pub fn verify_trusting(bytes: &[u8], trusted: &[&[u8]]) -> Result<Vec<SignatureEvidence>> {
-    if underskrift::verify::extractor::extract_signatures(bytes)?.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut stores = TrustStoreSet::new();
-    if !trusted.is_empty() {
-        let mut trust = TrustStore::new();
-        for cert in trusted {
-            trust.add_der_certificate(cert)?;
-        }
-        stores = stores.with_sig_store(trust);
-    }
-    let report = SignatureVerifier::new(&stores)
+    use underskrift::{PdfSignError, error::VerifyError};
+    // The personal list contains leaf certificates, never CA anchors. The
+    // platform evaluates its own chains only after the leaf passes policy.
+    let stores = TrustStoreSet::new();
+    let report = match SignatureVerifier::new(&stores)
         .allow_online(false)
-        .verify_pdf(bytes)?;
+        .verify_pdf(bytes)
+    {
+        Ok(report) => report,
+        Err(PdfSignError::Verify(VerifyError::NoSignatures)) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
     Ok(report
         .signatures
-        .iter()
-        .map(|s| {
-            // The operating system's trust: its roots and the user's trust settings.
-            let chain: Vec<Vec<u8>> = s
-                .signer_cert_der
-                .iter()
-                .chain(&s.chain_certs_der)
-                .cloned()
-                .collect();
-            let trusted_by = if s.chain_trusted {
-                Some("your trusted certificates".to_owned())
-            } else if s.signer_cert_der.is_some() && crate::trust::system_trusts(&chain) {
-                crate::trust::system_name().map(str::to_owned)
-            } else {
-                None
-            };
-            (s, trusted_by)
-        })
-        .map(|(s, trusted_by)| SignatureEvidence {
-            field: s.field_name.clone(),
-            signer: s
-                .signer_cert_der
-                .as_deref()
-                .and_then(|der| crate::identity::info(der).ok()),
-            status: format!("{:?}", s.status),
-            crypto_valid: s.cryptographic_validity == CryptoValidity::Valid,
-            digest_matches: s.digest_matches,
-            byte_range_valid: s.integrity_ok,
-            covers_current_file: s.covers_whole_document,
-            trusted: trusted_by.is_some(),
-            trusted_by,
-            certificate_validity: format!("{:?}", s.certificate_validity),
-            claimed_signing_time: s.signing_time.clone(),
-            revocation: "not checked (offline validation)".into(),
-            timestamp: s.timestamp_time.clone(),
-            certificate_binding_valid: s.ess_cert_id_match == Some(true),
-            signer_der: s.signer_cert_der.clone(),
-        })
+        .into_iter()
+        .map(|s| evidence(s, trusted, bytes.len()))
         .collect())
+}
+
+fn evidence(
+    s: underskrift::verify::SignatureVerificationResult,
+    trusted: &[&[u8]],
+    file_len: usize,
+) -> SignatureEvidence {
+    let mut issues = s.issues;
+    // Ashina resolves trust below, outside the generic CMS library.
+    issues.retain(|issue| issue != "no signature trust store configured");
+    let leaf = s.signer_cert_der.as_deref();
+    let crypto_valid = s.cryptographic_validity == CryptoValidity::Valid;
+    let verification_incomplete = matches!(
+        s.cryptographic_validity,
+        CryptoValidity::UnknownAlgorithm(_) | CryptoValidity::NotChecked(_)
+    );
+    let certificate = leaf.map(crate::trust::check_document_signer);
+    let certificate_validity = match &certificate {
+        Some(Ok(())) => "Valid".to_owned(),
+        Some(Err(error)) => {
+            issues.push(error.to_string());
+            error.to_string()
+        }
+        None => "Certificate unavailable".to_owned(),
+    };
+    let trusted_by = if let (Some(der), Some(Ok(()))) = (leaf, certificate) {
+        if trusted.contains(&der) {
+            Some("your trusted certificates".to_owned())
+        } else {
+            crate::trust::system_name()
+                .filter(|_| {
+                    let chain: Vec<_> = std::iter::once(der.to_vec())
+                        .chain(s.chain_certs_der)
+                        .collect();
+                    crate::trust::system_trusts(&chain)
+                })
+                .map(str::to_owned)
+        }
+    } else {
+        None
+    };
+    let status = if !s.integrity_ok {
+        "Invalid"
+    } else if verification_incomplete {
+        "Indeterminate"
+    } else if !crypto_valid || !s.digest_matches {
+        "Invalid"
+    } else if trusted_by.is_some() {
+        "Valid"
+    } else {
+        "ValidButUntrusted"
+    };
+    SignatureEvidence {
+        field_id: s.field_id,
+        revision_end: s.byte_range[2]
+            .checked_add(s.byte_range[3])
+            .filter(|&end| s.integrity_ok && end <= file_len),
+        field: s.field_name,
+        signer: leaf.and_then(|der| crate::identity::info(der).ok()),
+        status: status.into(),
+        verification_incomplete,
+        issues,
+        crypto_valid,
+        digest_matches: s.digest_matches,
+        byte_range_valid: s.integrity_ok,
+        covers_current_file: s.integrity_ok && s.covers_whole_document,
+        trusted: trusted_by.is_some(),
+        trusted_by,
+        certificate_validity,
+        claimed_signing_time: s.signing_time,
+        revocation: "not checked (offline validation)".into(),
+        timestamp: s.timestamp_time,
+        certificate_binding_valid: s.ess_cert_id_match == Some(true),
+        binding_required: s.signature_type == underskrift::verify::SignatureType::Pades,
+        signer_der: s.signer_cert_der,
+    }
 }
 
 pub async fn sign(
@@ -968,7 +1013,7 @@ fn signature_pdf_page(
     }
     let [a, b, c, d, e, f] = (turn * crop).as_coeffs();
     let mut content = format!("q {a} {b} {c} {d} {e} {f} cm\n").into_bytes();
-    content.extend(doc.get_page_content(page));
+    content.extend(doc.get_page_content_with_limit(page, crate::viewer::MAX_FILE_BYTES as usize)?);
     content.extend(b"\nQ\n");
     let contents = doc.add_object(Stream::new(dictionary! {}, content));
     let page = doc.get_dictionary_mut(page)?;

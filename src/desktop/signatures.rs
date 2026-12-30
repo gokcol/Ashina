@@ -24,10 +24,10 @@ pub(super) struct TabSignatures {
     key: Option<(u64, usize)>,
     job: Option<mpsc::Receiver<Overview>>,
     pub views: Option<Overview>,
-    pub selected: Option<String>,
+    pub selected: Option<lopdf::ObjectId>,
     pub panel: bool,
     panel_context: Option<(editing::Mode, editing::Tool, Option<String>)>,
-    certificates: HashSet<String>,
+    certificates: HashSet<lopdf::ObjectId>,
 }
 impl TabSignatures {
     pub(super) fn show_panel(&mut self, open: bool) {
@@ -48,14 +48,16 @@ impl TabSignatures {
 }
 
 /// What a signature check concluded, worst first.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Verdict {
     Invalid,
     Unknown,
     Valid,
 }
 fn verdict(e: &SignatureEvidence) -> Verdict {
-    if !(e.crypto_valid && e.digest_matches && e.byte_range_valid) {
+    if e.verification_incomplete && e.byte_range_valid {
+        Verdict::Unknown
+    } else if !(e.crypto_valid && e.digest_matches && e.byte_range_valid) {
         Verdict::Invalid
     } else if e.trusted && e.covers_current_file {
         Verdict::Valid
@@ -63,6 +65,27 @@ fn verdict(e: &SignatureEvidence) -> Verdict {
         Verdict::Unknown
     }
 }
+fn document_verdict(signed: &[&SignatureView]) -> Option<Verdict> {
+    signed
+        .iter()
+        .map(|v| v.evidence.as_ref().map_or(Verdict::Unknown, verdict))
+        .min()
+}
+
+fn signature_message(evidence: Option<&SignatureEvidence>) -> &str {
+    let Some(e) = evidence else {
+        return "signature could not be verified";
+    };
+    match verdict(e) {
+        Verdict::Valid => "signature is valid",
+        Verdict::Invalid => "signature is invalid",
+        Verdict::Unknown if e.verification_incomplete => "signature could not be verified",
+        Verdict::Unknown if !e.covers_current_file => "changed after signing",
+        Verdict::Unknown if e.certificate_validity != "Valid" => &e.certificate_validity,
+        Verdict::Unknown => "signer not in your trusted certificates",
+    }
+}
+
 fn verdict_style(v: Verdict) -> (Icon, Color32) {
     match v {
         Verdict::Valid => (Icon::Check, theme::success()),
@@ -145,7 +168,7 @@ pub(super) fn page_overlay(
         let response = ui
             .interact(
                 rect,
-                egui::Id::new((tab.id, page, "signature", &v.field.name)),
+                egui::Id::new((tab.id, page, "signature", v.field.id)),
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -157,7 +180,7 @@ pub(super) fn page_overlay(
                 format!("Signature: {}", v.field.name),
             )
         });
-        let selected = tab.signatures.selected.as_deref() == Some(v.field.name.as_str());
+        let selected = tab.signatures.selected == Some(v.field.id);
         if response.hovered() || selected {
             let color = v
                 .evidence
@@ -166,11 +189,11 @@ pub(super) fn page_overlay(
             ui::dashed_rect(ui.painter(), rect.expand(2.), color);
         }
         if response.clicked() {
-            clicked = Some(v.field.name.clone());
+            clicked = Some(v.field.id);
         }
     }
-    if let Some(name) = clicked {
-        tab.signatures.selected = Some(name);
+    if let Some(id) = clicked {
+        tab.signatures.selected = Some(id);
         tab.signatures.show_panel(true);
     }
 }
@@ -338,10 +361,10 @@ impl Viewer {
                     vec![]
                 };
                 let trusted: Vec<&[u8]> = trusted.iter().map(Vec::as_slice).collect();
-                let mut evidence: HashMap<String, SignatureEvidence> = if signed {
+                let mut evidence: HashMap<lopdf::ObjectId, SignatureEvidence> = if signed {
                     signing::verify_trusting(&effective, &trusted)?
                         .into_iter()
-                        .map(|e| (e.field.clone(), e))
+                        .map(|e| (e.field_id, e))
                         .collect()
                 } else {
                     HashMap::new()
@@ -356,16 +379,23 @@ impl Viewer {
                     .into_iter()
                     .filter(|field| field.signed)
                     .map(|field| {
-                        let end = signature_edit::signed_revision(&effective, &field.name)
-                            .map_or(usize::MAX, |bytes| bytes.len());
+                        let evidence = evidence.remove(&field.id);
+                        let end = evidence
+                            .as_ref()
+                            .and_then(|e| e.revision_end)
+                            .unwrap_or(usize::MAX);
                         let view = SignatureView {
-                            evidence: evidence.remove(&field.name),
+                            evidence,
                             field,
                             revision: 0,
                         };
                         (end, view)
                     })
                     .collect();
+                anyhow::ensure!(
+                    evidence.is_empty(),
+                    "Could not associate every signature with its field"
+                );
                 views.sort_by_key(|(end, _)| *end);
                 let mut revision = 0;
                 let mut views: Vec<_> = views
@@ -384,6 +414,7 @@ impl Viewer {
                         && rect[1] < rect[3])
                         .then_some(SignatureView {
                             field: SignatureField {
+                                id: field.id,
                                 name: field.name,
                                 caption: field.signature_caption,
                                 page: Some(page),
@@ -413,13 +444,7 @@ impl Viewer {
         }
         let unlocked = tab.signed_original.is_some();
         let signed = tab.signatures.signed();
-        let worst = signed
-            .iter()
-            .filter_map(|v| v.evidence.as_ref())
-            .map(verdict)
-            .fold(None, |a: Option<Verdict>, v| {
-                Some(a.map_or(v, |a| if v < a { v } else { a }))
-            });
+        let worst = document_verdict(&signed);
         let (icon, color) = worst.map_or((Icon::Shield, theme::muted()), verdict_style);
         let message = match (&tab.signatures.views, signed.as_slice()) {
             (None, _) => "Checking signatures…".to_owned(),
@@ -428,18 +453,7 @@ impl Viewer {
             (Some(Ok(_)), [one]) => format!(
                 "Signed by {} · {}",
                 signer_name(one),
-                match worst {
-                    Some(Verdict::Valid) => "signature is valid",
-                    Some(Verdict::Invalid) => "signature is invalid",
-                    _ if one
-                        .evidence
-                        .as_ref()
-                        .is_some_and(|e| !e.covers_current_file) =>
-                    {
-                        "changed after signing"
-                    }
-                    _ => "signer not in your trusted certificates",
-                }
+                signature_message(one.evidence.as_ref()),
             ),
             (Some(Ok(_)), many) => format!(
                 "{} signatures · {}",
@@ -576,7 +590,7 @@ impl Viewer {
                         ui::callout(ui, ui::Tone::Info, "This document has no applied signatures.");
                     }
                     for v in views {
-                        let open = state.selected.as_deref() == Some(v.field.name.as_str());
+                        let open = state.selected == Some(v.field.id);
                         let (icon, color) = v
                             .evidence
                             .as_ref()
@@ -608,7 +622,7 @@ impl Viewer {
                                     })
                                     .inner;
                                 if header.clicked() {
-                                    state.selected = if open { None } else { Some(v.field.name.clone()) };
+                                    state.selected = if open { None } else { Some(v.field.id) };
                                     if let Some(page) = v.field.page {
                                         jump = Some(page);
                                     }
@@ -632,15 +646,18 @@ impl Viewer {
                                     .color(color),
                                 );
                                 let integrity = if verdict == Verdict::Invalid {
-                                    "The signed content was altered, or the signature is damaged."
+                                    "The signature failed its integrity checks."
+                                } else if e.verification_incomplete {
+                                    "Ashina could not verify this signature."
                                 } else if e.covers_current_file {
                                     "This document has not been modified since this signature was applied."
                                 } else {
                                     "The document was changed after this signature was applied. View the signed version to see exactly what was signed."
                                 };
                                 let identity = match &e.trusted_by {
-                                    Some(by) => format!("The signer's identity is trusted: {by} vouches for this certificate."),
-                                    None => "The signer's identity is unknown because the certificate is not in your trusted certificates.".to_owned(),
+                                    Some(by) => format!("Certificate trusted by {by}."),
+                                    None if e.certificate_validity != "Valid" => e.certificate_validity.clone(),
+                                    None => "The signing certificate is not trusted.".to_owned(),
                                 };
                                 let time = if e.timestamp.is_some() {
                                     "The signer’s clock supplies the signing time. A separate embedded timestamp has not been independently checked."
@@ -654,8 +671,13 @@ impl Viewer {
                                     });
                                 }
                                 ui.add_space(2.);
+                                for issue in &e.issues {
+                                    if *issue != e.certificate_validity {
+                                        ui.add(egui::Label::new(RichText::new(issue).small().color(theme::muted())).wrap());
+                                    }
+                                }
                                 ui::caption(ui, "Signature details");
-                                egui::Grid::new((&v.field.name, "signature_grid"))
+                                egui::Grid::new((v.field.id, "signature_grid"))
                                     .num_columns(2)
                                     .spacing(vec2(10., 5.))
                                     .show(ui, |ui| {
@@ -691,7 +713,7 @@ impl Viewer {
                                         }
                                         ui.end_row();
                                     });
-                                if state.certificates.contains(&v.field.name)
+                                if state.certificates.contains(&v.field.id)
                                     && let Some(s) = &e.signer
                                 {
                                     ui::section(ui, "Certificate", |ui| {
@@ -714,7 +736,8 @@ impl Viewer {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(4., 4.);
                                     if let Some(der) = &e.signer_der {
-                                        if !e.trusted
+                                        if !e.trusted && e.certificate_validity == "Valid"
+                                            && e.crypto_valid && e.digest_matches && e.byte_range_valid
                                             && ui
                                                 .add(ActionButton::new(Icon::Shield, "Add to trusted certificates"))
                                                 .on_hover_text("Trust this signer's certificate in Ashina from now on; manage the list in Digital IDs → Trusted")
@@ -722,15 +745,15 @@ impl Viewer {
                                         {
                                             trust = Some(der.clone());
                                         }
-                                        let showing = state.certificates.contains(&v.field.name);
+                                        let showing = state.certificates.contains(&v.field.id);
                                         if ui
                                             .add(ActionButton::new(Icon::Document, if showing { "Hide certificate" } else { "Show certificate" }))
                                             .clicked()
                                         {
                                             if showing {
-                                                state.certificates.remove(&v.field.name);
+                                                state.certificates.remove(&v.field.id);
                                             } else {
-                                                state.certificates.insert(v.field.name.clone());
+                                                state.certificates.insert(v.field.id);
                                             }
                                         }
                                         if ui.add(ActionButton::new(Icon::Export, "Export certificate…")).clicked() {
@@ -1045,8 +1068,9 @@ mod tests {
         for _ in 0..3 {
             frame(&mut app, vec![]);
         }
+        let field_id = app.tabs[0].signatures.signed()[0].field.id;
         let target = ctx
-            .read_response(egui::Id::new((tab_id, 0_usize, "signature", "Approval")))
+            .read_response(egui::Id::new((tab_id, 0_usize, "signature", field_id)))
             .expect("the signed field is clickable")
             .rect
             .center();
@@ -1065,7 +1089,7 @@ mod tests {
             );
         }
         assert!(app.tabs[0].signatures.panel);
-        assert_eq!(app.tabs[0].signatures.selected.as_deref(), Some("Approval"));
+        assert_eq!(app.tabs[0].signatures.selected, Some(field_id));
         assert!(app.signature_panel_open());
         frame(&mut app, vec![]);
 
@@ -1180,6 +1204,50 @@ mod tests {
         app.editor_undo(true);
         until(&mut app, &|a| a.tabs[0].signatures.no_active_signatures());
         app.tabs[0].assert_canvas_anchor(anchor);
+    }
+
+    #[test]
+    fn incomplete_checks_never_disappear_from_the_document_verdict() {
+        let bytes = include_bytes!("../../tests/signature_verification/nested-rsa.pdf");
+        let mut field = signature_edit::signature_fields(bytes).unwrap().remove(0);
+        let der = signing::verify(bytes, None)
+            .unwrap()
+            .remove(0)
+            .signer_der
+            .unwrap();
+        let evidence = signing::verify(bytes, Some(&der)).unwrap().remove(0);
+        let valid = SignatureView {
+            field: field.clone(),
+            evidence: Some(evidence.clone()),
+            revision: 1,
+        };
+        assert_eq!(document_verdict(&[&valid]), Some(Verdict::Valid));
+        field.id = (field.id.0 + 1, 0);
+        let missing = SignatureView {
+            field,
+            evidence: None,
+            revision: 2,
+        };
+        assert_eq!(
+            document_verdict(&[&valid, &missing]),
+            Some(Verdict::Unknown)
+        );
+        assert_eq!(signature_message(None), "signature could not be verified");
+        let mut unavailable = evidence.clone();
+        unavailable.verification_incomplete = true;
+        unavailable.crypto_valid = false;
+        unavailable.digest_matches = false;
+        assert_eq!(verdict(&unavailable), Verdict::Unknown);
+        assert_eq!(
+            signature_message(Some(&unavailable)),
+            "signature could not be verified"
+        );
+        unavailable.byte_range_valid = false;
+        assert_eq!(verdict(&unavailable), Verdict::Invalid);
+        let mut expired = evidence;
+        expired.trusted = false;
+        expired.certificate_validity = "Certificate has expired".into();
+        assert_eq!(signature_message(Some(&expired)), "Certificate has expired");
     }
 
     #[test]

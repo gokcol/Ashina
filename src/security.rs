@@ -20,7 +20,10 @@ pub struct Protection(Arc<Policy>);
 
 enum Policy {
     New(zeroize::Zeroizing<String>),
-    Existing(Box<EncryptionState>),
+    Existing {
+        state: Box<EncryptionState>,
+        recovery: bool,
+    },
     // Do not expose the decrypted source through save, export or a normal editing session.
     Restricted {
         original: Arc<[u8]>,
@@ -67,6 +70,10 @@ impl Protection {
     pub fn new(password: zeroize::Zeroizing<String>) -> Self {
         Self(Arc::new(Policy::New(password)))
     }
+    pub fn same_policy(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn restricted(&self) -> bool {
         matches!(self.0.as_ref(), Policy::Restricted { .. })
     }
@@ -88,6 +95,16 @@ impl Protection {
         Ok(crate::sanitize::prepare(clear, options, |_, _| true)?.0)
     }
 
+    /// Recovery must never downgrade a protected document or leave readable
+    /// metadata on disk. A permission password alone does not protect a copy.
+    pub fn supports_recovery(&self) -> bool {
+        match self.0.as_ref() {
+            Policy::New(password) => !password.is_empty(),
+            Policy::Existing { recovery, .. } => *recovery,
+            Policy::Restricted { .. } => false,
+        }
+    }
+
     pub fn save(&self, bytes: &[u8]) -> Result<Vec<u8>> {
         match self.0.as_ref() {
             Policy::New(password) => protect(bytes, password),
@@ -98,7 +115,7 @@ impl Protection {
                 );
                 Ok(original.to_vec())
             }
-            Policy::Existing(state) => {
+            Policy::Existing { state, .. } => {
                 let mut doc = document_to_protect(bytes)?;
                 if state.revision() <= 4 {
                     fresh_id(&mut doc);
@@ -134,6 +151,8 @@ pub fn open(bytes: Arc<[u8]>, password: &str) -> Result<Opened> {
     let locked = Document::load_mem(&bytes)?;
     ensure!(locked.is_encrypted(), "Expected a password-protected PDF.");
     let owner = !password.is_empty() && locked.authenticate_owner_password(password).is_ok();
+    let requires_password =
+        !password.is_empty() && (!owner || locked.authenticate_user_password("").is_err());
     drop(locked);
     let mut doc =
         Document::load_mem_with_options(&bytes, lopdf::LoadOptions::with_password(password))
@@ -175,7 +194,14 @@ pub fn open(bytes: Arc<[u8]>, password: &str) -> Result<Opened> {
             print,
         }
     } else {
-        Policy::Existing(Box::new(state))
+        let recovery = requires_password
+            && state.encrypt_metadata()
+            && matches!(state.get_string_filter().method(), b"AESV2" | b"AESV3")
+            && matches!(state.get_stream_filter().method(), b"AESV2" | b"AESV3");
+        Policy::Existing {
+            state: Box::new(state),
+            recovery,
+        }
     };
     Ok(Opened {
         clear,
@@ -242,10 +268,66 @@ pub fn protect(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
 fn encrypt(mut doc: Document, state: &EncryptionState) -> Result<Vec<u8>> {
     doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
     doc.prune_objects();
+    let pages = doc.get_pages();
+    ensure!(
+        !pages.is_empty(),
+        "The protected PDF would have no readable pages."
+    );
+    let file_id = doc
+        .trailer
+        .get(b"ID")?
+        .as_array()?
+        .first()
+        .context("Missing document identifier")?
+        .as_str()?
+        .to_vec();
+    let objects = doc
+        .objects
+        .values()
+        .filter(|obj| !matches!(obj.type_name(), Ok(b"ObjStm" | b"XRef" | b"Linearized")))
+        .count();
     doc.encrypt(state).context("Could not protect the PDF")?;
     doc.trailer.remove(b"Prev");
     doc.trailer.remove(b"XRefStm");
     let mut out = vec![];
     doc.save_to(&mut out)?;
+    drop(doc);
+    Document::verify_encrypted_save(&out, state, &pages, objects, &file_id)
+        .context("The protected copy could not be verified. The original was left unchanged")?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_save_reopens_and_detects_incomplete_or_mismatched_output() -> Result<()> {
+        let clear = crate::convert::blank(220., 310.)?;
+        let password = "test-only-secret";
+        let bytes = protect(&clear, password)?;
+        let opened = open(bytes.clone().into(), password)?;
+        let protection = opened.protection();
+        assert!(protection.supports_recovery());
+        let next = protection.save(&clear)?;
+        assert!(open(next.clone().into(), "incorrect").is_err());
+        assert!(open(next.clone().into(), password).is_ok());
+        let Policy::Existing { state, .. } = protection.0.as_ref() else {
+            unreachable!()
+        };
+        let doc =
+            Document::load_mem_with_options(&next, lopdf::LoadOptions::with_password(password))?;
+        let id = doc.trailer.get(b"ID")?.as_array()?[0].as_str()?;
+        let count = doc.objects.len();
+        let pages = doc.get_pages();
+        Document::verify_encrypted_save(&next, state, &pages, count, id)?;
+        assert!(Document::verify_encrypted_save(&clear, state, &pages, count, id).is_err());
+        assert!(Document::verify_encrypted_save(&next[..10], state, &pages, count, id).is_err());
+        assert!(Document::verify_encrypted_save(&next, state, &pages, count + 1, id).is_err());
+        assert!(
+            Document::verify_encrypted_save(&next, state, &BTreeMap::new(), count, id).is_err()
+        );
+        assert!(Document::verify_encrypted_save(&next, state, &pages, count, b"wrong id").is_err());
+        Ok(())
+    }
 }

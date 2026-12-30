@@ -4877,7 +4877,7 @@ impl Viewer {
             let wake = ctx.clone();
             self.editor.asset_busy = true;
             std::thread::spawn(move || {
-                let result = (|| -> anyhow::Result<_> {
+                let result = background_result(|| -> anyhow::Result<_> {
                     if path
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
@@ -4898,7 +4898,7 @@ impl Viewer {
                         ));
                     }
                     Asset::from_image(&path)
-                })()
+                })
                 .map(|mut asset| {
                     asset.stamp = stamp;
                     if let Some(target) = target {

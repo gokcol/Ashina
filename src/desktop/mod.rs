@@ -432,6 +432,23 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
         .inner
 }
 
+struct SaveFailure {
+    message: String,
+    /// An in-place rename reached disk but couldn't be confirmed. Retain
+    /// the new conflict check only when the password policy is unchanged.
+    replaced: Option<(u64, Option<mypdf_milestone0::file_save::Fingerprint>)>,
+}
+
+impl SaveFailure {
+    fn describe(error: anyhow::Error) -> String {
+        if error.is::<mypdf_milestone0::file_save::DirectorySyncFailed>() {
+            format!("Save unconfirmed. {error:#}")
+        } else {
+            format!("Could not save: {error:#}. Existing files are preserved.")
+        }
+    }
+}
+
 pub struct Viewer {
     software_renderer: bool,
     productivity: productivity::State,
@@ -489,8 +506,8 @@ pub struct Viewer {
     file_insert: insert_files::State,
     ocr_draft: Option<recognize::Draft>,
     ocr_error: Option<String>,
-    save_events: mpsc::Receiver<Result<save::Completed, String>>,
-    save_tx: mpsc::Sender<Result<save::Completed, String>>,
+    save_events: mpsc::Receiver<Result<save::Completed, SaveFailure>>,
+    save_tx: mpsc::Sender<Result<save::Completed, SaveFailure>>,
     close_intent: Option<Option<u64>>,
     close_after_save: Option<Option<u64>>,
     exit_approved: bool,
@@ -614,6 +631,7 @@ impl Viewer {
             navigation_editor: None,
             translation: translation::State::new(),
         };
+        app.home.pause_previews = app.workspace.interrupted;
         app.workspace.restore_panels(&cc.egui_ctx);
         app.restore_tab_groups();
         if paths.is_empty() {
@@ -875,6 +893,7 @@ impl Viewer {
             .map(|s| s.annotations.clone())
             .unwrap_or_default();
         let signed_original = tab.signed_original.clone();
+        let changing_protection = change.is_some();
         let (name, protection) = match change {
             Some((name, new_policy)) => (Some(name), new_policy),
             None => (None, tab.protection.clone()),
@@ -941,19 +960,21 @@ impl Viewer {
         let tx = self.save_tx.clone();
         let wake = ctx.clone();
         std::thread::spawn(move || {
+            use mypdf_milestone0::file_save;
+            let mut replaced = None;
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<_> {
                     // Save As can target another file which the native picker has
                     // confirmed for replacement. Snapshot it before export.
-                    let expected = if baseline.is_some()
+                    let in_place = baseline.is_some()
                         && (destination == current_path
                             || destination
                                 .canonicalize()
-                                .is_ok_and(|path| path == current_path))
-                    {
+                                .is_ok_and(|path| path == current_path));
+                    let expected = if in_place {
                         baseline
                     } else {
-                        mypdf_milestone0::file_save::existing(&destination)?
+                        file_save::existing(&destination)?
                     };
                     let bytes = if revision == 0 {
                         std::borrow::Cow::Borrowed(bytes.as_ref())
@@ -977,8 +998,14 @@ impl Viewer {
                         Some(policy) => std::borrow::Cow::Owned(policy.save(&bytes)?),
                         None => bytes,
                     };
-                    let fingerprint =
-                        mypdf_milestone0::file_save::write(&destination, &bytes, expected)?;
+                    let fingerprint = file_save::write(&destination, &bytes, expected)
+                        .inspect_err(|error| {
+                            if in_place && error.is::<file_save::DirectorySyncFailed>() {
+                                let retry =
+                                    (!changing_protection).then(|| file_save::fingerprint(&bytes));
+                                replaced = Some((tab_id, retry));
+                            }
+                        })?;
                     Ok(save::Completed {
                         protection,
                         path: destination,
@@ -990,11 +1017,8 @@ impl Viewer {
                 .map_err(|_| {
                     "Could not finish saving this PDF. Your edits are still open.".to_owned()
                 })
-                .and_then(|result| {
-                    result.map_err(|e| {
-                        format!("Could not save: {e:#}. Existing files are preserved.")
-                    })
-                });
+                .and_then(|result| result.map_err(SaveFailure::describe))
+                .map_err(|message| SaveFailure { message, replaced });
             let _ = tx.send(result);
             wake.request_repaint();
         });
@@ -1456,7 +1480,15 @@ impl Viewer {
                         tab.capabilities = Some(capabilities);
                         tab.editing_warning = editing_warning;
                         tab.signed = signed;
-                        if self.recovery.loaded(tab.id) {
+                        if self.recovery.restoring(tab.id)
+                            && !tab
+                                .session
+                                .as_ref()
+                                .is_some_and(|s| s.editable && s.dirty())
+                        {
+                            self.recovery
+                                .failed(tab.id, "The copy could not be opened for editing.");
+                        } else if self.recovery.loaded(tab.id) {
                             self.status =
                                 Some(("Recovered your changes • Save when ready".into(), false));
                         }
@@ -1563,7 +1595,17 @@ impl Viewer {
                 Err(e) => {
                     self.close_after_save = None;
                     self.save_batch = None;
-                    (e, true)
+                    if let Some((id, baseline)) = e.replaced
+                        && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
+                    {
+                        // Undoing to the old baseline no longer matches disk.
+                        // Keep recovery. A password change needs Save As again.
+                        tab.disk_fingerprint = baseline;
+                        if let Some(session) = &mut tab.session {
+                            session.mark_unsaved();
+                        }
+                    }
+                    (e.message, true)
                 }
             });
             // The batch dialog processes this frame's Cancel, X and Escape
@@ -2240,11 +2282,16 @@ impl Viewer {
                             pill(ui, "Read-only", theme::muted()).on_hover_text(warning);
                         }
                         if let Some(policy) = &tab.protection {
-                            pill(ui, "Protected", theme::accent()).on_hover_text(if policy.restricted() {
-                                "Read-only. Save As keeps the original protected file unchanged."
+                            if !policy.restricted() && !policy.supports_recovery() {
+                                pill(ui, "Recovery off • Save manually", theme::accent())
+                                    .on_hover_text("Ashina can’t safely autosave this protected PDF. Save regularly to keep your changes.");
                             } else {
-                                "Saving preserves this PDF's protection."
-                            });
+                                pill(ui, "Protected", theme::accent()).on_hover_text(if policy.restricted() {
+                                    "Read-only. Save As keeps the original protected file unchanged."
+                                } else {
+                                    "Saved files and recovery copies keep this PDF’s protection."
+                                });
+                            }
                         }
                     }
                     if let Some(e) = self.recovery.issue(self.tabs.get(self.active).map(|t| t.id)) {
@@ -2868,7 +2915,36 @@ impl Viewer {
     }
 }
 
+// Always return the worker's completion event, even when a PDF or an
+// artwork decoder panics. Otherwise the editor stays busy indefinitely.
+fn background_result<T>(job: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|_| {
+        Err(anyhow::anyhow!(
+            "Processing stopped unexpectedly. Please try again."
+        ))
+    })
+}
+
+#[test]
+fn worker_panics_become_normal_completion_errors() {
+    assert!(background_result::<()>(|| panic!("worker test")).is_err());
+    assert!(background_result::<()>(|| anyhow::bail!("failure")).is_err());
+    assert_eq!(background_result(|| Ok(42)).unwrap(), 42);
+}
+
 impl eframe::App for Viewer {
+    fn on_exit(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        if self.exit_approved {
+            for tab in &self.tabs {
+                self.recovery.clear(tab.id);
+            }
+        }
+        self.workspace.finish_launch();
+    }
+
     #[cfg(windows)]
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         if self.software_renderer {
@@ -2884,6 +2960,11 @@ impl eframe::App for Viewer {
         self.voice_tick(ctx);
         theme::sync(ctx.theme());
         touch_tools::observe(ctx);
+        // An approval applies to the close we just requested. If the updater
+        // or OS leaves us running, any later quit must prompt again.
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            self.exit_approved = false;
+        }
         self.tick += 1;
         #[cfg(target_os = "macos")]
         if let Some(menu) = self._native_menu.as_mut() {
@@ -3098,13 +3179,7 @@ impl eframe::App for Viewer {
         self.redaction_dialogs(ctx);
         self.signature_dialogs(ctx);
         self.close_dialog(ctx);
-        if self.exit_approved {
-            for tab in &self.tabs {
-                self.recovery.clear(tab.id);
-            }
-        } else {
-            self.recovery_tick(ctx);
-        }
+        self.recovery_tick(ctx);
         self.recovery_window(ctx);
         if self.accessible_text {
             let window = ui::window(ctx, "Accessible page text")
@@ -3366,6 +3441,63 @@ mod tests {
             frame(app, ctx, vec![]);
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn unconfirmed_replacement_keeps_recovery_and_allows_a_checked_retry() {
+        use mypdf_milestone0::{annotations, convert, file_save};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("working.pdf");
+        let original = convert::blank(400., 600.).unwrap();
+        let before = file_save::write(&path, &original, None).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            vec![path.clone()],
+        );
+        until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+        let id = app.tabs[0].id;
+        let session = app.tabs[0].session.as_mut().unwrap();
+        session
+            .commit(vec![annotations::Annotation::new(
+                0,
+                [20., 20., 60., 60.],
+                annotations::Kind::Rectangle,
+                Default::default(),
+            )])
+            .unwrap();
+        let edited = session.snapshot_bytes().unwrap();
+        let published = file_save::write(&path, &edited, Some(before)).unwrap();
+        assert_ne!(before, published);
+        app.recovery_tick(&ctx);
+        app.saving_tab = Some(id);
+        app.close_after_save = Some(Some(id));
+        let error = anyhow::anyhow!("simulated failure").context(file_save::DirectorySyncFailed);
+        app.save_tx
+            .send(Err(SaveFailure {
+                message: SaveFailure::describe(error),
+                replaced: Some((id, Some(published))),
+            }))
+            .unwrap();
+        app.events(&ctx);
+        let (message, failed) = app.status.as_ref().unwrap();
+        assert!(*failed && message.contains("Save As") && !message.contains("preserved"));
+        assert!(app.close_after_save.is_none() && app.recovery_tracks(id));
+        let tab = &mut app.tabs[0];
+        assert_eq!(tab.disk_fingerprint, Some(published));
+        let session = tab.session.as_mut().unwrap();
+        assert!(session.dirty());
+        session.undo();
+        assert!(session.dirty(), "the original might no longer be on disk");
+        app.action("save", &ctx);
+        until(&mut app, &ctx, |a| a.saving_tab.is_none());
+        assert!(
+            !app.tabs[0].session.as_ref().unwrap().dirty(),
+            "{:?}",
+            app.status
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!app.recovery_tracks(id));
     }
 
     #[test]

@@ -3,6 +3,7 @@ use super::*;
 use mypdf_milestone0::{
     annotations,
     recovery::{Entry, Store},
+    security::Protection,
 };
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ enum Command {
         annotations: Vec<annotations::Annotation>,
         /// The signed file that edits of an unlocked signed PDF are appended to.
         original: Option<Arc<[u8]>>,
+        protection: Option<Protection>,
     },
     Clear(u64),
     Shown(Vec<Entry>),
@@ -87,6 +89,10 @@ struct Preview<T> {
 
 impl Preview<egui::ColorImage> {
     fn render(bytes: Vec<u8>, page: usize) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !lopdf::Document::load_mem(&bytes)?.is_encrypted(),
+            "Restore this copy and enter its password to view it."
+        );
         let length = bytes.len();
         let (image, pages) = home::preview_page(bytes, page)?;
         Ok(Self {
@@ -105,7 +111,14 @@ struct RestoredPdf {
 impl RestoredPdf {
     fn prepare(bytes: Vec<u8>) -> anyhow::Result<Self> {
         let doc = lopdf::Document::load_mem(&bytes)?;
-        anyhow::ensure!(!doc.is_encrypted(), "Encrypted recovery PDF");
+        if doc.is_encrypted() {
+            // Opening via Worker::from_bytes prompts for the original password.
+            // Do not acknowledge restoration until that worker actually loads it.
+            return Ok(Self {
+                bytes,
+                signed: false,
+            });
+        }
         let caps = annotations::inspect(&doc);
         let signed = caps.signed || caps.certified;
         if signed {
@@ -169,6 +182,8 @@ impl Tracking {
 }
 
 pub(super) struct Recovery {
+    #[cfg(test)]
+    temporary: tempfile::TempDir,
     tx: mpsc::Sender<Command>,
     rx: mpsc::Receiver<Event>,
     tracking: HashMap<u64, Tracking>,
@@ -203,13 +218,13 @@ impl Recovery {
         let (tx, commands) = mpsc::channel();
         let (events, rx) = mpsc::channel();
         let wake = ctx.clone();
+        #[cfg(test)]
+        let temporary = tempfile::tempdir().unwrap();
+        #[cfg(test)]
+        let root = temporary.path().join("recovery");
+        #[cfg(not(test))]
+        let root = mypdf_milestone0::assets::data_directory().join("recovery");
         std::thread::spawn(move || {
-            #[cfg(test)]
-            let temporary = tempfile::tempdir().unwrap();
-            #[cfg(test)]
-            let root = temporary.path().join("recovery");
-            #[cfg(not(test))]
-            let root = mypdf_milestone0::assets::data_directory().join("recovery");
             let mut store = match Store::new(&root) {
                 Ok(s) => s,
                 Err(e) => {
@@ -248,6 +263,7 @@ impl Recovery {
                         source,
                         annotations,
                         original,
+                        protection,
                     } => {
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                             || -> anyhow::Result<()> {
@@ -263,6 +279,13 @@ impl Recovery {
                                             &original, &bytes,
                                         )?,
                                     );
+                                }
+                                if let Some(protection) = protection {
+                                    anyhow::ensure!(
+                                        protection.supports_recovery(),
+                                        "Save manually to preserve this PDF’s protection."
+                                    );
+                                    bytes = Cow::Owned(protection.save(&bytes)?);
                                 }
                                 store.write(id, path, revision, page, &bytes)
                             },
@@ -316,6 +339,8 @@ impl Recovery {
             }
         });
         Self {
+            #[cfg(test)]
+            temporary,
             tx,
             rx,
             tracking: HashMap::new(),
@@ -378,20 +403,31 @@ impl Recovery {
         }
     }
     pub fn clear(&mut self, id: u64) {
-        if self.pending.remove(&id).is_some() {
-            self.busy = false;
-        }
+        self.pending.remove(&id);
         self.tracking.remove(&id);
         let _ = self.tx.send(Command::Clear(id));
         if let Some(entry) = self.origins.remove(&id) {
             let _ = self.tx.send(Command::Remove(entry));
         }
     }
+    pub(super) fn protection_changed(&mut self, id: u64, dirty: Option<u64>) {
+        // A pending write uses the old protection. Clear it on the same
+        // serial worker before taking a snapshot with the new policy.
+        self.clear(id);
+        if let Some(revision) = dirty {
+            let now = Instant::now();
+            let mut tracking = Tracking::new(revision, now);
+            tracking.deadline = now;
+            self.tracking.insert(id, tracking);
+        }
+    }
+    pub(super) fn restoring(&self, id: u64) -> bool {
+        self.pending.contains_key(&id)
+    }
     pub(super) fn loaded(&mut self, id: u64) -> bool {
         let Some(entry) = self.pending.remove(&id) else {
             return false;
         };
-        self.busy = false;
         self.error = None;
         self.remove_error = None;
         self.entries.retain(|e| e.file != entry.file);
@@ -402,7 +438,6 @@ impl Recovery {
     }
     pub(super) fn failed(&mut self, id: u64, error: &str) {
         if self.pending.remove(&id).is_some() {
-            self.busy = false;
             self.error = Some(format!(
                 "Could not restore: {error}. The recovery copy was retained; you can retry."
             ));
@@ -546,7 +581,6 @@ impl Viewer {
                                     tab.signed_original = tab.bytes.clone();
                                 }
                                 self.recovery.pending.insert(tab.id, entry);
-                                self.recovery.busy = true;
                             }
                             // Loading is asynchronous. Keep the recovery entry
                             // until the renderer confirms that the tab opened.
@@ -574,7 +608,11 @@ impl Viewer {
                 continue;
             }
             clean.remove(&tab.id);
-            if tab.protection.is_some() {
+            if tab
+                .protection
+                .as_ref()
+                .is_some_and(|p| !p.supports_recovery())
+            {
                 continue;
             }
             let tracking = self
@@ -604,7 +642,12 @@ impl Viewer {
                 .tx
                 .send(Command::Write {
                     id: tab.id,
-                    path: tab.path.clone(),
+                    path: if tab.protection.is_some() {
+                        PathBuf::from("Protected document.pdf")
+                    } else {
+                        tab.path.clone()
+                    },
+                    protection: tab.protection.clone(),
                     revision: s.revision(),
                     page: tab.page,
                     source: s.source.clone(),
@@ -623,7 +666,12 @@ impl Viewer {
         }
     }
     pub(super) fn recovery_window(&mut self, ctx: &egui::Context) {
-        if !self.recovery.open {
+        if !self.recovery.open
+            || self
+                .tabs
+                .get(self.active)
+                .is_some_and(|tab| tab.locked.is_some())
+        {
             return;
         }
         let mut open = true;
@@ -709,7 +757,7 @@ impl Viewer {
                                             });
                                             return;
                                         }
-                                        ui.add_enabled_ui(!self.recovery.busy && self.recovery.removing.is_none(), |ui| {
+                                        ui.add_enabled_ui(!self.recovery.busy && self.recovery.pending.is_empty() && self.recovery.removing.is_none(), |ui| {
                                             ui.horizontal_wrapped(|ui| {
                                                 if ui
                                                     .add(
@@ -1082,7 +1130,7 @@ mod tests {
             1,
             "keep copy listed until loading succeeds"
         );
-        assert!(app.recovery.busy);
+        assert!(!app.recovery.busy && app.recovery.restoring(app.tabs[0].id));
         let deadline = Instant::now() + Duration::from_secs(15);
         while app.tabs[0].session.is_none() {
             app.events(&ctx);
@@ -1327,6 +1375,148 @@ mod tests {
         events.send(Event::Written(b, 0, Ok(()))).unwrap();
         app.recovery_tick(&ctx);
         assert!(app.recovery.issue(None).is_none());
+    }
+
+    #[test]
+    fn protected_edits_recover_only_after_unlock_and_can_be_cancelled() {
+        use mypdf_milestone0::security;
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        let until = |app: &mut Viewer, ready: &dyn Fn(&Viewer) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(25);
+            while !ready(app) {
+                app.events(&ctx);
+                app.recovery_tick(&ctx);
+                assert!(Instant::now() < deadline, "{:?}", app.recovery.issue(None));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut app, &|a| a.tabs[0].session.is_some());
+        let password = "test-recovery-password";
+        let tab = &mut app.tabs[0];
+        let id = tab.id;
+        tab.path = "private-name.pdf".into();
+        tab.protection = Some(Protection::new(zeroize::Zeroizing::new(
+            password.to_owned(),
+        )));
+        tab.session
+            .as_mut()
+            .unwrap()
+            .commit(vec![annotations::Annotation::new(
+                0,
+                [50., 90., 200., 140.],
+                annotations::Kind::Text {
+                    text: "confidential edit".into(),
+                },
+                Default::default(),
+            )])
+            .unwrap();
+        app.recovery_tick(&ctx);
+        app.recovery.tracking.get_mut(&id).unwrap().changed =
+            Instant::now() - Duration::from_secs(6);
+        until(&mut app, &|a| a.recovery.tracking[&id].written.is_some());
+        let root = app.recovery.temporary.path().join("recovery");
+        let (done, stopped) = mpsc::channel();
+        app.recovery.tx.send(Command::Shutdown(done)).unwrap();
+        stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut store = Store::new(&root).unwrap();
+        let entry = store.scan().unwrap().0.remove(0);
+        let raw = std::fs::read(&entry.file).unwrap();
+        for secret in ["private-name", "confidential edit", password] {
+            assert!(!raw.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+        let bytes = store.read(&entry).unwrap();
+        assert!(security::unlock(&bytes, "").is_err());
+        assert!(Preview::render(bytes.clone(), 0).is_err());
+        assert_eq!(
+            annotations::load(
+                &lopdf::Document::load_mem(&security::unlock(&bytes, password).unwrap()).unwrap()
+            )
+            .len(),
+            1
+        );
+        let (tx, rx) = mpsc::channel();
+        app.recovery.rx = rx;
+        for cancel in [true, false] {
+            tx.send(Event::Restored(
+                entry.clone(),
+                Ok(RestoredPdf::prepare(bytes.clone()).unwrap()),
+            ))
+            .unwrap();
+            until(&mut app, &|a| {
+                a.tabs.len() == 2 && a.tabs[1].locked.is_some()
+            });
+            assert!(app.tabs[1].session.is_none() && entry.file.exists());
+            assert!(
+                !app.recovery.busy,
+                "a password prompt must not block other autosaves"
+            );
+            if cancel {
+                app.close(1);
+                assert!(!app.recovery.busy && app.recovery.entries.len() == 1);
+            } else {
+                let locked = app.tabs[1].locked.as_mut().unwrap();
+                locked.submit(&ctx, zeroize::Zeroizing::new(password.to_owned()));
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while app.tabs[1].session.is_none() {
+                    let _ = ctx.run(Default::default(), |ctx| app.password_prompt(ctx));
+                    app.events(&ctx);
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let tab = &app.tabs[1];
+                let s = tab.session.as_ref().unwrap();
+                assert!(tab.protection.is_some() && s.dirty() && !tab.has_destination);
+                assert_eq!(s.annotations.len(), 1);
+                assert!(app.recovery.origins.contains_key(&tab.id));
+            }
+        }
+    }
+
+    #[test]
+    fn changing_protection_invalidates_an_inflight_snapshot_even_at_the_same_revision() {
+        let ctx = egui::Context::default();
+        let mut recovery = Recovery::new(&ctx);
+        let (tx, rx) = mpsc::channel();
+        recovery.tx = tx;
+        let mut t = Tracking::new(7, Instant::now());
+        t.writing = Some(7);
+        t.written = Some(6);
+        recovery.tracking.insert(2, t);
+        recovery.busy = true;
+        recovery.protection_changed(2, Some(7));
+        let t = recovery.tracking.get_mut(&2).unwrap();
+        assert_eq!((t.writing, t.written), (None, None));
+        assert!(t.observe(7, Instant::now()).unwrap() <= Instant::now());
+        assert!(matches!(rx.try_recv(), Ok(Command::Clear(2))));
+        assert!(recovery.busy);
+    }
+
+    #[test]
+    fn interrupted_quit_keeps_autosaving_until_a_real_exit() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.tabs[0].session.is_none() {
+            app.events(&ctx);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let id = app.tabs[0].id;
+        app.recovery_tick(&ctx);
+        app.approve_exit(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            app.update(ctx, &mut eframe::Frame::_new_kittest())
+        });
+        assert!(!app.exit_approved && app.recovery.tracking.contains_key(&id));
+        app.request_close(None, &ctx);
+        assert!(app.close_intent.is_some());
+        app.approve_exit(&ctx);
+        app.on_exit();
+        assert!(!app.recovery.tracking.contains_key(&id));
     }
 
     #[test]

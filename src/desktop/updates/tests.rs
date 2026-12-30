@@ -22,7 +22,7 @@ fn windows_update_buttons_use_the_installed_channel() {
         } else if store {
             "Update through Microsoft Store"
         } else {
-            "Download Windows update"
+            "View Windows release"
         };
         let mut calls = 0;
         let mut urls = Vec::new();
@@ -64,7 +64,8 @@ fn windows_update_buttons_use_the_installed_channel() {
             assert_eq!(calls, 0);
             let url = &state.prefs.cached.unwrap().available.unwrap().url;
             assert!(release::valid_destination(channel, url));
-            assert_eq!(urls, [url.as_str()]);
+            assert_eq!(urls, [release::windows_release_page(channel, url).unwrap()]);
+            assert!(!urls[0].contains("/download/"));
         }
     }
 }
@@ -312,7 +313,7 @@ fn notes_and_store_update_controls_work_without_a_document() {
             assert!(
                 !nodes
                     .iter()
-                    .any(|(_, n)| n.label() == Some("Download Windows update"))
+                    .any(|(_, n)| n.label() == Some("View Windows release"))
             );
         }
     }

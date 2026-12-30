@@ -2,6 +2,16 @@
   "unreleased": [],
   "releases": [
     {
+      "version": "4.0.5",
+      "changes": [
+        "Redaction checks for content left behind in the PDF. Mark all waits until every page has been indexed.",
+        "Signature details distinguish document integrity, signer trust and signatures that could not be checked.",
+        "Ashina limits memory use while decoding PDFs and pauses automatic reopening after an interrupted session.",
+        "Recovery keeps supported password-protected edits encrypted. Ashina checks protected files before replacing the original.",
+        "Pasting text on very narrow pages and handling interrupted exports are more reliable."
+      ]
+    },
+    {
       "version": "4.0.4",
       "changes": [
         "Pages that fit in memory can appear at full resolution sooner when you switch PDFs. Scrolling gives visible pages priority.",

@@ -297,7 +297,7 @@ fn signed_edits_survive_a_process_restart_without_rewriting_signed_bytes() {
 }
 
 #[test]
-fn encrypted_recovery_is_rejected_and_retained() {
+fn encrypted_recovery_stays_protected_until_unlocked() {
     let temp = tempfile::tempdir().unwrap();
     let protected = mypdf_milestone0::security::protect(
         &convert::blank(200., 300.).unwrap(),
@@ -311,13 +311,10 @@ fn encrypted_recovery_is_rejected_and_retained() {
     drop(store);
     let mut reader = Store::new(temp.path()).unwrap();
     let entry = reader.scan().unwrap().0.remove(0);
-    assert!(
-        reader
-            .read(&entry)
-            .unwrap_err()
-            .to_string()
-            .contains("Encrypted")
-    );
+    let snapshot = reader.read(&entry).unwrap();
+    assert_eq!(snapshot, protected);
+    assert!(mypdf_milestone0::security::unlock(&snapshot, "").is_err());
+    assert!(mypdf_milestone0::security::unlock(&snapshot, "test-only-password").is_ok());
     assert!(entry.file.exists());
 }
 

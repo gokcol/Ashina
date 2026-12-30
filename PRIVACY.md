@@ -5,7 +5,7 @@ The app was previously named MyPDF. Its local storage and application identity r
 Effective date: 29 December 2026
 
 This policy covers the desktop editions of Ashina PDF Editor by Orhan Gökçöl
-for direct download, Microsoft Store and Mac App Store. It describes version 4.0.2.
+for direct download, Microsoft Store and Mac App Store. It describes version 4.0.5.
 
 ## Information processed on your device
 
@@ -18,6 +18,10 @@ Tesseract with local language models on Windows. OCR results can be reviewed and
 explicitly copied to the clipboard; they are not uploaded. Ashina does not upload these
 files or their contents to the developer or to a Ashina server.
 
+When you import an Office file, Ashina may pass a temporary local copy to
+Microsoft Word or LibreOffice for conversion. Those applications use their own
+privacy settings and may contact external services to retrieve linked content.
+
 No Ashina account is required. The app has no advertising, usage analytics,
 tracking SDKs or automatic crash-report uploads. The developer does not receive
 your document contents, usage history or signing keys through the app, and does
@@ -29,7 +33,10 @@ To provide its features, Ashina stores settings, recent-file and favorite
 shortcuts, file paths, reading positions, custom stamps and signature artwork,
 saved signature appearances, public certificate information, trust preferences
 and references to signing identities. It also saves recovery copies of applied
-unsaved document changes, including document content and source-path metadata.
+unsaved document changes. Ordinary copies contain document content and source
+path metadata. Supported password-protected PDFs retain their PDF encryption
+and use a generic recovery name. Ashina does not save the password in the
+recovery record. Automatic recovery is disabled for other protected documents.
 Document templates contain local copies of the PDFs you save as templates. Batch-processing preferences are stored locally; generated documents are saved to the destination you choose. Temporary local files may be used while processing or printing documents.
 
 Desktop reading positions are stored separately from Recents in `reading.json`.
@@ -50,7 +57,7 @@ automatic cloud synchronization. If you use a cloud-synced folder, shared drive,
 backup service or network printer, that service may handle the files according
 to your settings and its own policies.
 
-Settings, artwork and recovery files are not separately encrypted by Ashina.
+Settings, artwork and ordinary recovery files are not encrypted by Ashina.
 Their protection depends on operating-system access controls and any device
 encryption you enable. Recovery copies can contain sensitive document content.
 

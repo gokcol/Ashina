@@ -594,20 +594,12 @@ impl Document {
         Ok(())
     }
 
-    /// Get content of a page.
+    /// Get content of a page, returning an empty result if it exceeds 256 MiB.
+    /// Callers that edit pages must use [`Document::get_page_content_with_limit`]
+    /// so the error propagates before making changes.
     pub fn get_page_content(&self, page_id: ObjectId) -> Vec<u8> {
-        let mut content = Vec::new();
-        let content_streams = self.get_page_contents(page_id);
-        for object_id in content_streams {
-            if let Ok(content_stream) = self.get_object(object_id).and_then(Object::as_stream) {
-                match content_stream.decompressed_content() {
-                    Ok(data) => content.extend_from_slice(&data),
-                    Err(_) => content.extend_from_slice(&content_stream.content),
-                };
-                content.push(b'\n');
-            }
-        }
-        content
+        self.get_page_content_with_limit(page_id, crate::load_options::CONTENT_LIMIT)
+            .unwrap_or_default()
     }
 
     /// Get the content of a page, bounding the total decompressed output to
@@ -619,9 +611,7 @@ impl Document {
     /// `max_decompressed_size` bytes (each stream is decoded against the
     /// *remaining* budget, so N streams cannot sum to N times the limit), which
     /// stops a small compressed page stream from inflating without limit when
-    /// processing untrusted PDFs. Use it (and
-    /// [`Document::extract_text_with_limit`]) instead of the unbounded variants
-    /// for input you do not control.
+    /// processing untrusted PDFs. Each stream's separator counts toward the limit.
     ///
     /// Returns [`DecompressError::MemoryLimitExceeded`](crate::DecompressError::MemoryLimitExceeded)
     /// if the page content would exceed the limit. Like
@@ -633,7 +623,11 @@ impl Document {
         let content_streams = self.get_page_contents(page_id);
         for object_id in content_streams {
             if let Ok(content_stream) = self.get_object(object_id).and_then(Object::as_stream) {
-                let remaining = max_decompressed_size.saturating_sub(content.len());
+                let remaining = max_decompressed_size.checked_sub(content.len() + 1).ok_or(
+                    DecompressError::MemoryLimitExceeded {
+                        limit: max_decompressed_size,
+                    },
+                )?;
                 match content_stream.decompressed_content_with_limit(remaining) {
                     Ok(data) => content.extend_from_slice(&data),
                     Err(Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {

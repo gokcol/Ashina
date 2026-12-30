@@ -60,6 +60,14 @@ pub(crate) fn decode(
         out_colorspace = ColorSpace::RGB;
     }
 
+    let (width, height) = decoder.dimensions()?;
+    crate::object::stream::checked_image_samples(
+        width as u32,
+        height as u32,
+        out_colorspace
+            .num_components()
+            .max(input_color_space.num_components()),
+    )?;
     decoder.set_options(DecoderOptions::default().jpeg_set_out_colorspace(out_colorspace));
     let mut decoded = decoder.decode().ok()?;
 

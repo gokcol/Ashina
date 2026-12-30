@@ -569,7 +569,9 @@ impl Viewer {
         let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(1) as f32;
         let lines = text.lines().count().max(1) as f32;
         let wanted = [
-            (longest * style.font_size * 0.55 + 16.).clamp(60., size.width * 0.8),
+            (longest * style.font_size * 0.55 + 16.)
+                .max(60.)
+                .min(size.width * 0.8),
             lines * style.font_size * 1.35 + 16.,
         ];
         let rect = centered(size, wanted, 0.9);
@@ -861,6 +863,25 @@ mod tests {
         let pixels = image_for_clipboard(&[mark]).unwrap();
         assert_eq!(pixels.get_pixel(0, 0)[3], 0);
         assert!(pixels.pixels().any(|p| p[3] > 0));
+    }
+
+    #[test]
+    fn paste_on_narrow_pages_fits_instead_of_panicking() {
+        let (mut app, _, _) = image_fixture();
+        app.editor.mode = editing::Mode::Annotate;
+        for width in [40., 74., 75., 200.] {
+            app.tabs[0].pages[0].width = width;
+            app.paste_text("Narrow page".into());
+            let mark = app.tabs[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .annotations
+                .last()
+                .unwrap();
+            assert!(matches!(mark.kind, Kind::Text { .. }));
+            assert!(mark.rect[0] >= 0. && mark.rect[2] <= width && mark.rect[0] < mark.rect[2]);
+        }
     }
 
     #[test]

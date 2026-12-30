@@ -130,6 +130,7 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
   handlers=not bundle or distribution
   env['EXPECT_DOCUMENT_HANDLERS']='yes' if handlers else 'no'
   if failure:env['FAIL_STAGE']=failure
+  if failure=='missing-profile':env.pop('MYPDF_NOTARY_PROFILE')
   script='bundle-macos.sh' if bundle else 'release-macos.sh'
   args=['sh',str(d/'scripts'/script)]+(['--debug'] if debug else [])
   if review:args.append(review)
@@ -137,6 +138,11 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
   if output:args+=['--output',output]
   p=subprocess.run(args,cwd=d,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   assert (p.returncode!=0)==bool(failure),(label,p.returncode,p.stdout)
+  if failure=='missing-profile':
+   assert 'MYPDF_NOTARY_PROFILE' in p.stdout and not (d/'commands.jsonl').exists(),p.stdout
+   assert not (d/'dist/.release-lock').exists()
+   print('PASS',label)
+   return
   commands=[json.loads(x) for x in (d/'commands.jsonl').read_text().splitlines()]
   if failure=='distribution-args':
    assert 'Distribution requires' in p.stdout and [n for n,_ in commands]==['uname'],p.stdout
@@ -224,6 +230,7 @@ def run_case(label,host='aarch64-apple-darwin',failure=None,old=True,rollback=Tr
    assert not list((d/'dist').glob('.release-*'))
   print('PASS',label)
 run_case('ARM64 release: one compile and rollback rotation')
+run_case('missing notary profile stops before building or generating a feed',failure='missing-profile')
 run_case('Intel release: cross app plus host icon helper',host='x86_64-apple-darwin')
 for fail in ['preflight','sign-app','sign-dmg','dmg','notary-dmg','staple-dmg','feed','verify','promote']:run_case('preserve current + rollback after '+fail,failure=fail)
 run_case('first release',old=False,rollback=False)

@@ -1,5 +1,6 @@
 use log::warn;
 
+use crate::load_options::{CONTENT_LIMIT, STRUCTURE_LIMIT};
 use crate::{Dictionary, Object, ObjectId, Stream, parser};
 use crate::{
     Error, Result,
@@ -37,7 +38,7 @@ impl Stream {
 impl Document {
     /// Get decoded page content;
     pub fn get_and_decode_page_content(&self, page_id: ObjectId) -> Result<Content<Vec<Operation>>> {
-        let content_data = self.get_page_content(page_id);
+        let content_data = self.get_page_content_with_limit(page_id, CONTENT_LIMIT)?;
         Content::decode(&content_data)
     }
 
@@ -49,7 +50,7 @@ impl Document {
     }
 
     pub fn extract_text(&self, page_numbers: &[u32]) -> Result<String> {
-        self.extract_text_inner(page_numbers, None)
+        self.extract_text_inner(page_numbers, Some(CONTENT_LIMIT))
     }
 
     /// Extract text from the given pages, bounding the total decompressed content
@@ -78,7 +79,7 @@ impl Document {
     }
 
     pub fn extract_text_chunks(&self, page_numbers: &[u32]) -> Vec<Result<String>> {
-        self.extract_text_chunks_inner(page_numbers, None)
+        self.extract_text_chunks_inner(page_numbers, Some(CONTENT_LIMIT))
     }
 
     /// Bomb-safe counterpart to [`Document::extract_text_chunks`], bounding the
@@ -232,7 +233,7 @@ impl Document {
             .into_iter()
             .map(|(name, font)| font.get_font_encoding(self).map(|it| (name, it)))
             .collect::<Result<BTreeMap<Vec<u8>, Encoding>>>()?;
-        let content_data = self.get_page_content(page_id);
+        let content_data = self.get_page_content_with_limit(page_id, CONTENT_LIMIT)?;
         let mut content = Content::decode(&content_data)?;
         let mut current_encoding = None;
         for operation in &mut content.operations {
@@ -275,7 +276,7 @@ impl Document {
             .map(|(name, font)| font.get_font_encoding(self).map(|it| (name, it)))
             .collect::<Result<BTreeMap<Vec<u8>, Encoding>>>()?;
 
-        let content_data = self.get_page_content(page_id);
+        let content_data = self.get_page_content_with_limit(page_id, CONTENT_LIMIT)?;
         let mut content = Content::decode(&content_data)?;
         let mut current_encoding = None;
         let mut replacement_count = 0;
@@ -530,17 +531,17 @@ pub fn decode_xref_stream(stream: Stream) -> Result<(Xref, Dictionary)> {
 }
 
 /// Decode a cross-reference stream, rejecting it if its decompressed content
-/// would exceed `max_decompressed_size` bytes. `None` means no limit (the
+/// would exceed `max_decompressed_size` bytes. `None` uses the default (the
 /// behavior of [`decode_xref_stream`]). Cross-reference streams are decoded
 /// early during loading, so this bounds the memory a `/XRef` stream can use.
 pub fn decode_xref_stream_with_limit(
     mut stream: Stream, max_decompressed_size: Option<usize>,
 ) -> Result<(Xref, Dictionary)> {
+    let limit = max_decompressed_size.unwrap_or(STRUCTURE_LIMIT);
     if stream.is_compressed() {
-        match max_decompressed_size {
-            Some(max) => stream.decompress_with_limit(max)?,
-            None => stream.decompress()?,
-        }
+        stream.decompress_with_limit(limit)?;
+    } else if stream.content.len() > limit {
+        return Err(crate::DecompressError::MemoryLimitExceeded { limit }.into());
     }
     let mut dict = stream.dict;
     let mut reader = Cursor::new(stream.content);

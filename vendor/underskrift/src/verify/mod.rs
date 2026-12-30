@@ -195,10 +195,9 @@ impl<'a> SignatureVerifier<'a> {
             // integrity_issues so consumers know that shadow-attack and
             // incremental-save-attack detection was not available.
             if revision_analysis_failed {
-                result.integrity_issues.push(
-                    "revision analysis failed; shadow attack detection was not available"
-                        .to_string(),
-                );
+                let issue = "Revision analysis was unavailable.";
+                result.integrity_issues.push(issue.into());
+                result.issues.push(issue.into());
             }
 
             results.push(result);
@@ -290,18 +289,25 @@ impl<'a> SignatureVerifier<'a> {
             digest_matches,
             signer_cert,
             embedded_certs,
-            _cms_digest_alg,
             cms_signing_time,
             ess_cert_id_match,
             signature_timestamp_token,
             signature_value,
             dtbsr_hash,
             signature_algorithm_oid,
-        ) = match cms_verify::verify_cms(&sig.cms_bytes, &integrity_result.data_hash) {
+        ) = match cms_verify::verify_cms_with_digest(&sig.cms_bytes, |algorithm| {
+            if !integrity_ok || algorithm == default_digest {
+                integrity_result.data_hash
+            } else {
+                integrity::compute_byte_range_hash(pdf_data, &sig.byte_range, algorithm)
+            }
+        }) {
             Ok(cms_result) => {
                 all_issues.extend(cms_result.issues.clone());
 
-                let crypto_validity = if !cms_result.signature_valid {
+                let crypto_validity = if cms_result.signer_certificate.is_none() {
+                    CryptoValidity::NotChecked("Signer certificate unavailable".into())
+                } else if !cms_result.signature_valid {
                     let reason = cms_result
                         .issues
                         .iter()
@@ -309,6 +315,13 @@ impl<'a> SignatureVerifier<'a> {
                         .cloned()
                         .unwrap_or_else(|| "unknown".to_string());
                     CryptoValidity::Invalid(reason)
+                } else if cms_result.ess_cert_id_match == Some(false) {
+                    CryptoValidity::Invalid("Signer certificate binding mismatch".into())
+                } else if sig.signature_type == SignatureType::Pades
+                    && cms_result.ess_cert_id_match.is_none()
+                {
+                    all_issues.push("PAdES signer certificate binding is missing".into());
+                    CryptoValidity::NotChecked("Missing PAdES certificate binding".into())
                 } else if !cms_result.algorithm_protection_ok {
                     CryptoValidity::Invalid(
                         "CMS Algorithm Protection mismatch (RFC 6211)".to_string(),
@@ -317,31 +330,11 @@ impl<'a> SignatureVerifier<'a> {
                     CryptoValidity::Valid
                 };
 
-                // If CMS says a different digest algorithm than our default,
-                // we should re-hash. For now, this only matters if they differ.
-                let actual_digest = cms_result.digest_algorithm.unwrap_or(default_digest);
-                let final_digest_matches = if actual_digest != default_digest {
-                    // Re-compute hash with the correct algorithm
-                    let rehash = integrity::compute_byte_range_hash(
-                        pdf_data,
-                        &sig.byte_range,
-                        actual_digest,
-                    );
-                    // Re-verify CMS with correct hash
-                    match cms_verify::verify_cms(&sig.cms_bytes, &rehash) {
-                        Ok(r2) => r2.digest_matches,
-                        Err(_) => false,
-                    }
-                } else {
-                    cms_result.digest_matches
-                };
-
                 (
                     crypto_validity,
-                    final_digest_matches,
+                    cms_result.digest_matches && integrity_ok,
                     cms_result.signer_certificate,
                     cms_result.embedded_certificates,
-                    Some(actual_digest),
                     cms_result.cms_signing_time,
                     cms_result.ess_cert_id_match,
                     cms_result.signature_timestamp_token,
@@ -353,11 +346,16 @@ impl<'a> SignatureVerifier<'a> {
             Err(e) => {
                 all_issues.push(format!("CMS verification error: {e}"));
                 (
-                    CryptoValidity::Invalid(e.to_string()),
+                    match e {
+                        VerifyError::UnsupportedAlgorithm(oid) => {
+                            CryptoValidity::UnknownAlgorithm(oid)
+                        }
+                        VerifyError::MissingEvidence(reason) => CryptoValidity::NotChecked(reason),
+                        _ => CryptoValidity::Invalid(e.to_string()),
+                    },
                     false,
                     None,
                     Vec::new(),
-                    None,
                     None,
                     None,
                     None,
@@ -558,6 +556,9 @@ impl<'a> SignatureVerifier<'a> {
 
         // Build the result (policy_result is filled in Step H)
         let mut sig_result = SignatureVerificationResult {
+            field_id: sig.field_id,
+            byte_range: sig.byte_range,
+            issues: all_issues,
             field_name: sig.field_name.clone(),
             status,
             signature_type: sig.signature_type.clone(),
@@ -651,7 +652,7 @@ impl<'a> SignatureVerifier<'a> {
                     // re-hash the byte range with the correct algorithm and retry.
                     let (final_result, _used_rehash) = if !ts_result.message_imprint_valid {
                         if let Some(tst_alg) = ts_result.tst_hash_algorithm {
-                            if tst_alg != default_digest {
+                            if integrity_ok && tst_alg != default_digest {
                                 let rehash = integrity::compute_byte_range_hash(
                                     pdf_data,
                                     &sig.byte_range,
@@ -729,7 +730,7 @@ impl<'a> SignatureVerifier<'a> {
         } else {
             all_issues.push("doc timestamp present but no TSA trust store configured".to_string());
             (
-                CryptoValidity::Invalid("no TSA trust store configured".to_string()),
+                CryptoValidity::NotChecked("no TSA trust store configured".to_string()),
                 false,
                 None,
                 None,
@@ -778,6 +779,9 @@ impl<'a> SignatureVerifier<'a> {
 
         // Build the result
         let mut sig_result = SignatureVerificationResult {
+            field_id: sig.field_id,
+            byte_range: sig.byte_range,
+            issues: all_issues,
             field_name: sig.field_name.clone(),
             status,
             signature_type: sig.signature_type.clone(),
@@ -918,7 +922,9 @@ fn compute_overall_status(
             }
         }
         CryptoValidity::Invalid(_) => SignatureStatus::Invalid,
-        CryptoValidity::UnknownAlgorithm(_) => SignatureStatus::Indeterminate,
+        CryptoValidity::UnknownAlgorithm(_) | CryptoValidity::NotChecked(_) => {
+            SignatureStatus::Indeterminate
+        }
     }
 }
 

@@ -209,6 +209,15 @@ impl crate::policy::SignatureValidationPolicy for PkixPdfSignaturePolicy {
                 ));
                 has_failure = true;
             }
+            CryptoValidity::NotChecked(reason) => {
+                checks.push(PolicyCheckResult::fail("signature_crypto", reason.clone()));
+                return PolicyResult {
+                    policy_id: effective_id,
+                    conclusion: PolicyConclusion::Indeterminate,
+                    message: Some(reason.clone()),
+                    checks,
+                };
+            }
             CryptoValidity::UnknownAlgorithm(alg) => {
                 checks.push(PolicyCheckResult::fail(
                     "signature_crypto",
@@ -488,6 +497,9 @@ mod tests {
     /// Helper to create a basic valid result for testing.
     fn make_valid_result() -> SignatureVerificationResult {
         SignatureVerificationResult {
+            field_id: (1, 0),
+            byte_range: [0; 4],
+            issues: Vec::new(),
             field_name: "Signature1".into(),
             status: SignatureStatus::Valid,
             signature_type: SignatureType::Pades,

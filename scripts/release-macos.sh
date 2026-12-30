@@ -7,14 +7,14 @@
 #
 # The notary profile is saved once with
 #   xcrun notarytool store-credentials MyPDF --apple-id … --team-id …
-# Without MYPDF_NOTARY_PROFILE the app and image are signed but not notarized.
+# For a local development build without notarization use bundle-macos.sh.
 # The identity may also be the certificate's SHA-1 fingerprint, from
 #   security find-identity -v -p codesigning
 # which avoids accented names that do not match as typed.
 set -eu
 cd "$(dirname "$0")/.."
 identity=${MYPDF_SIGN_IDENTITY:?Set MYPDF_SIGN_IDENTITY to a Developer ID Application identity}
-profile=${MYPDF_NOTARY_PROFILE:-}
+profile=${MYPDF_NOTARY_PROFILE:?Set MYPDF_NOTARY_PROFILE before building a notarized release}
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" packaging/Info.plist)
 mkdir -p dist
 # Serialize promotion so concurrent release runs cannot swap each other's backups.
@@ -187,24 +187,20 @@ sh scripts/sign-macos-frameworks.sh "$app" "$identity"
 codesign --force --options runtime --entitlements packaging/entitlements.plist --timestamp --sign "$identity" "$app"
 codesign --verify --strict --verbose=2 "$app"
 
-if [ -n "$profile" ]; then
-    zip=$out/Ashina-notarize.zip
-    ditto -c -k --keepParent "$app" "$zip"
-    notarize "$zip"
-    rm "$zip"
-    xcrun stapler staple "$app"
-    spctl --assess --type execute --verbose=2 "$app"
-fi
+zip=$out/Ashina-notarize.zip
+ditto -c -k --keepParent "$app" "$zip"
+notarize "$zip"
+rm "$zip"
+xcrun stapler staple "$app"
+spctl --assess --type execute --verbose=2 "$app"
 
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname "Ashina $version" -srcfolder "$stage" -ov -format UDZO "$dmg"
 rm -rf "$stage"
 codesign --force --timestamp --sign "$identity" "$dmg"
-if [ -n "$profile" ]; then
-    notarize "$dmg"
-    xcrun stapler staple "$dmg"
-    spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
-fi
+notarize "$dmg"
+xcrun stapler staple "$dmg"
+spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" >"$(basename "$dmg").sha256")
 sh scripts/macos-update-feed.sh "$dmg" "$out"
 # Archive failures stop before either existing release is renamed or removed.

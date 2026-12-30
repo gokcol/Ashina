@@ -32,6 +32,8 @@ pub enum CryptoValidity {
     Invalid(String),
     /// Algorithm is unknown or unsupported
     UnknownAlgorithm(String),
+    /// Required evidence or a verification service was unavailable.
+    NotChecked(String),
 }
 
 /// Detected PAdES conformance level of a signature.
@@ -54,6 +56,12 @@ pub enum DetectedPadesLevel {
 /// Result of verifying a single signature in a PDF.
 #[derive(Debug)]
 pub struct SignatureVerificationResult {
+    /// PDF field object ID. Field names need not be unique.
+    pub field_id: lopdf::ObjectId,
+    /// The signed offsets and lengths exactly as read from the PDF.
+    pub byte_range: [usize; 4],
+    /// Individual diagnostics, without the overall status prefix.
+    pub issues: Vec<String>,
     /// The signature field name
     pub field_name: String,
     /// Overall status

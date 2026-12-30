@@ -55,13 +55,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           toolchain: 1.93.1-${{ matrix.host }}
       - name: Verify native Rust toolchain
@@ -71,7 +71,7 @@ jobs:
           info = subprocess.check_output(["rustc", "-vV"], text=True)
           assert "host: ${{ matrix.host }}" in info.splitlines(), info
       - run: python -B scripts/test-performance.py
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: paired-performance
       - name: Identify previous release
@@ -93,7 +93,7 @@ jobs:
               raise RuntimeError("No previous published desktop version found in the changelog")
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               print(f"ref={tag}", file=f)
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ steps.previous.outputs.ref }}
           path: previous
@@ -114,7 +114,7 @@ jobs:
         run: cargo test --locked --release --bin ashina two_hours_of_ui_time -- --ignored --test-threads=1 --nocapture
       - name: Check 1,000 monochrome scans and full-resolution JPEG scans
         run: cargo test --locked --release --test scan_workload -- --include-ignored --test-threads=1 --nocapture
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: performance-${{ matrix.os }}

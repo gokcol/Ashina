@@ -275,7 +275,8 @@ pub(crate) fn embed(doc: &mut lopdf::Document, a: &Annotation) -> Result<(lopdf:
         .next()
         .context("No text page")?;
     let resources = crate::content::resources(&foreign, page)?;
-    let content = foreign.get_page_content(page);
+    let content =
+        foreign.get_page_content_with_limit(page, crate::viewer::MAX_FILE_BYTES as usize)?;
     doc.max_id = doc.max_id.max(foreign.max_id);
     doc.objects.extend(foreign.objects);
     use lopdf::{Stream, dictionary};

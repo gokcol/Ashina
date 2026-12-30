@@ -70,6 +70,7 @@ struct Thumbnail {
 }
 pub(super) struct Home {
     pub visible: bool,
+    pub(super) pause_previews: bool,
     history: Option<History>,
     menu_items: std::cell::OnceCell<Arc<[recent_menu::Recent]>>,
     pub error: Option<String>,
@@ -112,6 +113,7 @@ impl Home {
         });
         let mut home = Self {
             visible: true,
+            pause_previews: false,
             history: None,
             menu_items: Default::default(),
             error: None,
@@ -332,6 +334,9 @@ impl Viewer {
                 let margin = ((ui.available_width() - 1140.) / 2.).clamp(24., 120.);
                 egui::Frame::new().inner_margin(egui::Margin { left: margin as i8, right: margin as i8, top: 26, bottom: 32 }).show(ui, |ui| {
                     action = self.home_header(ui);
+                    if self.home.pause_previews {
+                        ui::callout(ui, ui::Tone::Warning, "Automatic reopening and previews are paused after an interrupted or unavailable session. Open PDFs individually. Check View → Document Recovery for unsaved changes.");
+                    }
                     if self.content.busy {
                         ui.horizontal(|ui| { ui.spinner(); ui.label("Creating your PDF…"); });
                     }
@@ -1071,7 +1076,8 @@ fn document_card(
         let (rect, response) = ui.allocate_exact_size(vec2(width, 130.), egui::Sense::click());
         button_info(&response, &format!("Open {}", entry.name()));
         if ui.is_rect_visible(rect) {
-            if !home.previews.contains_key(&entry.path)
+            if !home.pause_previews
+                && !home.previews.contains_key(&entry.path)
                 && home.pending.is_none()
                 && home.requests.try_send(entry.path.clone()).is_ok()
             {

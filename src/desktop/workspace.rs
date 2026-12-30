@@ -54,7 +54,47 @@ impl Default for Saved {
         }
     }
 }
+// The file is deliberately empty. It records an interrupted launch without
+// storing panic messages, document names or document bytes. A live instance
+// keeps the lock until the UI actually exits.
+struct Launch {
+    marker: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Launch {
+    fn begin(root: &std::path::Path) -> std::io::Result<(Self, bool)> {
+        use std::fs::File;
+        std::fs::create_dir_all(root)?;
+        let marker = root.join("desktop.running");
+        let (lock, interrupted) = match File::create_new(&marker) {
+            Ok(f) => (f, false),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !marker.symlink_metadata()?.is_file() {
+                    return Err(std::io::Error::other("Invalid session marker"));
+                }
+                (File::open(&marker)?, true)
+            }
+            Err(e) => return Err(e),
+        };
+        lock.try_lock()?;
+        Ok((
+            Self {
+                marker,
+                _lock: lock,
+            },
+            interrupted,
+        ))
+    }
+
+    fn finish(self) {
+        let _ = std::fs::remove_file(&self.marker);
+    }
+}
+
 pub(super) struct State {
+    launch: Option<Launch>,
+    pub(super) interrupted: bool,
     pub root: PathBuf,
     saved: Saved,
     tab_limit: usize,
@@ -69,6 +109,12 @@ pub(super) struct State {
     _temporary: tempfile::TempDir,
 }
 impl State {
+    pub(super) fn finish_launch(&mut self) {
+        if let Some(launch) = self.launch.take() {
+            launch.finish();
+        }
+    }
+
     pub(super) fn can_open(&self, count: usize) -> bool {
         count < self.tab_limit
     }
@@ -166,7 +212,13 @@ impl State {
             }
             Err(e) => (Saved::default(), Some(e.to_string())),
         };
+        let (launch, interrupted) = match Launch::begin(&root) {
+            Ok((marker, interrupted)) => (Some(marker), interrupted),
+            Err(_) => (None, true), // Cannot establish a safe automatic restore.
+        };
         Self {
+            launch,
+            interrupted,
             root,
             tab_limit: saved.tab_limit,
             group_tip_seen: saved.group_tip_seen,
@@ -204,6 +256,11 @@ impl Viewer {
     }
     pub(super) fn restore_workspace(&mut self, ctx: &egui::Context) {
         self.restore_tab_groups();
+        if self.workspace.interrupted {
+            self.workspace.closed.clone_from(&self.workspace.saved.tabs);
+            self.home.visible = true;
+            return;
+        }
         if !self.workspace.saved.enabled {
             return;
         }
@@ -308,6 +365,14 @@ impl Viewer {
         }
     }
     pub(super) fn remember_workspace(&mut self, ctx: &egui::Context) {
+        if self.workspace.launch.is_none() {
+            return;
+        }
+        // Preserve the previous session until the user opens a replacement
+        // or quits cleanly. An interrupted launch must not erase its own history.
+        if self.workspace.interrupted && self.tabs.is_empty() && !self.exit_approved {
+            return;
+        }
         // Atomic preference writes can stall a scrolling frame, especially on
         // Windows. Defer them while the view moves, retaining a bounded checkpoint
         // and the synchronous flush on approved exit.
@@ -379,7 +444,7 @@ impl Viewer {
                 match preferences::save(&self.workspace.root,"workspace.json",&saved) {Ok(())=>self.workspace.saved=saved,Err(e)=>self.workspace.error=Some(e.to_string())}
             }
             self.workspace.tab_settings(ui, self.tabs.len());
-            ui.weak("Remembers tabs, reading positions and panels locally.\nUnsaved changes remain in Document Recovery.");
+            ui.weak("Remembers tabs, reading positions and panels locally.\nSave your edits before closing. Recovery copies are temporary.");
             if ui.add_enabled(!self.workspace.closed.is_empty(),ActionButton::new(Icon::Undo,"Reopen Closed Tab")).clicked(){self.reopen_closed(ctx);}
             if let Some(error)=&self.workspace.error {ui.colored_label(theme::danger(),error);}
         });
@@ -390,6 +455,42 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_session_skips_automatic_open_and_clean_exit_resets_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (launch, interrupted) = Launch::begin(root.path()).unwrap();
+        assert!(!interrupted);
+        assert!(
+            Launch::begin(root.path()).is_err(),
+            "a live instance owns the lock"
+        );
+        drop(launch);
+        let (launch, interrupted) = Launch::begin(root.path()).unwrap();
+        assert!(interrupted);
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        let path = root.path().join("previous.pdf");
+        std::fs::write(&path, mypdf_milestone0::convert::blank(200., 300.).unwrap()).unwrap();
+        app.workspace.saved.tabs.push(SavedTab {
+            path: path.clone(),
+            last_used: 0,
+            view: Default::default(),
+            document_group: 0,
+        });
+        app.workspace.interrupted = interrupted;
+        app.restore_workspace(&ctx);
+        assert!(app.home.visible && app.tabs.is_empty());
+        app.remember_workspace(&ctx);
+        assert_eq!(app.workspace.saved.tabs.len(), 1);
+        assert_eq!(app.workspace.closed.len(), 1);
+        app.open(path, &ctx);
+        assert_eq!(app.tabs.len(), 1, "explicit file opens still work");
+        launch.finish();
+        let (fresh, interrupted) = Launch::begin(root.path()).unwrap();
+        assert!(!interrupted);
+        fresh.finish();
+    }
+
     #[test]
     fn tab_limit_stepper_changes_resets_and_stops_at_bounds() {
         use super::super::tests::{click_event, test_button_center};

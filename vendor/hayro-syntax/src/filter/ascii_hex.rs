@@ -23,6 +23,9 @@ pub(crate) fn decode_into<B: ByteBuf>(data: &[u8]) -> Option<B> {
     }
 
     let data = &data[..end];
+    if data.len().div_ceil(2) > crate::object::stream::MAX_DECODED_BYTES {
+        return None;
+    }
     let mut decoded = B::with_capacity(data.len().div_ceil(2));
 
     if !has_whitespace {

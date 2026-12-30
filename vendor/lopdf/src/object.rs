@@ -837,10 +837,7 @@ impl Stream {
     }
 
     pub fn get_plain_content(&self) -> Result<Vec<u8>> {
-        match self.filters() {
-            Ok(vec) if !vec.is_empty() => self.decompressed_content(),
-            _ => Ok(self.content.clone()),
-        }
+        self.get_plain_content_with_limit(crate::load_options::CONTENT_LIMIT)
     }
 
     /// Bomb-safe counterpart to [`Stream::get_plain_content`]: decode the stream,
@@ -878,17 +875,10 @@ impl Stream {
 
     /// Decode this stream's content, applying its filters in order.
     ///
-    /// # Warning: unbounded output
-    ///
-    /// This method places **no limit** on the size of the decompressed output.
-    /// A small compressed stream can inflate to an enormous size (a
-    /// "decompression bomb"), so calling this on untrusted input can exhaust
-    /// all available memory. When processing PDFs from an untrusted source,
-    /// prefer [`Stream::decompressed_content_with_limit`] or
-    /// [`Stream::decompress_to_writer`], and load documents with
-    /// [`crate::LoadOptions::max_decompressed_size`] set.
+    /// Ashina limits each filter layer to 256 MiB by default. For a tighter
+    /// bound, use [`Stream::decompressed_content_with_limit`].
     pub fn decompressed_content(&self) -> Result<Vec<u8>> {
-        self.decode_filters(None)
+        self.decompressed_content_with_limit(crate::load_options::CONTENT_LIMIT)
     }
 
     /// Decode this stream's content, rejecting the stream with
@@ -1222,24 +1212,42 @@ impl Stream {
 
         if let Some(params) = params {
             let predictor = params.get(b"Predictor").and_then(Object::as_i64).unwrap_or(1);
+            if predictor != 2 && !(10..=15).contains(&predictor) {
+                return Ok(data);
+            }
+            let dimension = |key: &[u8], default| {
+                usize::try_from(max(1, params.get(key).and_then(Object::as_i64).unwrap_or(default)))
+                    .map_err(|_| DecompressError::Predictor("invalid predictor dimension"))
+            };
+            let columns = dimension(b"Columns", 1)?;
+            let colors = dimension(b"Colors", 1)?;
+            let bits = dimension(b"BitsPerComponent", 8)?;
+            // The reverse predictors allocate row and per-component scratch
+            // space. Validate the declaration *before* any of those buffers.
+            if colors > 256 || !matches!(bits, 1 | 2 | 4 | 8 | 16) {
+                return Err(DecompressError::Predictor("invalid predictor components").into());
+            }
+            let bytes_per_row = columns
+                .checked_mul(colors * bits)
+                .ok_or(DecompressError::Predictor("predictor row is too large"))?
+                .div_ceil(8);
+            if data.is_empty() {
+                return Ok(data);
+            }
             if predictor == 2 {
                 // TIFF Predictor 2 (horizontal differencing). Distinct from the PNG
                 // predictors below and previously ignored, so `/Predictor 2` streams
                 // silently decoded to the un-differenced (wrong) bytes.
-                let columns = max(1, params.get(b"Columns").and_then(Object::as_i64).unwrap_or(1)) as usize;
-                let colors = max(1, params.get(b"Colors").and_then(Object::as_i64).unwrap_or(1)) as usize;
-                let bits = max(1, params.get(b"BitsPerComponent").and_then(Object::as_i64).unwrap_or(8)) as usize;
                 data = Self::reverse_tiff_predictor2(data, columns, colors, bits)?;
-            } else if (10..=15).contains(&predictor) {
+            } else {
                 // PNG predictors 10-15. Rows are packed to a byte boundary, so a
                 // sub-byte component depth still occupies ceil(Columns*Colors*bits/8)
                 // bytes per row; the old max(8, bits) width over-read and failed on
                 // valid 1/2/4-bit images. The filter's left reference is whole bytes,
                 // rounded up to one.
-                let columns = max(1, params.get(b"Columns").and_then(Object::as_i64).unwrap_or(1)) as usize;
-                let colors = max(1, params.get(b"Colors").and_then(Object::as_i64).unwrap_or(1)) as usize;
-                let bits = max(1, params.get(b"BitsPerComponent").and_then(Object::as_i64).unwrap_or(8)) as usize;
-                let bytes_per_row = (columns * colors * bits).div_ceil(8);
+                if bytes_per_row >= data.len() {
+                    return Err(DecompressError::Predictor("incomplete PNG predictor row").into());
+                }
                 let bpp = (colors * bits).div_ceil(8);
                 data = png::decode_frame(data.as_slice(), bpp, bytes_per_row)?;
             }

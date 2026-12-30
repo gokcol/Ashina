@@ -40,23 +40,17 @@ impl ObjectStream {
     /// Parse an existing object stream without modifying its encoded content or
     /// filter dictionary.
     ///
-    /// This decodes the stream without any size limit. For untrusted input,
-    /// prefer [`ObjectStream::new_with_limit`] to guard against decompression
-    /// bombs.
+    /// Uses the default structural stream budget.
     pub fn new(stream: &Stream) -> Result<ObjectStream> {
         Self::new_with_limit(stream, None)
     }
 
     /// Parse an existing object stream without modifying it, rejecting the
     /// decoded content if it would exceed `max_decompressed_size` bytes. `None`
-    /// means no limit (the behavior of [`ObjectStream::new`]).
+    /// uses the same budget as [`ObjectStream::new`].
     pub fn new_with_limit(stream: &Stream, max_decompressed_size: Option<usize>) -> Result<ObjectStream> {
-        let content = match max_decompressed_size {
-            // Object streams are decoded while the document is loaded, so
-            // enforcing the limit here bounds the memory a single stream can use.
-            Some(max) => stream.get_plain_content_with_limit(max)?,
-            None => stream.get_plain_content()?,
-        };
+        let limit = max_decompressed_size.unwrap_or(crate::load_options::STRUCTURE_LIMIT);
+        let content = stream.get_plain_content_with_limit(limit)?;
 
         if content.is_empty() {
             return Ok(ObjectStream {

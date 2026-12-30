@@ -1259,7 +1259,7 @@ impl Viewer {
         let wake = ctx.clone();
         self.organizer.busy = true;
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<String> {
+            let result = background_result(|| -> anyhow::Result<String> {
                 let current = if revision == 0 {
                     source.to_vec()
                 } else {
@@ -1279,7 +1279,7 @@ impl Viewer {
                         destination.display()
                     ))
                 }
-            })()
+            })
             .map_err(|e| format!("Could not export pages: {e:#}. Existing files are preserved."));
             let _ = tx.send(result);
             wake.request_repaint();

@@ -164,6 +164,12 @@ pub enum VerifyError {
     #[error("CMS verification failed: {0}")]
     CmsVerification(String),
 
+    #[error("unsupported algorithm: {0}")]
+    UnsupportedAlgorithm(String),
+
+    #[error("insufficient verification evidence: {0}")]
+    MissingEvidence(String),
+
     #[error("certificate chain validation failed: {0}")]
     ChainValidation(String),
 

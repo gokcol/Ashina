@@ -5,6 +5,17 @@ use crate::trivia::is_white_space_character;
 use alloc::vec::Vec;
 
 pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+    decode_bounded(data, crate::object::stream::MAX_DECODED_BYTES)
+}
+
+#[test]
+fn bounds_zero_runs_and_short_groups() {
+    assert_eq!(decode_bounded(b"z!!~>", 5), Some(alloc::vec![0; 5]));
+    assert!(decode_bounded(b"z!!~>", 4).is_none());
+    assert!(decode_bounded(b"z~>", 3).is_none());
+}
+
+fn decode_bounded(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     const POW_85: [u32; 5] = [52200625, 614125, 7225, 85, 1];
 
     let mut reader = Reader::new(data);
@@ -50,12 +61,15 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
             .checked_add(digits[3].checked_mul(POW_85[3])?)?
             .checked_add(digits[4])?;
 
+        if output_len > limit - decoded.len() {
+            return None;
+        }
         decoded.extend_from_slice(&value.to_be_bytes()[..output_len]);
         group.clear();
         Some(())
     };
 
-    let mut decoded = Vec::with_capacity(data.len() * 4 / 5);
+    let mut decoded = Vec::with_capacity((data.len().saturating_mul(4) / 5).min(limit));
     let mut group = Vec::with_capacity(5);
 
     loop {
@@ -76,6 +90,9 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
             }
             b'z' => {
                 flush_group(&mut group, &mut decoded)?;
+                if 4 > limit - decoded.len() {
+                    return None;
+                }
                 decoded.extend_from_slice(&[0, 0, 0, 0]);
             }
             b'~' => {

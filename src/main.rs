@@ -81,7 +81,7 @@ enum Action {
         #[arg(long)]
         invisible: bool,
     },
-    /// Inspect offline integrity and trust separately; certificate is an explicit test trust anchor.
+    /// Check offline integrity and trust. An optional certificate trusts only that signer.
     Verify {
         input: PathBuf,
         #[arg(long)]
@@ -221,10 +221,14 @@ async fn main() -> Result<()> {
             print_json(&report)?;
             ensure!(!report.is_empty(), "no digital signatures found");
             ensure!(
+                !report.iter().any(|s| s.verification_incomplete),
+                "one or more signatures could not be verified"
+            );
+            ensure!(
                 report.iter().all(|s| s.crypto_valid
                     && s.digest_matches
                     && s.byte_range_valid
-                    && s.certificate_binding_valid),
+                    && (!s.binding_required || s.certificate_binding_valid)),
                 "signature integrity failed"
             );
         }

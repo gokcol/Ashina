@@ -1,14 +1,16 @@
-//! Redaction: permanently remove the text, image pixels and annotations under
-//! marked areas, then cover the areas with boxes.
+//! Area redaction. Remove targeted text, image pixels and annotations, then
+//! cover the marks. This does not sanitize independent copies or attachments.
+//! Review `Report::shared_content` before distributing the result.
 //!
-//! The precise method edits page content glyph by glyph: each removed glyph
-//! becomes a positioning adjustment, so the rest of the line stays where it
-//! was. The result is checked by rendering: every other glyph must be in place
-//! and no glyph or image pixel may remain readable under a box. Content that
-//! cannot be edited that way (text inside form objects, unusual font
-//! encodings, stencil masks) is refused, and the flatten method renders the
-//! page to an image with the boxes burned in instead.
+//! Precise editing combines consecutive glyph advances into a single gap.
+//! Its overall width remains visible. We verify surviving glyph positions,
+//! covered pixels and the saved object graph. Unsupported content such as
+//! outlined lettering requires flattening the marked pages instead.
+mod cleanup;
+mod fields;
+pub(crate) mod resources;
 use anyhow::{Context as _, Result, bail, ensure};
+use cleanup::Audit;
 use hayro::{
     hayro_interpret::{
         self as interpret, BlendMode, ClipPath, Device, DrawMode, DrawProps, Image, ImageData,
@@ -21,6 +23,7 @@ use lopdf::{
     Dictionary, Document, Object, ObjectId, Stream, StringFormat,
     content::{Content, Operation},
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A marked area on a page, in displayed page coordinates (left, top, right, bottom).
@@ -62,6 +65,8 @@ pub struct Report {
     pub images: usize,
     pub annotations: usize,
     pub flattened: usize,
+    /// A source is also drawn or used elsewhere in this document.
+    pub shared_content: bool,
 }
 
 /// Tagged text runs paint with colors that carry this bit, so text from form
@@ -88,7 +93,14 @@ pub fn apply(bytes: &[u8], areas: &[Area], options: &Options) -> Result<(Vec<u8>
         !crate::document::has_signatures(&doc),
         "Redaction can't be applied to a signed PDF: its signed revision would still contain the original content."
     );
+    if options.method == Method::Precise {
+        ensure!(
+            !doc.catalog()?.has(b"OCProperties"),
+            "This PDF has optional layers that may conceal page content. Use Flatten pages."
+        );
+    }
     let count = doc.get_pages().len();
+    drop(doc);
     let mut pages: BTreeMap<usize, Vec<Rect>> = BTreeMap::new();
     for a in areas {
         ensure!(a.page < count, "Page {} does not exist", a.page + 1);
@@ -102,14 +114,29 @@ pub fn apply(bytes: &[u8], areas: &[Area], options: &Options) -> Result<(Vec<u8>
     }
     let mut current = bytes.to_vec();
     let mut report = Report::default();
+    let mut audit = Audit::default();
     for (page, rects) in &pages {
         current = match options.method {
-            Method::Precise => precise(&current, *page, rects, options.fill, &mut report)?,
-            Method::Flatten => flatten(&current, *page, rects, options.fill, &mut report)?,
+            Method::Precise => precise(
+                &current,
+                *page,
+                rects,
+                options.fill,
+                &mut report,
+                &mut audit,
+            )?,
+            Method::Flatten => flatten(
+                &current,
+                *page,
+                rects,
+                options.fill,
+                &mut report,
+                &mut audit,
+            )?,
         };
         report.pages += 1;
     }
-    Ok((current, report))
+    Ok((audit.finish(&current, &mut report)?, report))
 }
 
 /// A glyph as drawn: its origin, box, and the device vector of 1000 glyph units.
@@ -134,6 +161,8 @@ struct Probe<'p> {
     images: Vec<(Rect, Option<image::RgbaImage>)>,
     /// Pixels under an area that are not the box color (verification).
     leaks: usize,
+    vector_under: bool,
+    hits: Vec<bool>,
 }
 impl<'p> Probe<'p> {
     fn new(areas: &'p [Rect], fill: [f32; 3]) -> Self {
@@ -145,6 +174,8 @@ impl<'p> Probe<'p> {
             untagged_under: false,
             images: vec![],
             leaks: 0,
+            vector_under: false,
+            hits: vec![false; areas.len()],
         }
     }
     fn inside(&self, p: Point) -> bool {
@@ -152,7 +183,38 @@ impl<'p> Probe<'p> {
     }
 }
 impl<'a> Device<'a> for Probe<'_> {
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        if self.vector_under || path.is_empty() {
+            return;
+        }
+        let path = props.transform * path.clone();
+        let mut bounds = path.bounding_box();
+        let solid_rect = match mode {
+            DrawMode::Invisible => return,
+            DrawMode::Stroke(s) | DrawMode::FillAndStroke(_, s) => {
+                let [a, b, c, d, _, _] = props.transform.as_coeffs();
+                let pad = (f64::from(s.line_width) * (a.hypot(b) + c.hypot(d)) / 2.).max(0.5);
+                bounds = bounds.inflate(pad, pad);
+                false
+            }
+            DrawMode::Fill(_) => {
+                use hayro::kurbo::{ParamCurve, PathSeg};
+                matches!(props.paint, interpret::Paint::Color(_))
+                    && props.soft_mask.is_none()
+                    && path.segments().count() == 4
+                    && path.segments().all(|s| {
+                        matches!(s, PathSeg::Line(_))
+                            && (s.start().x == s.end().x || s.start().y == s.end().y)
+                    })
+            }
+        };
+        // A plain background entirely surrounding the mark is not outlined
+        // text. Other intersecting artwork needs a burned-in redaction.
+        self.vector_under = self
+            .areas
+            .iter()
+            .any(|r| r.overlaps(bounds) && !(solid_rect && bounds.contains_rect(*r)));
+    }
     fn push_clip_path(&mut self, _: &ClipPath) {}
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn pop_clip(&mut self) {}
@@ -210,6 +272,9 @@ impl<'a> Device<'a> for Probe<'_> {
                 let (dw, dh) = (data.width(), data.height());
                 let (sx, sy) = (w / dw as f64, h / dh as f64);
                 let mut out = image::RgbaImage::new(dw, dh);
+                let [a, b, c, d, _, _] = props.transform.as_coeffs();
+                let dx = (a.abs() * sx + c.abs() * sy) / 2.;
+                let dy = (b.abs() * sx + d.abs() * sy) / 2.;
                 for (u, v, px) in out.enumerate_pixels_mut() {
                     let i = (v * dw + u) as usize;
                     let rgb = match &data {
@@ -222,7 +287,17 @@ impl<'a> Device<'a> for Probe<'_> {
                         .map_or(255, |a| a.data[i]);
                     let p =
                         props.transform * Point::new((u as f64 + 0.5) * sx, (v as f64 + 0.5) * sy);
-                    *px = if self.areas.iter().any(|r| r.contains(p)) {
+                    // Cover intersecting pixel cells, including a mark
+                    // narrower than a single source pixel.
+                    let cell = Rect::new(p.x - dx, p.y - dy, p.x + dx, p.y + dy);
+                    let mut hit = false;
+                    for (r, touched) in self.areas.iter().zip(&mut self.hits) {
+                        if r.overlaps(cell) {
+                            *touched = true;
+                            hit = true;
+                        }
+                    }
+                    *px = if hit {
                         if a > 0 && rgb.iter().zip(self.fill).any(|(c, f)| c.abs_diff(f) > 8) {
                             leaks += 1;
                         }
@@ -258,7 +333,7 @@ fn probe<'p>(
         .enumerate()
         .map(|(i, r)| (r.operator_index, i))
         .collect();
-    let source = doc.get_and_decode_page_content(id)?;
+    let source = crate::content::for_rewrite(&doc, id)?;
     let mut operations = Vec::with_capacity(source.operations.len() + tags.len() * 2);
     for (index, op) in source.operations.into_iter().enumerate() {
         if let Some(run) = tags.get(&index) {
@@ -376,13 +451,18 @@ fn precise(
     areas: &[Rect],
     fill: [f32; 3],
     report: &mut Report,
+    audit: &mut Audit,
 ) -> Result<Vec<u8>> {
     let number = page + 1;
     let inside = |p: Point| areas.iter().any(|a| a.contains(p));
     let runs = crate::document::text_runs(bytes, number as u32).with_context(|| {
         format!("Page {number}: its text could not be read. Use Flatten pages.")
     })?;
-    let before = probe(bytes, page, &runs, areas, fill)?;
+    let mut before = probe(bytes, page, &runs, areas, fill)?;
+    ensure!(
+        !before.vector_under,
+        "Page {number}: a marked area overlaps vector artwork. Use Flatten pages to remove it safely."
+    );
     ensure!(
         !before.untagged_under,
         "Page {number}: text under a marked area is inside a form object, which Ashina can't edit glyph by glyph. Use Flatten pages."
@@ -392,8 +472,17 @@ fn precise(
         .get_pages()
         .get(&(number as u32))
         .context("Page not found")?;
+    audit.start_page(&mut doc, id)?;
     let fonts = doc.get_page_fonts(id)?;
     let mut operations = crate::content::for_rewrite(&doc, id)?.operations;
+    ensure!(
+        !operations.iter().any(|op| op.operator == "BDC"
+            && op
+                .operands
+                .first()
+                .is_some_and(|tag| tag.as_name().is_ok_and(|name| name == b"OC"))),
+        "Page {number} has optional layers. Use Flatten pages."
+    );
     let run_of: HashMap<usize, usize> = runs
         .iter()
         .enumerate()
@@ -402,9 +491,12 @@ fn precise(
     let mut removed: HashSet<(i64, i64)> = HashSet::new();
     let key = |p: Point| ((p.x * 100.).round() as i64, (p.y * 100.).round() as i64);
     let mut replacements = vec![];
+    let mut carried = 0.;
     for (ri, run) in runs.iter().enumerate() {
         let glyphs = before.runs.get(&ri).map(Vec::as_slice).unwrap_or(&[]);
-        let op = &operations[run.operator_index];
+        let op = operations
+            .get(run.operator_index)
+            .context("Text operator missing. Use Flatten pages.")?;
         if glyphs.is_empty() {
             // Clipping-only text is never drawn, so its position can't be checked.
             let shows =
@@ -425,11 +517,11 @@ fn precise(
             .and_then(|w| pieces(op, w))
             .filter(|p| p.iter().filter(|p| matches!(p, Piece::Code(_))).count() == glyphs.len())
             .with_context(|| format!("Page {number}: text under a marked area uses a font encoding Ashina can't split. Use Flatten pages."))?;
-        let next = continues_at(&operations, run.operator_index)
+        let following_run = continues_at(&operations, run.operator_index)
             .and_then(|i| run_of.get(&i))
             .and_then(|r| before.runs.get(r))
-            .and_then(|g| g.first())
-            .map(|g| g.origin);
+            .and_then(|g| g.first());
+        let next = following_run.map(|g| g.origin);
         let mut array = vec![];
         let mut text = vec![];
         let flush = |text: &mut Vec<u8>, array: &mut Vec<Object>| {
@@ -441,19 +533,27 @@ fn precise(
             }
         };
         let mut g = 0;
+        let mut gap = std::mem::take(&mut carried);
         for (k, piece) in parts.iter().enumerate() {
             match piece {
                 Piece::Number(n) => {
                     flush(&mut text, &mut array);
-                    array.push(Object::Real(*n as f32));
+                    gap += n;
                 }
                 Piece::Code(code) => {
                     let glyph = glyphs[g];
                     if !inside(glyph.rect.center()) {
+                        if gap != 0. {
+                            array.push(Object::Real(gap as f32));
+                            gap = 0.;
+                        }
                         text.extend_from_slice(code);
                     } else {
                         flush(&mut text, &mut array);
                         removed.insert(key(glyph.origin));
+                        for (r, hit) in areas.iter().zip(&mut before.hits) {
+                            *hit |= r.contains(glyph.rect.center());
+                        }
                         report.glyphs += 1;
                         // Keep the following glyph where it was: replace this glyph's
                         // advance by an equal adjustment along the text direction.
@@ -470,9 +570,7 @@ fn precise(
                             let advance = (following - glyph.origin) + glyph.ex * (between / 1000.);
                             let length = glyph.ex.hypot2();
                             if length > 1e-12 {
-                                array.push(Object::Real(
-                                    (-1000. * advance.dot(glyph.ex) / length) as f32,
-                                ));
+                                gap -= 1000. * advance.dot(glyph.ex) / length;
                             }
                         }
                     }
@@ -481,6 +579,22 @@ fn precise(
             }
         }
         flush(&mut text, &mut array);
+        // Never leave one width per removed glyph, or internal kerning.
+        if gap != 0. && next.is_some() {
+            // Some producers emit a separate Tj for each character. Merge
+            // adjacent gaps across those operators as long as text state
+            // doesn't change between them.
+            if runs
+                .get(ri + 1)
+                .is_some_and(|r| r.operator_index == run.operator_index + 1)
+                && following_run.is_some_and(|g| inside(g.rect.center()))
+            {
+                carried = gap;
+            } else {
+                array.push(Object::Real(gap as f32));
+            }
+        }
+        let empty = array.is_empty();
         let show = Operation::new("TJ", vec![Object::Array(array)]);
         let replacement = match op.operator.as_str() {
             "'" => vec![Operation::new("T*", vec![]), show],
@@ -490,6 +604,7 @@ fn precise(
                 Operation::new("T*", vec![]),
                 show,
             ],
+            _ if empty => vec![],
             _ => vec![show],
         };
         replacements.push((run.operator_index, replacement));
@@ -498,6 +613,7 @@ fn precise(
     let page_images = crate::content::images(bytes, number as u32)?;
     let mut used = vec![false; page_images.len()];
     let mut xobjects: Option<Dictionary> = None;
+    let mut affected: HashSet<usize> = replacements.iter().map(|(i, _)| *i).collect();
     for (bbox, covered) in &before.images {
         let Some(covered) = covered else {
             bail!(
@@ -517,6 +633,12 @@ fn precise(
             );
         };
         used[k] = true;
+        let index = page_images[k].index;
+        affected.insert(index);
+        let source = operations
+            .get(index)
+            .context("Image operator missing. Use Flatten pages.")?;
+        audit.objects.insert(resources::source(&doc, id, source)?);
         let image_id = crate::content::embed_image(&mut doc, covered)?;
         let xo = xobjects.get_or_insert_with(|| {
             crate::content::resources(&doc, id)
@@ -541,18 +663,40 @@ fn precise(
         operations[page_images[k].index].operands = vec![Object::Name(name.into_bytes())];
         report.images += 1;
     }
+    let names = cleanup::clear_spans(&mut operations, &affected)?;
+    cleanup::clear_properties(&mut doc, id, Some(&names))?;
+    let mut resources = crate::content::resources(&doc, id)?;
     replacements.sort_by_key(|(i, _)| std::cmp::Reverse(*i));
     for (index, ops) in replacements {
         operations.splice(index..=index, ops);
     }
-    let mut resources = crate::content::resources(&doc, id)?;
     if let Some(xo) = xobjects {
         resources.set("XObject", xo);
     }
     cover(
         &mut doc, id, page, bytes, operations, resources, areas, fill,
     )?;
-    report.annotations += remove_annotations(&mut doc, id, page, bytes, areas)?;
+    report.annotations += fields::remove(
+        &mut doc,
+        id,
+        page,
+        bytes,
+        areas,
+        &mut before.hits,
+        report,
+        audit,
+    )?;
+    ensure!(
+        before.hits.iter().all(|hit| *hit),
+        "Page {number}: no removable content was found in one or more marked areas. Check the marks or use Flatten pages."
+    );
+    audit.expected.insert(
+        id,
+        Sha256::digest(
+            doc.get_page_content_with_limit(id, crate::viewer::MAX_FILE_BYTES as usize)?,
+        )
+        .into(),
+    );
     let result = crate::content::serialize(&mut doc)?;
     // Check the result: nothing readable under a box, everything else in place.
     // Annotations are compared apart: those under a box are already gone.
@@ -665,100 +809,6 @@ fn cover(
     Ok(())
 }
 
-/// Remove annotations (and form widgets) that overlap an area.
-fn remove_annotations(
-    doc: &mut Document,
-    id: ObjectId,
-    page: usize,
-    bytes: &[u8],
-    areas: &[Rect],
-) -> Result<usize> {
-    let (_, transform) = *crate::annotations::page_geometry(bytes)?
-        .get(page)
-        .context("Page geometry missing")?;
-    let annots = match doc.get_dictionary(id)?.get(b"Annots") {
-        Ok(Object::Reference(r)) => doc.get_object(*r)?.as_array()?.clone(),
-        Ok(Object::Array(a)) => a.clone(),
-        _ => return Ok(0),
-    };
-    let mut kept = vec![];
-    let mut removed = HashSet::new();
-    for item in annots {
-        let overlaps = item
-            .as_reference()
-            .ok()
-            .and_then(|r| doc.get_dictionary(r).ok())
-            .or_else(|| item.as_dict().ok())
-            .and_then(|d| d.get(b"Rect").ok())
-            .and_then(|r| r.as_array().ok())
-            .and_then(|r| {
-                let v: Vec<f32> = r.iter().filter_map(|v| v.as_float().ok()).collect();
-                (v.len() == 4)
-                    .then(|| crate::content::displayed_rect([v[0], v[1], v[2], v[3]], transform))
-            })
-            .is_some_and(|r| {
-                let r = Rect::new(r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64);
-                areas.iter().any(|a| a.overlaps(r))
-            });
-        if overlaps {
-            if let Ok(r) = item.as_reference() {
-                removed.insert(r);
-            }
-        } else {
-            kept.push(item);
-        }
-    }
-    let count = removed.len();
-    if count == 0 {
-        return Ok(0);
-    }
-    doc.get_dictionary_mut(id)?.set("Annots", kept);
-    // Removed widgets leave the form; a parent field left without widgets loses its value.
-    if let Ok(root) = doc.trailer.get(b"Root").and_then(Object::as_reference)
-        && let Ok(Object::Reference(form)) = doc
-            .get_dictionary(root)
-            .and_then(|c| c.get(b"AcroForm"))
-            .cloned()
-        && let Ok(fields) = doc
-            .get_dictionary(form)
-            .and_then(|f| f.get(b"Fields"))
-            .and_then(Object::as_array)
-            .cloned()
-    {
-        let fields: Vec<Object> = fields
-            .into_iter()
-            .filter(|f| f.as_reference().is_ok_and(|r| !removed.contains(&r)))
-            .collect();
-        doc.get_dictionary_mut(form)?.set("Fields", fields);
-    }
-    let parents: Vec<(ObjectId, Vec<Object>)> = doc
-        .objects
-        .iter()
-        .filter_map(|(oid, o)| {
-            let kids = o.as_dict().ok()?.get(b"Kids").ok()?.as_array().ok()?;
-            kids.iter()
-                .any(|k| k.as_reference().is_ok_and(|r| removed.contains(&r)))
-                .then(|| {
-                    (
-                        *oid,
-                        kids.iter()
-                            .filter(|k| k.as_reference().is_ok_and(|r| !removed.contains(&r)))
-                            .cloned()
-                            .collect(),
-                    )
-                })
-        })
-        .collect();
-    for (parent, kids) in parents {
-        let dict = doc.get_dictionary_mut(parent)?;
-        if kids.is_empty() {
-            dict.remove(b"V");
-        }
-        dict.set("Kids", kids);
-    }
-    Ok(count)
-}
-
 /// Replace the page with an image of it, boxes burned in.
 fn flatten(
     bytes: &[u8],
@@ -766,6 +816,7 @@ fn flatten(
     areas: &[Rect],
     fill: [f32; 3],
     report: &mut Report,
+    audit: &mut Audit,
 ) -> Result<Vec<u8>> {
     const SCALE: f32 = 200. / 72.;
     let mut doc = crate::content::editable(bytes)?;
@@ -796,8 +847,11 @@ fn flatten(
             }
         }
     }
+    audit.start_page(&mut doc, id)?;
+    resources::collect(&doc, id, &mut audit.objects)?;
+    cleanup::clear_properties(&mut doc, id, None)?;
     image_page(&mut doc, id, size, transform, [w, h], rgba)?;
-    report.annotations += remove_annotations(&mut doc, id, page, bytes, areas)?;
+    report.annotations += fields::remove(&mut doc, id, page, bytes, areas, &mut [], report, audit)?;
     report.flattened += 1;
     crate::content::serialize(&mut doc)
 }

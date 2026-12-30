@@ -47,7 +47,12 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
             _ => return None,
         },
     };
+    if cs.num_components() == 0 || !(1..=16).contains(&bpc) {
+        return None;
+    }
     let has_alpha = image.has_alpha();
+    let total_channels = cs.num_components().checked_add(u8::from(has_alpha))?;
+    crate::object::stream::checked_image_samples(width, height, usize::from(total_channels))?;
     let mut decoder_context = hayro_jpeg2000::DecoderContext::default();
     let bitmap = image.decode(&mut decoder_context).ok()?.data_u8();
 
@@ -55,7 +60,6 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
         (bitmap, None)
     } else {
         // Extract the alpha channel.
-        let total_channels = cs.num_components() + 1;
         let mut color_channels = Vec::with_capacity(
             (bitmap.len() / total_channels as usize) * cs.num_components() as usize,
         );
@@ -96,7 +100,7 @@ fn scale(
     width: u32,
     height: u32,
 ) -> Option<Vec<u8>> {
-    if bit_per_component == 0 || bit_per_component > 32 {
+    if num_components == 0 || !(1..=16).contains(&bit_per_component) {
         return None;
     }
 
@@ -107,6 +111,9 @@ fn scale(
         .checked_mul(num_components as usize)?
         .checked_mul(bit_per_component as usize)?;
     let input_len = bits_per_row.div_ceil(8).checked_mul(height as usize)?;
+    if input_len > crate::object::stream::MAX_DECODED_BYTES {
+        return None;
+    }
     let mut input = vec![0; input_len];
     let mut writer = BitWriter::new(&mut input, bit_per_component)?;
     let components_per_row = (num_components as usize).checked_mul(width as usize)?;
@@ -124,4 +131,12 @@ fn scale(
     input.truncate(final_pos);
 
     Some(input)
+}
+
+#[test]
+fn checks_repacked_sample_size_and_depth() {
+    assert_eq!(scale(&[255], 16, 1, 1, 1), Some(vec![255, 255]));
+    assert!(scale(&[255], 32, 1, 1, 1).is_none());
+    assert!(scale(&[], 8, 0, 1, 1).is_none());
+    assert!(scale(&[], 16, 4, 8192, 8192).is_none());
 }

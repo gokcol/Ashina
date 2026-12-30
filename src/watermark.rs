@@ -4,7 +4,7 @@
 //! Each watermark is its own content stream, marked `/MyPDFWatermark` on the
 //! stream and in its marked content, so it can be removed again even after
 //! another edit merges the page's streams.
-use crate::header_footer::{content_ids, isolation};
+use crate::header_footer::{content_ids, isolation, marked_stream};
 use anyhow::{Context as _, Result, ensure};
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, Stream, dictionary};
@@ -326,26 +326,20 @@ fn stamp_stream(stream: &Stream) -> Option<bool> {
     let kind = stream.dict.get(MARK).ok()?.as_name().ok()?;
     Some(kind != WRAP.as_bytes())
 }
-fn mentions(stream: &Stream) -> bool {
-    let raw = stream
-        .decompressed_content()
-        .unwrap_or_else(|_| stream.content.clone());
-    raw.windows(MARK.len()).any(|w| w == MARK)
-}
-
 /// The number of pages carrying a watermark added by Ashina.
 pub fn count(bytes: &[u8]) -> Result<usize> {
     let doc = Document::load_mem(bytes)?;
     let mut pages = 0;
     for id in doc.get_pages().into_values() {
-        let found = content_ids(&doc, id)?.into_iter().any(|s| {
-            doc.get_object(s)
-                .and_then(Object::as_stream)
-                .is_ok_and(|s| {
-                    stamp_stream(s) == Some(true) || stamp_stream(s).is_none() && mentions(s)
-                })
-        });
-        pages += found as usize;
+        for stream_id in content_ids(&doc, id)? {
+            let stream = doc.get_object(stream_id)?.as_stream()?;
+            if stamp_stream(stream) == Some(true)
+                || stamp_stream(stream).is_none() && marked_stream(stream, MARK)?.is_some()
+            {
+                pages += 1;
+                break;
+            }
+        }
     }
     Ok(pages)
 }
@@ -369,12 +363,11 @@ pub fn remove(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
                 }
                 Some(false) => {}
                 // Another edit may have merged the watermark into the page's content.
-                None if mentions(stream) => {
-                    let content = Content::decode(
-                        &stream
-                            .decompressed_content()
-                            .unwrap_or_else(|_| stream.content.clone()),
-                    )?;
+                None => {
+                    let Some(content) = marked_stream(stream, MARK)? else {
+                        kept.push(stream_id);
+                        continue;
+                    };
                     let mut operations = Vec::with_capacity(content.operations.len());
                     let mut skipping = 0usize;
                     for op in content.operations {
@@ -397,7 +390,6 @@ pub fn remove(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
                     replacement.set_plain_content(Content { operations }.encode()?);
                     doc.objects.insert(stream_id, Object::Stream(replacement));
                 }
-                None => {}
             }
             kept.push(stream_id);
         }

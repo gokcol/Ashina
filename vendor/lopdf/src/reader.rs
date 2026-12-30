@@ -25,7 +25,7 @@ use crate::load_options::{FilterFunc, LoadOptions};
 use crate::object_stream::ObjectStream;
 use crate::parser;
 use crate::xref::{Xref, XrefEntry, XrefType};
-use crate::{Dictionary, Document, Error, IncrementalDocument, Object, ObjectId, Result};
+use crate::{DecompressError, Dictionary, Document, Error, IncrementalDocument, Object, ObjectId, Result};
 
 #[cfg(not(feature = "async"))]
 impl Document {
@@ -109,6 +109,49 @@ impl Document {
             normal_offsets: Vec::new(),
         }
         .read(options.filter)
+    }
+
+    /// Re-read a freshly written, non-incremental encrypted PDF. Validate the
+    /// writer's protection, object count and page tree, without retaining the
+    /// password or returning any plaintext. Do not repair a malformed output.
+    pub fn verify_encrypted_save(
+        buffer: &[u8], state: &EncryptionState, pages: &BTreeMap<u32, ObjectId>, objects: usize,
+        file_id: &[u8],
+    ) -> Result<()> {
+        let mut reader = Reader {
+            buffer,
+            document: Document::new(),
+            encryption_state: Some(state.clone()),
+            raw_objects: BTreeMap::new(),
+            password: None,
+            strict: false,
+            max_decompressed_size: LoadOptions::default().max_decompressed_size,
+            normal_offsets: Vec::new(),
+        };
+        let (xref, trailer) = reader.resolve_xref_and_trailer()?;
+        let encryption = trailer.get(b"Encrypt")?.as_reference()?;
+        let id = trailer.get(b"ID")?.as_array()?.first().ok_or(ParseError::InvalidTrailer)?;
+        if id.as_str()? != file_id {
+            return Err(ParseError::InvalidTrailer.into());
+        }
+        reader.document.trailer = trailer;
+        reader.set_reference_table(xref);
+        if reader.get_object(encryption, &mut HashSet::new())?.as_dict()? != &state.encode()? {
+            return Err(ParseError::InvalidTrailer.into());
+        }
+        for (&number, entry) in &reader.document.reference_table.entries {
+            if let XrefEntry::Normal { generation, .. } = entry {
+                let id = (number, *generation);
+                if id != encryption {
+                    let obj = reader.get_object(id, &mut HashSet::new())?;
+                    reader.document.objects.insert(id, obj);
+                }
+            }
+        }
+        if reader.document.objects.len() != objects || reader.document.get_pages() != *pages {
+            return Err(ParseError::InvalidTrailer.into());
+        }
+        Ok(())
     }
 
     /// Load a PDF document from a memory slice with a password for encrypted PDFs.
@@ -478,8 +521,7 @@ pub struct Reader<'a> {
     pub strict: bool,                             // Reject non-conforming PDFs when true
     /// Maximum decompressed size, in bytes, allowed for any single stream
     /// (object streams and cross-reference streams) decoded during loading.
-    /// `None` (the default) applies no limit; set it to guard against
-    /// decompression bombs. See [`crate::LoadOptions`].
+    /// `None` uses the structural stream budget from [`crate::LoadOptions`].
     pub max_decompressed_size: Option<usize>,
     /// Sorted unique byte offsets of every `XrefEntry::Normal` entry in the
     /// final cross-reference table. Built once when the table is complete so
@@ -595,6 +637,7 @@ impl Reader<'_> {
 
         let (xref, trailer) = match self.resolve_xref_and_trailer() {
             Ok(resolved) => resolved,
+            Err(err @ Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => return Err(err),
             Err(err) => match self.reconstruct_xref_and_trailer() {
                 Some(reconstructed) => {
                     warn!("cross-reference resolution failed ({err}); recovered by scanning for indirect objects");
@@ -798,6 +841,7 @@ impl Reader<'_> {
         // Fall back to reconstruction only after all standard resolution fails.
         let (xref, trailer) = match self.resolve_xref_and_trailer() {
             Ok(resolved) => resolved,
+            Err(err @ Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => return Err(err),
             Err(err) => match self.reconstruct_xref_and_trailer() {
                 Some(reconstructed) => {
                     warn!("cross-reference resolution failed ({err}); recovered by scanning for indirect objects");
@@ -911,6 +955,7 @@ impl Reader<'_> {
                                 }
                             }
                         }
+                        Err(err @ Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => return Err(err),
                         Err(_e) => {}
                     }
                 }
@@ -1011,6 +1056,8 @@ impl Reader<'_> {
                     if stream.dict.has_type(b"ObjStm") && !is_encrypted {
                         let obj_stream = match ObjectStream::new_with_limit(stream, self.max_decompressed_size) {
                             Ok(obj_stream) => obj_stream,
+                            // Never hand an editor a document with missing objects.
+                            Err(err @ Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => return Err(err),
                             // Not an encryption-related loss, so it obeys the same
                             // strict-mode policy as any other load error.
                             Err(e) => {

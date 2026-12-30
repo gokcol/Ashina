@@ -815,7 +815,7 @@ impl RevisionAnalysis {
     /// `0..length1` and `offset2..offset2+length2`. The total coverage is
     /// `offset2 + length2`, which should equal a revision boundary.
     pub fn find_signature_revision(&self, byte_range: &[usize; 4]) -> Option<usize> {
-        let covered_length = byte_range[2] + byte_range[3];
+        let covered_length = byte_range[2].checked_add(byte_range[3])?;
         self.revisions
             .iter()
             .position(|r| r.length == covered_length)
