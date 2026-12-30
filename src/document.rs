@@ -66,14 +66,9 @@ impl RunLayout {
 }
 
 pub fn has_signatures(doc: &Document) -> bool {
-    doc.objects.values().any(|o| {
-        o.as_dict().is_ok_and(|d| {
-            d.get(b"Type")
-                .and_then(Object::as_name)
-                .is_ok_and(|v| v == b"Sig")
-                || (d.get(b"ByteRange").is_ok() && d.get(b"Contents").is_ok())
-        })
-    })
+    crate::signature_edit::signature_dictionaries(doc)
+        .next()
+        .is_some()
 }
 
 fn shown_bytes(op: &Operation) -> Result<Option<Vec<u8>>> {

@@ -1,5 +1,6 @@
 //! Exercise the readers used for viewing (Hayro) and rewriting (lopdf), and
 //! Ashina's own writers. All input PDFs are built in memory.
+mod budgets;
 #[path = "../support/cases.rs"]
 mod config;
 mod encode;

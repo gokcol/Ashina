@@ -224,6 +224,90 @@ pub(crate) fn check_stage_name(
     Ok(temporary)
 }
 
+/// The destination already holds the staged bytes, but the rename's
+/// durability is unknown. Callers must keep the unsaved revision.
+#[derive(Debug)]
+pub struct DirectorySyncFailed;
+
+impl std::fmt::Display for DirectorySyncFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The file was written, but its folder could not be synced. Use Save As to keep a separate copy.")
+    }
+}
+
+/// Complete publication before reporting success to the document or
+/// recovery tracker. If the directory cannot be synced, a name may already
+/// have changed on disk. Keep the unsaved revision in that case.
+pub(crate) fn commit_stage(
+    temporary: tempfile::NamedTempFile,
+    path: &Path,
+    replace: bool,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            SetFileAttributesW,
+        };
+        fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+            let mut encoded: Vec<_> = path.as_os_str().encode_wide().collect();
+            if encoded.contains(&0) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            encoded.push(0);
+            Ok(encoded)
+        }
+        let from = wide(temporary.path())?;
+        let to = wide(path)?;
+        let flags = MOVEFILE_WRITE_THROUGH
+            | if replace {
+                MOVEFILE_REPLACE_EXISTING
+            } else {
+                0
+            };
+        // As in tempfile::persist, remove the temporary attribute before
+        // publication. Both paths are NUL-terminated and live through the call.
+        unsafe {
+            if SetFileAttributesW(from.as_ptr(), FILE_ATTRIBUTE_NORMAL) == 0
+                || MoveFileExW(from.as_ptr(), to.as_ptr(), flags) == 0
+            {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
+        // Never unlink a file recreated at the old stage name after the move.
+        let mut temporary = temporary;
+        temporary.disable_cleanup(true);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        commit_with_sync(temporary, path, replace, |parent| {
+            File::open(parent)?.sync_all()
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn commit_with_sync(
+    temporary: tempfile::NamedTempFile,
+    path: &Path,
+    replace: bool,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
+    if replace {
+        temporary.persist(path)
+    } else {
+        temporary.persist_noclobber(path)
+    }
+    .map_err(|e| e.error)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    sync(parent).context(DirectorySyncFailed)
+}
+
 // All fallible staging work happens before the destination is touched. Keep
 // the writer injectable so partial writes exercise the real publication path.
 fn publish(
@@ -269,31 +353,23 @@ fn publish(
             // Release our own sharing restriction. Another open reader may
             // still block MoveFileExW. Never fall back to writing in place.
             drop(_destination);
-            temporary.persist(path).map_err(|failure| {
-                // Drop the uncommitted file even while the caller holds the error.
-                let cause = failure.error;
-                let message = match cause.raw_os_error().map(|code| code as u32) {
+            commit_stage(temporary, path, true).map_err(|cause| {
+                let code = cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::raw_os_error);
+                let message = match code.map(|code| code as u32) {
                     Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => {
                         format!("Windows could not replace {}. Close other copies of the PDF and retry, or use Save As to save a separate copy", path.display())
                     }
                     _ => format!("cannot replace {}", path.display()),
                 };
-                anyhow::Error::new(cause).context(message)
+                cause.context(message)
             })?;
         }
         #[cfg(not(windows))]
-        temporary
-            .persist(path)
-            .with_context(|| format!("cannot replace {}", path.display()))?;
+        commit_stage(temporary, path, true)
+            .with_context(|| format!("cannot confirm replacement of {}", path.display()))?;
     } else {
-        check_stage_name(temporary, &verified)?
-            .persist_noclobber(path)
-            .with_context(|| {
-                format!(
-                    "cannot create {}; existing files are preserved",
-                    path.display()
-                )
-            })?;
+        commit_stage(check_stage_name(temporary, &verified)?, path, false)
+            .with_context(|| format!("cannot confirm creation of {}", path.display()))?;
     }
     Ok(())
 }
@@ -302,6 +378,31 @@ fn publish(
 mod tests {
     use super::*;
     use std::{fs, io::ErrorKind, sync::Barrier};
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_failed_directory_flush_does_not_acknowledge_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("working.pdf");
+        for replace in [false, true] {
+            let mut stage = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            stage.write_all(b"revision").unwrap();
+            let err = commit_with_sync(stage, &path, replace, |parent| {
+                assert_eq!(parent, dir.path());
+                assert_eq!(fs::read(&path).unwrap(), b"revision");
+                Err(std::io::Error::other("simulated sync failure"))
+            })
+            .unwrap_err();
+            assert!(err.is::<DirectorySyncFailed>());
+            assert!(format!("{err:#}").contains("simulated sync failure"));
+            assert!(err.to_string().contains("Save As"));
+            // A collision happens before publication and must never carry
+            // the same marker, even when both errors have the same kind.
+            let collision = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            let err = commit_with_sync(collision, &path, false, |_| unreachable!()).unwrap_err();
+            assert!(!err.is::<DirectorySyncFailed>());
+        }
+    }
 
     #[test]
     fn final_output_must_fit_back_through_the_reader() {

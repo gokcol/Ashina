@@ -416,11 +416,13 @@ impl State {
                         {
                             action = Some(Action::Install);
                         }
-                    } else if ui
-                        .add(ActionButton::new(Icon::Export, "Download Windows update").primary())
-                        .clicked()
+                    } else if let Some(page) =
+                        release::windows_release_page(report.channel, &update.url)
+                        && ui
+                            .add(ActionButton::new(Icon::Export, "View Windows release").primary())
+                            .clicked()
                     {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&update.url));
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
                     }
                 }
                 ui.hyperlink_to("GitHub releases", release::RELEASES_URL);

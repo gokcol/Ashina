@@ -12,11 +12,12 @@ enum Load {
     Failed(String),
 }
 
-/// Only keep the recipe in memory. Previous image revisions can be reached
-/// via Undo. They refer to resources already present in those revisions.
+/// Keep a single shared PNG for the adjustment session, never a hidden copy
+/// in the edited PDF. Successful saves retire the corresponding recipes.
 #[derive(Clone)]
 pub(super) struct Adjustment {
     original: String,
+    png: Arc<Vec<u8>>,
     options: RasterOptions,
     revision: u64,
 }
@@ -40,6 +41,7 @@ impl Adjustments {
                 change.replacement,
                 Adjustment {
                     original: change.resource,
+                    png: change.png,
                     options: change.options,
                     revision,
                 },
@@ -59,30 +61,31 @@ pub(super) struct Applied {
     pub options: RasterOptions,
     resource: String,
     replacement: String,
+    png: Arc<Vec<u8>>,
 }
 
 #[derive(Clone)]
 pub(in crate::desktop) struct Apply {
     pub(super) change: Applied,
-    original: Arc<Vec<u8>>,
 }
 
 impl Apply {
     pub(super) fn write(self, pdf: &[u8]) -> anyhow::Result<(Vec<u8>, Applied)> {
         let change = self.change;
-        // Non-UTF8 names cannot be used as a lossless PDF resource reference.
-        let png = if change.options == RasterOptions::default() {
-            change
-                .resource
-                .contains(char::REPLACEMENT_CHARACTER)
-                .then(|| self.original.as_ref().clone())
+        let reset = change.options == RasterOptions::default();
+        let png = if reset {
+            change.png.as_ref().clone()
         } else {
-            Some(image_effects::raster(&self.original, change.options)?)
+            image_effects::raster(&change.png, change.options)?
         };
         let edit = content::ImageEdit::Appearance {
             original: change.resource.clone(),
-            replacement: change.replacement.clone(),
-            png,
+            replacement: if reset && !change.resource.contains(char::REPLACEMENT_CHARACTER) {
+                change.resource.clone()
+            } else {
+                change.replacement.clone()
+            },
+            png: Some(png),
         };
         let bytes = content::edit_image(pdf, change.key.2 as u32 + 1, change.index, &edit)?;
         Ok((bytes, change))
@@ -114,15 +117,18 @@ impl EmbeddedEffects {
             Some(a) => (a.original.clone(), a.options, a.revision),
             None => (image.name.clone(), RasterOptions::default(), key.1),
         };
-        let mut original = image.clone();
-        original.name.clone_from(&resource);
+        let selected = image.clone();
+        let previous = previous.map(|a| a.png.clone());
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(|| -> anyhow::Result<Source> {
-                let png = Arc::new(content::image_resource_png(
-                    &pdf,
-                    key.2 as u32 + 1,
-                    &original,
-                )?);
+                let png = match previous {
+                    Some(png) => png,
+                    None => Arc::new(content::image_resource_png(
+                        &pdf,
+                        key.2 as u32 + 1,
+                        &selected,
+                    )?),
+                };
                 let preview = RasterPreview::new(&png)?;
                 Ok(Source { png, preview })
             })
@@ -268,11 +274,11 @@ impl EmbeddedEffects {
                     index: self.key.1,
                     options,
                     resource: self.resource.clone(),
+                    png: source.png.clone(),
                     // A fresh PDF resource name distinguishes even two versions
                     // of the same image on opposite sides of Undo.
                     replacement: format!("AshinaIm{:016x}", rand::random::<u64>()),
                 },
-                original: source.png.clone(),
             });
         }
         None
@@ -328,6 +334,7 @@ mod tests {
                         ..Default::default()
                     },
                     resource: "Im0".into(),
+                    png: Arc::new(vec![]),
                     replacement: name.into(),
                 },
                 revision,

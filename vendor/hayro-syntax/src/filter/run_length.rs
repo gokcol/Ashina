@@ -3,6 +3,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
+    decode_bounded(data, crate::object::stream::MAX_DECODED_BYTES)
+}
+
+fn decode_bounded(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     let mut reader = Reader::new(data);
     let mut decoded = vec![];
 
@@ -17,11 +21,17 @@ pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
                     break;
                 };
 
+                if bytes.len() > limit - decoded.len() {
+                    return None;
+                }
                 decoded.extend(bytes);
             }
             _ => {
                 let length = 257 - length as usize;
-                decoded.extend([reader.read_byte()?].repeat(length));
+                if length > limit - decoded.len() {
+                    return None;
+                }
+                decoded.resize(decoded.len() + length, reader.read_byte()?);
             }
         }
     }
@@ -36,6 +46,9 @@ mod tests {
     #[test]
     fn run_length() {
         let input = vec![4, 10, 11, 12, 13, 14, 253, 3, 128];
+        assert!(super::decode_bounded(&input, 4).is_none());
+        assert!(super::decode_bounded(&input, 8).is_none());
+        assert_eq!(super::decode_bounded(&input, 9), decode(&input));
         assert_eq!(
             decode(&input).unwrap(),
             vec![10, 11, 12, 13, 14, 3, 3, 3, 3]

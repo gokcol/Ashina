@@ -113,7 +113,12 @@ impl<'a> ImageXObject<'a> {
         let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
         let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
 
-        if width == 0 || height == 0 {
+        let components = image_cs
+            .as_ref()
+            .map_or(1, |cs| cs.num_components() as usize);
+        if hayro_syntax::object::stream::checked_image_samples(width, height, components).is_none()
+        {
+            warning_sink(crate::InterpreterWarning::ImageDecodeFailure);
             return None;
         }
 

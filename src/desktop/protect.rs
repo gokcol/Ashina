@@ -13,6 +13,20 @@ pub(super) struct Locked {
     rx: Option<mpsc::Receiver<Result<security::Opened, String>>>,
 }
 impl Locked {
+    pub(super) fn submit(&mut self, ctx: &egui::Context, password: Zeroizing<String>) {
+        let (tx, rx) = mpsc::channel();
+        let encrypted = self.encrypted.clone();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let result = background_result(|| security::open(encrypted, &password))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(result);
+            wake.request_repaint();
+        });
+        self.rx = Some(rx);
+        self.error = None;
+    }
+
     pub(super) fn byte_len(&self) -> usize {
         self.encrypted.len()
     }
@@ -50,6 +64,13 @@ impl Viewer {
         {
             locked.rx = None;
             match result {
+                Ok(opened)
+                    if self.recovery.restoring(tab.id) && opened.protection().restricted() =>
+                {
+                    locked.error =
+                        Some("Use the owner password to restore an editable copy.".into());
+                    locked.focus = true;
+                }
                 Ok(opened) => {
                     tab.locked = None;
                     let wake = ctx.clone();
@@ -57,8 +78,10 @@ impl Viewer {
                     self.status = Some((
                         if protection.restricted() {
                             "Protected PDF • Read-only • Save As preserves the original".into()
+                        } else if protection.supports_recovery() {
+                            "Unlocked • Recovery copies keep this PDF’s protection".into()
                         } else {
-                            "Unlocked • Saving preserves document protection".into()
+                            "Recovery is off for this protected PDF • Save manually".into()
                         },
                         false,
                     ));
@@ -143,17 +166,8 @@ impl Viewer {
             cancel = true;
         }
         if open && !working && !cancel {
-            let (tx, rx) = mpsc::channel();
-            let encrypted = locked.encrypted.clone();
-            let password = locked.typed.clone();
-            let wake = ctx.clone();
-            std::thread::spawn(move || {
-                let result = security::open(encrypted, &password).map_err(|e| format!("{e:#}"));
-                let _ = tx.send(result);
-                wake.request_repaint();
-            });
-            locked.rx = Some(rx);
-            locked.error = None;
+            let password = std::mem::take(&mut locked.typed);
+            locked.submit(ctx, password);
         }
         if cancel {
             self.close(self.active);
@@ -390,14 +404,7 @@ mod tests {
         // A wrong password is refused and asked again.
         let try_password = |app: &mut Viewer, password: &str| {
             let locked = app.tabs[0].locked.as_mut().unwrap();
-            locked.typed = Zeroizing::new(password.into());
-            let (tx, rx) = mpsc::channel();
-            let encrypted = locked.encrypted.clone();
-            let password = password.to_owned();
-            std::thread::spawn(move || {
-                let _ = tx.send(security::open(encrypted, &password).map_err(|e| format!("{e:#}")));
-            });
-            locked.rx = Some(rx);
+            locked.submit(&ctx, Zeroizing::new(password.into()));
         };
         try_password(&mut app, "yanlış");
         until(&mut app, &|a| {
@@ -415,11 +422,11 @@ mod tests {
         assert!(!security::needs_password(
             &app.tabs[0].session.as_ref().unwrap().source
         ));
-        // Its content is never written to autosave.
+        // Recovery is now available when it can preserve protection.
         app.tabs[0].session.as_mut().unwrap().mark_unsaved();
         for _ in 0..3 {
             frame(&mut app);
         }
-        assert!(!app.recovery_tracks(app.tabs[0].id));
+        assert!(app.recovery_tracks(app.tabs[0].id));
     }
 }

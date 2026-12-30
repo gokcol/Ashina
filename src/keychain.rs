@@ -46,13 +46,13 @@ pub fn evaluate(chain: &[Vec<u8>]) -> bool {
     else {
         return false;
     };
-    let _ = trust.set_network_fetch_allowed(false);
-    trust.evaluate_with_error().is_ok()
+    trust.set_network_fetch_allowed(false).is_ok() && trust.evaluate_with_error().is_ok()
 }
 
 /// Mark a certificate "Always Trust" for this user, as Keychain Access does.
 /// macOS asks for the user's password before changing trust settings.
 pub fn trust(der: &[u8]) -> Result<()> {
+    crate::trust::check_document_signer(der)?;
     let certificate = SecCertificate::from_der(der).context("Not a valid certificate")?;
     TrustSettings::new(Domain::User)
         .set_trust_settings_always(&certificate)

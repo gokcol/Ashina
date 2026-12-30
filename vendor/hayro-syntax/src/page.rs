@@ -8,6 +8,7 @@ use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::array::ArrayIter;
 use crate::object::dict::keys::*;
+use crate::object::stream::MAX_DECODED_BYTES;
 use crate::object::{MaybeRef, Object};
 use crate::reader::ReaderContext;
 use crate::sync::{FxHashSet, OnceLock};
@@ -254,22 +255,22 @@ impl<'a> Page<'a> {
 
     /// Return the decoded content stream of the page.
     pub fn page_stream(&self) -> Option<&[u8]> {
-        let convert_single = |s: Stream<'_>| {
-            let data = s.decoded().ok()?;
-            Some(data.to_vec())
-        };
-
         self.page_streams
             .get_or_init(|| {
                 if let Some(stream) = self.inner.get::<Stream<'_>>(CONTENTS) {
-                    convert_single(stream)
+                    let data = stream.decoded().ok()?;
+                    (data.len() <= MAX_DECODED_BYTES).then(|| data.into_owned())
                 } else if let Some(array) = self.inner.get::<Array<'_>>(CONTENTS) {
-                    let streams = array.iter::<Stream<'_>>().flat_map(convert_single);
-
+                    // Returning a prefix on a failed stream would let an
+                    // export bake an incomplete page into the saved PDF.
                     let mut collected = vec![];
-
-                    for stream in streams {
-                        collected.extend(stream);
+                    for item in array.raw_iter() {
+                        let stream = item.resolve(&self.ctx)?.into_stream()?;
+                        let data = stream.decoded().ok()?;
+                        if data.len() >= MAX_DECODED_BYTES - collected.len() {
+                            return None;
+                        }
+                        collected.extend_from_slice(&data);
                         // Streams must have at least one whitespace in-between.
                         collected.push(b' ');
                     }

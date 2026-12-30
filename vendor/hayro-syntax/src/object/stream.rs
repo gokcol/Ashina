@@ -35,6 +35,22 @@ impl PartialEq for Stream<'_> {
     }
 }
 
+/// Ashina's maximum expanded size per filter or image component buffer.
+/// A 600 dpi A4 scan in RGB or CMYK fits without reducing its resolution.
+pub const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
+
+/// Check both the PDF declaration and a codec's actual output dimensions.
+/// The pixel limit also bounds later conversion to four-byte RGBA.
+pub fn checked_image_samples(width: u32, height: u32, components: usize) -> Option<usize> {
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    if pixels == 0 || pixels > MAX_DECODED_BYTES / 4 || components == 0 {
+        return None;
+    }
+    pixels
+        .checked_mul(components)
+        .filter(|&n| n <= MAX_DECODED_BYTES)
+}
+
 /// Additional parameters for decoding images.
 #[derive(Clone, PartialEq, Default)]
 pub struct ImageDecodeParams {

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch or tag to build
+        description: Branch or tag for test builds (a release always builds its tag)
         default: main
       release:
         description: Attach packages to this release tag (leave empty for a test build)
@@ -18,9 +18,50 @@ on:
         options: [x64, arm64, both]
         default: both
 permissions:
-  contents: write
+  contents: read
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.resolve.outputs.revision }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.release && format('refs/tags/{0}', inputs.release) || inputs.ref }}
+          persist-credentials: false
+      - name: Resolve once for both architectures and check the release tag
+        id: resolve
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release }}
+        run: |
+          import os, re, subprocess, tomllib
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["package"]["version"]
+          if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+              raise ValueError("Expected a numeric desktop version")
+          revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          tag = os.environ["TAG"]
+          if tag:
+              if tag != "v" + version or os.environ["GITHUB_REF"] != "refs/heads/main":
+                  raise ValueError("Run from main with the exact version tag")
+              repo = os.environ["GITHUB_REPOSITORY"]
+              target = subprocess.check_output(["gh", "api", f"repos/{repo}/commits/refs/tags/{tag}", "--jq", ".sha"], text=True).strip()
+              if revision != target:
+                  raise ValueError("The checkout does not match the release tag")
+              main = os.environ["GITHUB_SHA"]
+              if revision != main:
+                  # main can advance after a tag is created. Only ship a revision on its history.
+                  base = subprocess.check_output(["gh", "api", f"repos/{repo}/compare/{revision}...{main}", "--jq", ".merge_base_commit.sha"], text=True).strip()
+                  if base != revision:
+                      raise ValueError("The tagged commit is not on main")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"revision={revision}", file=output)
+              print(f"version={version}", file=output)
   build:
+    needs: source
     name: Windows ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -31,17 +72,18 @@ jobs:
     env:
       MYPDF_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@1.93.1
+          ref: ${{ needs.source.outputs.revision }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           toolchain: ${{ matrix.arch == 'arm64' && '1.93.1-aarch64-pc-windows-msvc' || '1.93.1-x86_64-pc-windows-msvc' }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: windows-${{ matrix.arch }}
           cache-on-failure: true
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: matrix.arch == 'x64'
         with:
           python-version: '3.12'
@@ -58,7 +100,7 @@ jobs:
           cmake --version
       - name: Restore native translation runtime
         id: translation-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: dist/translation/windows-${{ matrix.arch }}
           key: windows-translation-${{ matrix.arch }}-${{ hashFiles('native/translation-ct2/**', 'scripts/build-translation-windows.ps1') }}
@@ -79,7 +121,7 @@ jobs:
           & ./scripts/test-translation-packaging.ps1 -Architecture $env:MYPDF_ARCH
       - name: Save verified translation runtime
         if: steps.translation-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: dist/translation/windows-${{ matrix.arch }}
           key: ${{ steps.translation-cache.outputs.cache-primary-key }}
@@ -96,7 +138,7 @@ jobs:
         run: '& ./scripts/test-translation-smoke.ps1 -Stage Translate -Architecture $env:MYPDF_ARCH'
       - name: Restore offline OCR bundle
         id: ocr-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: dist/ocr/windows-${{ matrix.arch }}
           # Share the identical x64 bundle with windows-msix.yml. ARM64 has a
@@ -108,7 +150,7 @@ jobs:
         run: '& ./scripts/build-ocr-windows.ps1 -Architecture $env:MYPDF_ARCH'
       - name: Save verified OCR bundle
         if: steps.ocr-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: dist/ocr/windows-${{ matrix.arch }}
           key: ${{ steps.ocr-cache.outputs.cache-primary-key }}
@@ -131,57 +173,176 @@ jobs:
           $env:MYPDF_OCR_RUNTIME_DIR = "$pwd/artifacts/OCR Türkçe review/ocr"
           & ./target/release/examples/ocr_smoke.exe
           if ($LASTEXITCODE -ne 0) { throw 'Real OCR smoke test failed.' }
-      - name: Pack
+      - name: Stage tested payload
         shell: pwsh
-        env:
-          RELEASE: ${{ inputs.release }}
         run: |
-          # Named like the release (v3.1.3 → Ashina-3.1.3-…), or by the crate version.
-          $version = if ($env:RELEASE) { $env:RELEASE.TrimStart('v') } else {
-            (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          }
-          $name = "Ashina-$version-windows-$env:MYPDF_ARCH"
           New-Item -ItemType Directory -Path "pack\Ashina" | Out-Null
           Copy-Item target\release\ashina.exe pack\Ashina\Ashina.exe
           Copy-Item -Path @('README.md', 'FEATURES.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md') -Destination 'pack\Ashina\'
           & ./scripts/copy-translation-runtime.ps1 -Architecture $env:MYPDF_ARCH -DestinationDirectory "$pwd\pack\Ashina"
           & ./scripts/copy-ocr-runtime.ps1 -Architecture $env:MYPDF_ARCH -DestinationDirectory "$pwd\pack\Ashina"
-          Compress-Archive -Path pack\Ashina -DestinationPath "$name.zip"
-          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Out-File -Encoding ascii -NoNewline "$name.zip.sha256"
-          "NAME=$name" | Out-File -Encoding utf8 -Append $env:GITHUB_ENV
-          $setup = if ($env:MYPDF_ARCH -eq 'arm64') { "Ashina-$version-Setup-arm64" } else { "Ashina-$version-Setup" }
-          "SETUP=$setup" | Out-File -Encoding utf8 -Append $env:GITHUB_ENV
-      - name: Installer
-        shell: pwsh
-        run: |
-          $candidates = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
-          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) {
-            choco install innosetup --no-progress -y | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
-            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          }
-          if (-not $iscc) { throw 'Inno Setup compiler not found.' }
-          # The installer carries the same product version as Ashina.exe.
-          $crate = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          $architecture = if ($env:MYPDF_ARCH -eq 'arm64') { 'arm64' } else { 'x64compatible' }
-          & $iscc "/DAppVersion=$crate" "/DAppArchitecture=$architecture" "/DSource=$pwd\pack\Ashina" "/O$pwd" "/F$env:SETUP" packaging\windows\MyPDF.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $hash = (Get-FileHash "$env:SETUP.exe" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $env:SETUP.exe" | Out-File -Encoding ascii -NoNewline "$env:SETUP.exe.sha256"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: ${{ env.NAME }}
-          path: |
-            ${{ env.NAME }}.zip
-            ${{ env.NAME }}.zip.sha256
-            ${{ env.SETUP }}.exe
-            ${{ env.SETUP }}.exe.sha256
-      - name: Attach to the release
-        if: ${{ inputs.release != '' }}
+          name: payload-${{ matrix.arch }}
+          path: pack/Ashina/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The signing service uses an x64 host even for an ARM64 input binary.
+  # No signing identity is available to Cargo build scripts or application tests.
+  package:
+    needs: [source, build]
+    runs-on: windows-2022
+    environment: ${{ inputs.release && 'windows-signing' || 'windows-test' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["x64","arm64"]' || inputs.architecture == 'arm64' && '["arm64"]' || '["x64"]') }}
+    env:
+      MYPDF_ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.source.outputs.version }}
+      PUBLISHER: ${{ vars.WINDOWS_PUBLISHER_SUBJECT }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.source.outputs.revision }}
+          sparse-checkout: packaging/windows
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: payload-${{ matrix.arch }}
+          path: pack/Ashina
+      - name: Require a configured publisher before release signing
+        if: inputs.release != ''
         shell: pwsh
         env:
+          PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+        run: |
+          if (!$env:PUBLISHER -or !$env:ACCOUNT -or !$env:PROFILE -or !$env:ENDPOINT) {
+            throw 'Configure the windows-signing environment. Leave release empty for an unsigned test build.'
+          }
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3
+        if: inputs.release != ''
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the native app before packaging
+        if: inputs.release != ''
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\pack\Ashina
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Package the same executable in the installer and portable ZIP
+        shell: pwsh
+        run: |
+          $compiler = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $compiler
+          if ((Get-FileHash $compiler -Algorithm SHA256).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+            throw 'Installer compiler checksum mismatch.'
+          }
+          $inno = Join-Path $env:RUNNER_TEMP 'inno'
+          $install = Start-Process -Wait -PassThru $compiler -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=""$inno"""
+          if ($install.ExitCode -ne 0) { throw 'Inno Setup installation failed.' }
+          $name = "Ashina-$env:VERSION-windows-$env:MYPDF_ARCH"
+          $setup = if ($env:MYPDF_ARCH -eq 'arm64') { "Ashina-$env:VERSION-Setup-arm64" } else { "Ashina-$env:VERSION-Setup" }
+          $arch = if ($env:MYPDF_ARCH -eq 'arm64') { 'arm64' } else { 'x64compatible' }
+          New-Item -ItemType Directory -Path out | Out-Null
+          Compress-Archive -Path pack\Ashina -DestinationPath "out\$name.zip"
+          & "$inno\ISCC.exe" "/DAppVersion=$env:VERSION" "/DAppArchitecture=$arch" "/DSource=$pwd\pack\Ashina" "/O$pwd\out" "/F$setup" packaging\windows\MyPDF.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NAME=$name" >> $env:GITHUB_ENV
+          "SETUP=$setup" >> $env:GITHUB_ENV
+      - name: Sign the installer
+        if: inputs.release != ''
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\out
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify both publisher signatures and timestamps
+        if: inputs.release != ''
+        shell: pwsh
+        run: |
+          Expand-Archive "out\$env:NAME.zip" -DestinationPath verify
+          foreach ($file in @("verify\Ashina\Ashina.exe", "out\$env:SETUP.exe")) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or $sig.SignerCertificate.Subject -cne $env:PUBLISHER) {
+              throw "Missing or unexpected publisher signature on $file"
+            }
+          }
+      - name: Hash final packages
+        shell: pwsh
+        run: |
+          foreach ($file in @("$env:NAME.zip", "$env:SETUP.exe")) {
+            $hash = (Get-FileHash "out\$file" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $file" | Out-File -Encoding ascii -NoNewline "out\$file.sha256"
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ env.NAME }}
+          if-no-files-found: error
+          path: |
+            out/${{ env.NAME }}.zip
+            out/${{ env.NAME }}.zip.sha256
+            out/${{ env.SETUP }}.exe
+            out/${{ env.SETUP }}.exe.sha256
+
+  publish:
+    if: inputs.release != ''
+    needs: [source, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: Ashina-${{ needs.source.outputs.version }}-windows-*
+          path: packages
+          merge-multiple: true
+      - name: Validate the tag and upload only the requested files
+        shell: python
+        env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.release }}
-        run: gh release upload $env:RELEASE "$env:NAME.zip" "$env:NAME.zip.sha256" "$env:SETUP.exe" "$env:SETUP.exe.sha256" --clobber --repo $env:GITHUB_REPOSITORY
+          TAG: ${{ inputs.release }}
+          REVISION: ${{ needs.source.outputs.revision }}
+          ARCH: ${{ inputs.architecture }}
+        run: |
+          import hashlib, os, re, subprocess
+          from pathlib import Path
+          tag, repo = os.environ["TAG"], os.environ["GITHUB_REPOSITORY"]
+          if not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag):
+              raise ValueError("Invalid release tag")
+          version = tag[1:]
+          files = []
+          for arch in {"both": ["x64", "arm64"], "x64": ["x64"], "arm64": ["arm64"]}[os.environ["ARCH"]]:
+              suffix = "-arm64" if arch == "arm64" else ""
+              for name in (f"Ashina-{version}-Setup{suffix}.exe", f"Ashina-{version}-windows-{arch}.zip"):
+                  payload = Path("packages", name)
+                  digest = Path("packages", name + ".sha256")
+                  with payload.open("rb") as stream:
+                      expected = hashlib.file_digest(stream, "sha256").hexdigest()
+                  if digest.read_text(encoding="ascii").strip() != f"{expected}  {name}":
+                      raise ValueError("Package checksum mismatch")
+                  files.extend([str(payload), str(digest)])
+          target = subprocess.check_output(["gh", "api", f"repos/{repo}/commits/refs/tags/{tag}", "--jq", ".sha"], text=True).strip()
+          if target != os.environ["REVISION"]:
+              raise ValueError("Release tag moved during build")
+          subprocess.run(["gh", "release", "upload", tag, *files, "--repo", repo], check=True)

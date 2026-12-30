@@ -1,6 +1,6 @@
 [package]
 name = "mypdf-milestone0"
-version = "4.0.4"
+version = "4.0.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 default-run = "ashina"
@@ -92,7 +92,7 @@ windows-collections = "0.2.0"
 windows-future = { version = "0.2.1", features = ["std"] }
 raw-window-handle = "0.6"
 windows = { version = "0.61.3", features = ["ApplicationModel", "ApplicationModel_DataTransfer", "Services_Store", "Storage_Streams", "Win32_System_WinRT", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_Packaging_Appx"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_Xps", "Win32_Storage_FileSystem", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"

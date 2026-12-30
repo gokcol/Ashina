@@ -130,6 +130,15 @@ impl ReadingState {
         }
     }
 }
+// A duplicated handle (for example during process creation) can outlive the
+// short write transaction. Release the lock even if that handle is still open.
+struct HistoryLock(std::fs::File);
+impl Drop for HistoryLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct History {
     positions: Positions,
     root: PathBuf,
@@ -194,7 +203,7 @@ impl History {
         );
         Ok(entries)
     }
-    fn lock(&self) -> Result<std::fs::File> {
+    fn lock(&self) -> Result<HistoryLock> {
         std::fs::create_dir_all(&self.root)?;
         let lock_path = self.root.join("home.lock");
         ensure!(!lock_path.is_symlink(), "Home lock cannot be a symlink");
@@ -206,7 +215,7 @@ impl History {
             .open(lock_path)?;
         lock.try_lock()
             .context("Home history is being updated by another Ashina window")?;
-        Ok(lock)
+        Ok(HistoryLock(lock))
     }
     fn change(&mut self, apply: impl FnOnce(&mut Vec<Entry>)) -> Result<()> {
         let _lock = self.lock()?;
@@ -430,6 +439,17 @@ mod tests {
         a.save_reading(&[(path.clone(), view.clone())]).unwrap();
         assert_eq!(load().reading(&path), Some(view));
         assert!(std::fs::read(&file).unwrap().len() < original.len() / 2);
+    }
+
+    #[test]
+    fn history_lock_ends_with_the_write_even_when_a_handle_survives() {
+        let temp = tempfile::tempdir().unwrap();
+        let history = History::load(temp.path().into()).unwrap();
+        let guard = history.lock().unwrap();
+        let _inherited = guard.0.try_clone().unwrap();
+        assert!(history.lock().is_err());
+        drop(guard);
+        let _next = history.lock().unwrap();
     }
 
     #[test]

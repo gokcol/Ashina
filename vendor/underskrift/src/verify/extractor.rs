@@ -39,6 +39,8 @@ impl SignatureType {
 /// An extracted signature from a PDF document.
 #[derive(Debug)]
 pub struct ExtractedSignature {
+    /// The field object in the PDF, independent of display names.
+    pub field_id: lopdf::ObjectId,
     /// The signature field name (from /T in the field dict)
     pub field_name: String,
     /// The type of signature (derived from /SubFilter)
@@ -100,24 +102,31 @@ pub fn extract_signatures_from_doc(doc: &Document) -> Result<Vec<ExtractedSignat
         _ => return Ok(signatures),
     };
 
-    // Walk each field looking for signature fields
-    for field_ref in fields {
-        let field_id = match field_ref.as_reference() {
-            Ok(id) => id,
-            Err(_) => continue,
+    // Walk the field tree in document order. /FT is inheritable. Widget
+    // children without their own /V are not separate signed fields.
+    let mut pending: Vec<_> = fields.iter().rev().map(|entry| (entry, false)).collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some((field_ref, inherited_sig)) = pending.pop() {
+        let Ok(field_id) = field_ref.as_reference() else {
+            continue;
         };
-
-        let field = match doc.get_object(field_id).and_then(Object::as_dict) {
-            Ok(d) => d,
-            Err(_) => continue,
+        if !seen.insert(field_id) {
+            continue;
+        }
+        if seen.len() > 10_000 {
+            return Err(VerifyError::MissingEvidence("too many form fields".into()));
+        }
+        let Ok(field) = doc.get_dictionary(field_id) else {
+            continue;
         };
-
-        // Check if this is a signature field (/FT /Sig)
-        let ft = match field.get(b"FT").and_then(Object::as_name) {
-            Ok(name) => name,
-            Err(_) => continue,
-        };
-        if ft != b"Sig" {
+        let is_sig = field
+            .get(b"FT")
+            .and_then(Object::as_name)
+            .map_or(inherited_sig, |name| name == b"Sig");
+        if let Ok(Object::Array(kids)) = field.get_deref(b"Kids", doc) {
+            pending.extend(kids.iter().rev().map(|kid| (kid, is_sig)));
+        }
+        if !is_sig {
             continue;
         }
 
@@ -188,6 +197,7 @@ pub fn extract_signatures_from_doc(doc: &Document) -> Result<Vec<ExtractedSignat
         let signing_time = extract_string_field(sig_dict, b"M");
 
         signatures.push(ExtractedSignature {
+            field_id,
             field_name,
             signature_type,
             byte_range,
@@ -211,15 +221,7 @@ fn extract_byte_range_values(sig_dict: &lopdf::Dictionary) -> Option<[usize; 4]>
     }
     let values: Vec<usize> = arr
         .iter()
-        .filter_map(|obj| {
-            obj.as_i64().ok().and_then(|v| {
-                if v < 0 {
-                    None // Reject negative ByteRange values
-                } else {
-                    Some(v as usize)
-                }
-            })
-        })
+        .filter_map(|obj| obj.as_i64().ok().and_then(|v| usize::try_from(v).ok()))
         .collect();
     if values.len() == 4 {
         Some([values[0], values[1], values[2], values[3]])

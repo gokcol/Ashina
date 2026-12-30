@@ -1739,7 +1739,13 @@ fn capture_scene(collection: &str, theme: egui::Theme, root: Option<&std::path::
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         app.tabs[0].signatures.panel = true;
-        app.tabs[0].signatures.selected = Some("Approval".into());
+        app.tabs[0].signatures.selected = app.tabs[0]
+            .signatures
+            .views
+            .as_ref()
+            .and_then(|v| v.as_ref().ok())
+            .and_then(|v| v.iter().find(|v| v.field.name == "Approval"))
+            .map(|v| v.field.id);
     }
     if collection == "AddText" {
         app.editor.mode = editing::Mode::Edit;

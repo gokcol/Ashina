@@ -84,6 +84,7 @@ impl TrustList {
 
     /// Trust a certificate (DER). Returns false when it was already trusted.
     pub fn add(&mut self, der: &[u8]) -> Result<bool> {
+        check_document_signer(der)?;
         let info = crate::identity::info(der).context("Not a valid certificate")?;
         if self.contains(der) {
             return Ok(false);
@@ -147,6 +148,54 @@ pub fn read_certificate(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(der)
 }
 
+/// Document trust is narrower than platform X.509 trust. Require a current
+/// end-entity certificate explicitly authorized to sign. A restricted EKU
+/// must include document signing or the traditional email signing purpose.
+pub(crate) fn check_document_signer(der: &[u8]) -> Result<()> {
+    use x509_parser::{extensions::ParsedExtension, time::ASN1Time};
+    let (rest, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|_| anyhow::anyhow!("Unreadable signing certificate"))?;
+    ensure!(
+        rest.is_empty(),
+        "Unexpected data after the signing certificate"
+    );
+    let now = ASN1Time::now();
+    ensure!(
+        now >= cert.validity().not_before,
+        "Certificate is not yet valid"
+    );
+    ensure!(now <= cert.validity().not_after, "Certificate has expired");
+    ensure!(
+        !cert
+            .extensions()
+            .iter()
+            .any(|ext| matches!(ext.parsed_extension(), ParsedExtension::ParseError { .. })),
+        "Unreadable certificate extension"
+    );
+    ensure!(
+        !cert.basic_constraints()?.is_some_and(|bc| bc.value.ca),
+        "A certificate authority cannot be trusted as a document signer"
+    );
+    ensure!(
+        cert.key_usage()?.is_some_and(|ku| {
+            !ku.value.key_cert_sign()
+                && (ku.value.digital_signature() || ku.value.non_repudiation())
+        }),
+        "Certificate does not permit document signing"
+    );
+    if let Some(eku) = cert.extended_key_usage()? {
+        ensure!(
+            eku.value.email_protection
+                || eku.value.other.iter().any(|oid| matches!(
+                    oid.to_id_string().as_str(),
+                    "1.3.6.1.5.5.7.3.36" | "1.3.6.1.4.1.311.10.3.12"
+                )),
+            "Certificate purpose does not include document signing"
+        );
+    }
+    Ok(())
+}
+
 /// Which operating system trust store this platform consults.
 pub fn system_name() -> Option<&'static str> {
     if cfg!(target_os = "macos") {
@@ -159,9 +208,12 @@ pub fn system_name() -> Option<&'static str> {
 }
 
 /// Whether the operating system trusts this chain (signer first, then any
-/// intermediates), offline, for general certificate use.
+/// intermediates), offline, for signing documents.
 pub fn system_trusts(chain: &[Vec<u8>]) -> bool {
-    if chain.is_empty() {
+    if chain
+        .first()
+        .is_none_or(|leaf| check_document_signer(leaf).is_err())
+    {
         return false;
     }
     #[cfg(target_os = "macos")]
@@ -175,6 +227,55 @@ pub fn system_trusts(chain: &[Vec<u8>]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_current_document_signers_can_be_trusted() {
+        use rcgen::{
+            BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose as Eku, IsCa, KeyPair,
+            KeyUsagePurpose as Ku,
+        };
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::default();
+        let check = |params: &CertificateParams| {
+            check_document_signer(params.self_signed(&key).unwrap().der())
+        };
+        assert!(check(&params).is_err(), "missing signing permission");
+        params.key_usages = vec![Ku::KeyEncipherment];
+        assert!(check(&params).is_err());
+        params.key_usages = vec![Ku::ContentCommitment];
+        assert!(check(&params).is_ok());
+        params.key_usages = vec![Ku::DigitalSignature];
+        for eku in [
+            Eku::EmailProtection,
+            Eku::Other(vec![1, 3, 6, 1, 5, 5, 7, 3, 36]),
+            Eku::Other(vec![1, 3, 6, 1, 4, 1, 311, 10, 3, 12]),
+        ] {
+            params.extended_key_usages = vec![eku];
+            assert!(check(&params).is_ok());
+        }
+        for eku in [Eku::ServerAuth, Eku::CodeSigning, Eku::TimeStamping] {
+            params.extended_key_usages = vec![eku];
+            assert!(check(&params).is_err());
+        }
+        params.extended_key_usages.clear();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        assert!(check(&params).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let mut list = TrustList::new(&temp.path().join("trusted.json"));
+        assert!(list.add(params.self_signed(&key).unwrap().der()).is_err());
+        assert!(list.entries().is_empty());
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        assert!(check(&params).unwrap_err().to_string().contains("expired"));
+        params.not_after = rcgen::date_time_ymd(2200, 1, 1);
+        params.not_before = rcgen::date_time_ymd(2100, 1, 1);
+        assert!(
+            check(&params)
+                .unwrap_err()
+                .to_string()
+                .contains("not yet valid")
+        );
+    }
 
     #[test]
     fn trusted_certificates_persist_and_reject_tampering() {
@@ -227,8 +328,25 @@ mod tests {
     fn macos_system_roots_are_trusted() {
         let anchors = security_framework::trust::SecTrust::copy_anchor_certificates().unwrap();
         assert!(
-            anchors.iter().any(|root| system_trusts(&[root.to_der()])),
+            anchors
+                .iter()
+                .any(|root| crate::keychain::evaluate(&[root.to_der()])),
             "at least one system root evaluates as trusted"
+        );
+        // Keychain can also contain explicitly trusted personal identities.
+        // Only the actual CA certificates must fail the document leaf policy.
+        let roots = anchors
+            .iter()
+            .map(|anchor| anchor.to_der())
+            .filter(|der| {
+                x509_parser::parse_x509_certificate(der).is_ok_and(|(_, cert)| cert.is_ca())
+            })
+            .collect::<Vec<_>>();
+        assert!(!roots.is_empty());
+        assert!(
+            roots
+                .iter()
+                .all(|root| !system_trusts(std::slice::from_ref(root)))
         );
     }
 

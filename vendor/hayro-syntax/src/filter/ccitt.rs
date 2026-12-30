@@ -23,7 +23,7 @@ pub(crate) fn decode(
         .get::<u32>(ROWS)
         .unwrap_or(0)
         .max(image_params.height);
-    let output_len = (columns as usize).checked_mul(rows as usize)?;
+    let output_len = crate::object::stream::checked_image_samples(columns, rows, 1)?;
     let end_of_block = params.get::<bool>(END_OF_BLOCK).unwrap_or(true);
 
     let settings = DecodeSettings {

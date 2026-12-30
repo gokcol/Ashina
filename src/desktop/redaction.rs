@@ -144,11 +144,28 @@ impl Viewer {
         self.status = None;
     }
 
+    fn mark_search_issue(tab: &Tab) -> Option<&'static str> {
+        if !tab.index_done {
+            Some("Preparing text search. Mark all will be available when indexing finishes.")
+        } else if tab.search_limited
+            || tab.text.len() != tab.pages.len()
+            || tab.text.iter().any(Option::is_none)
+        {
+            Some("Search is incomplete. Review each page and mark sensitive areas manually.")
+        } else {
+            None
+        }
+    }
+
     /// Mark every occurrence of the search text on the active document.
     fn mark_matches(&mut self) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
+        if let Some(issue) = Self::mark_search_issue(tab) {
+            self.status = Some((issue.into(), true));
+            return;
+        }
         let mut found = 0;
         for (page, text) in tab.text.iter().enumerate() {
             let Some(text) = text else { continue };
@@ -191,18 +208,14 @@ impl Viewer {
                 }
             }
         }
-        let indexed = tab.text.iter().filter(|t| t.is_some()).count();
-        let mut message = if found == 0 {
-            format!("No matches for “{}”", self.redaction.query)
+        let message = if found == 0 {
+            "No new matches in searchable text. Check images and scans manually.".into()
         } else {
-            format!("Marked {found} match{}", if found == 1 { "" } else { "es" })
+            format!(
+                "Marked {found} text area{}. Check images and scans manually.",
+                if found == 1 { "" } else { "s" }
+            )
         };
-        if indexed < tab.pages.len() {
-            message.push_str(&format!(
-                " · {indexed} of {} pages searched so far",
-                tab.pages.len()
-            ));
-        }
         self.status = Some((message, false));
     }
 
@@ -221,6 +234,7 @@ impl Viewer {
             .map(|m| m.1)
             .collect();
         let busy = self.content.busy;
+        let search_issue = Self::mark_search_issue(tab);
         let mut search = false;
         let mut apply = false;
         let mut clear = false;
@@ -253,15 +267,19 @@ impl Viewer {
                         );
                         self.editor.text_editing |= r.has_focus();
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let ready = !busy && search_issue.is_none() && !self.redaction.query.trim().is_empty();
                         search = (ui
                             .add_enabled(
-                                !self.redaction.query.trim().is_empty(),
+                                ready,
                                 ActionButton::new(Icon::Search, "Mark all"),
                             )
                             .clicked()
                             || enter)
-                            && !self.redaction.query.trim().is_empty();
+                            && ready;
                     });
+                    if let Some(issue) = search_issue {
+                        ui.label(RichText::new(issue).size(12.5).color(theme::muted()));
+                    }
                 });
                 ui::section(ui, "Marked", |ui| {
                     ui.label(
@@ -318,11 +336,8 @@ impl Viewer {
                         ui.label("Redacting…");
                     });
                 }
-                ui::callout(ui, ui::Tone::Warning, if self.redaction.flatten_pages {
-                    "Only marked pages are flattened. Metadata, bookmarks and other pages are not sanitized; review the saved copy before sharing."
-                } else {
-                    "Vector drawings can remain under the cover. For sensitive artwork, choose Flatten marked pages to images. Metadata and bookmarks are not sanitized."
-                });
+                ui::callout(ui, ui::Tone::Warning,
+                    "Only marked areas are targeted. Check repeated content, attachments, bookmarks and metadata before sharing.");
                 });
             });
         if search {
@@ -361,7 +376,7 @@ impl Viewer {
                 ctx,
                 "apply_redactions",
                 &format!("Apply {n} redaction{}?", if n == 1 { "" } else { "s" }),
-                "What's under the marks is removed for good when you save. Until then, Undo brings it back.",
+                "This changes the marked areas only. Other copies may remain elsewhere in the PDF. Review the saved copy before sharing.",
                 &[
                     ("Cancel", ui::DialogTone::Secondary),
                     ("Redact", ui::DialogTone::Destructive),
@@ -548,7 +563,9 @@ mod tests {
         let editable =
             |a: &Viewer| a.tabs[0].session.as_ref().is_some_and(|s| s.editable) && !a.content.busy;
         until(&mut app, &|a| {
-            editable(a) && a.tabs[0].text.first().is_some_and(Option::is_some)
+            editable(a)
+                && a.tabs[0].index_done
+                && a.tabs[0].text.first().is_some_and(Option::is_some)
         });
         let id = app.tabs[0].id;
         let text = |app: &Viewer| -> String {
@@ -563,6 +580,23 @@ mod tests {
         app.start_redaction();
         assert!(app.redaction.active && app.editor.mode == editing::Mode::Edit);
         app.redaction.query = "Gökçöl".into();
+        app.tabs[0].index_done = false;
+        app.mark_matches();
+        assert_eq!(app.redaction.count(id), 0);
+        assert!(
+            app.status
+                .as_ref()
+                .is_some_and(|(msg, warning)| *warning && !msg.contains("Gökçöl"))
+        );
+        app.tabs[0].index_done = true;
+        app.tabs[0].search_limited = true;
+        app.mark_matches();
+        assert_eq!(app.redaction.count(id), 0);
+        app.tabs[0].search_limited = false;
+        let first = app.tabs[0].text[0].take();
+        app.mark_matches();
+        assert_eq!(app.redaction.count(id), 0);
+        app.tabs[0].text[0] = first;
         app.mark_matches();
         assert_eq!(app.redaction.count(id), 1);
         for _ in 0..3 {

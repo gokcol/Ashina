@@ -1,9 +1,6 @@
 //! Windows certificate trust: chain evaluation against the Windows stores,
 //! trusting a certificate through the current user's Root store (Windows asks
 //! the user to confirm), and adding a digital ID to the Personal store.
-//!
-//! This file depends only on `anyhow` and `windows-sys`, so it can be
-//! type-checked for Windows on its own.
 use anyhow::{Result, bail, ensure};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -82,6 +79,16 @@ pub fn evaluate(chain: &[Vec<u8>]) -> bool {
     unsafe {
         let mut para: CERT_CHAIN_PARA = zeroed();
         para.cbSize = size_of::<CERT_CHAIN_PARA>() as u32;
+        // Also enforce purposes across the chain. The platform treats an
+        // absent EKU as unrestricted. Ashina separately checks the leaf KU.
+        let mut purposes = [
+            c"1.3.6.1.5.5.7.3.36".as_ptr().cast::<u8>().cast_mut(),
+            szOID_KP_DOCUMENT_SIGNING.cast_mut(),
+            szOID_PKIX_KP_EMAIL_PROTECTION.cast_mut(),
+        ];
+        para.RequestedUsage.dwType = USAGE_MATCH_TYPE_OR;
+        para.RequestedUsage.Usage.cUsageIdentifier = purposes.len() as u32;
+        para.RequestedUsage.Usage.rgpszUsageIdentifier = purposes.as_mut_ptr();
         let mut context: *mut CERT_CHAIN_CONTEXT = null_mut();
         if CertGetCertificateChain(
             null_mut(),
@@ -111,6 +118,7 @@ pub fn evaluate(chain: &[Vec<u8>]) -> bool {
 /// Trust a certificate by adding it to the current user's Root store.
 /// Windows shows a security warning that the user must accept.
 pub fn trust(der: &[u8]) -> Result<()> {
+    crate::trust::check_document_signer(der)?;
     let root = Store::current_user("Root")?;
     let added = unsafe {
         CertAddEncodedCertificateToStore(
@@ -165,7 +173,7 @@ pub fn import_identity(pkcs12: &[u8], password: &str) -> Result<()> {
         cbData: pkcs12.len() as u32,
         pbData: pkcs12.as_ptr() as *mut u8,
     };
-    let wide: Vec<u16> = password.encode_utf16().chain(Some(0)).collect();
+    let wide = zeroize::Zeroizing::new(password.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
     let imported = unsafe { PFXImportCertStore(&blob, wide.as_ptr(), CRYPT_USER_KEYSET) };
     ensure!(!imported.is_null(), "Windows could not read the digital ID");
     let imported = Store(imported);

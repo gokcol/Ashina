@@ -327,3 +327,6 @@ fn flattening_turns_every_page_into_an_image_with_marks_burned_in() {
     );
     assert!(redact::flatten_document(&source, 20.).is_err());
 }
+
+#[path = "redact/retention.rs"]
+mod retention;

@@ -84,6 +84,9 @@ pub fn verify_byte_range(
     // malicious content at the ByteRange gap position.
     let gap_start = end1;
     let gap_end = offset2;
+    if gap_end == gap_start || length1 == 0 || length2 == 0 {
+        issues.push("ByteRange must surround a non-empty Contents value".into());
+    }
     if gap_end > gap_start {
         let gap_size = gap_end - gap_start;
         // The gap includes the '<' and '>' delimiters, so the hex content
@@ -110,7 +113,7 @@ pub fn verify_byte_range(
     // `valid` reflects structural integrity only (checks 1-4), NOT whether
     // the signature covers to EOF.
     let valid = issues.is_empty();
-    let data_hash = if end1 <= file_len && end2 <= file_len && offset2 <= file_len {
+    let data_hash = if valid {
         compute_byte_range_hash(pdf_data, byte_range, digest_alg)
     } else {
         // Can't compute hash if ranges are out of bounds
@@ -194,8 +197,12 @@ pub fn compute_byte_range_hash(
 ) -> Vec<u8> {
     let [offset1, length1, offset2, length2] = *byte_range;
 
-    let range1 = &pdf_data[offset1..offset1 + length1];
-    let range2 = &pdf_data[offset2..offset2 + length2];
+    let segment = |start: usize, len: usize| pdf_data.get(start..start.checked_add(len)?);
+    let (Some(range1), Some(range2)) = (segment(offset1, length1), segment(offset2, length2))
+    else {
+        // No supported digest can be empty. Never return a partial hash.
+        return Vec::new();
+    };
 
     let mut hasher = digest_alg.new_hasher();
     hasher.update(range1);
@@ -210,8 +217,7 @@ pub fn compute_byte_range_hash(
 /// (potentially an incremental update / another signature).
 pub fn check_post_signature_modifications(pdf_data: &[u8], byte_range: &[usize; 4]) -> bool {
     let [_, _, offset2, length2] = *byte_range;
-    let end = offset2 + length2;
-    end < pdf_data.len()
+    offset2.checked_add(length2) != Some(pdf_data.len())
 }
 
 #[cfg(test)]

@@ -252,7 +252,8 @@ pub fn embed(
         .next()
         .context("SVG has no page")?;
     let resources = crate::content::resources(&foreign, page)?;
-    let content = foreign.get_page_content(page);
+    let content =
+        foreign.get_page_content_with_limit(page, crate::viewer::MAX_FILE_BYTES as usize)?;
     doc.max_id = doc.max_id.max(foreign.max_id);
     doc.objects.extend(foreign.objects);
     let id=doc.add_object(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),w.into(),h.into()],"Resources"=>resources},content));

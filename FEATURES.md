@@ -147,7 +147,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 - **Manage signatures** separates ink and digital signatures, with their own defaults and placement options.
 - Draw, type, generate handwriting from your name or import an image. Reuse saved signatures from **Sign in ink**.
-- Certificate-based digital signing, signature inspection and verification reporting.
+- Certificate-based signing with separate results for integrity, signer trust and later edits. Incomplete verification is identified. Online revocation and trusted timestamps are outside these offline checks.
 - Four digital signature templates with a live page preview and English, Turkish or German signing details.
 - With Digital Sign or Quick Sign, drag the preview with a mouse or finger, or nudge it with the arrow keys (1 pt, or 10 pt with Shift). Choose ✓ to sign a copy or × to discard the preview. Existing signature fields stay in place.
 - **Quick Sign** uses your default identity and appearance.
@@ -156,7 +156,7 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Signing a copy keeps pending unsaved changes in the original tab and retains its recovery copy.
 - Supported signing and editing workflows preserve existing signed revisions; changes may affect a signature's document-modification status.
 - Open password-protected PDFs; save protected copies or remove protection when permitted.
-- Secure redaction workflows for supported text and image content; raster fallback for content that cannot be removed precisely.
+- Redact supported text and images with checks for retained source data. Review other occurrences of shared material. Flatten marked pages when precise removal is unavailable.
 - Signed/encrypted documents have operation-specific restrictions, explained before changing them.
 
 ## OCR, comparison and conversion
@@ -198,7 +198,7 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 
 - **File → Save All** saves changed documents in sequence. When closing several edited tabs, leave checked the files whose changes you want to save. Unchecked changes are discarded only when closing succeeds. Cancelling during a save leaves tabs open and allows the current file to finish. Files already saved stay saved.
 - **Tools → Compare with Last Saved** compares the current document with its saved version. This requires a saved PDF without password protection. If another app changed the file, Ashina stops the comparison.
-- Only new recovery copies appear automatically at startup. Choose **View → Document Recovery** to see all available copies, then **Preview** to inspect one before restoring it. Restoring opens a separate document. Save it to a new name to keep the original.
+- **View → Document Recovery** lists all copies. Only new copies prompt on startup. Supported password-protected edits keep PDF encryption and require a password on restore. Recovery opens a separate tab. After an interrupted session, automatic tab reopening pauses so you can reopen files individually.
 - Resizable windows including Review comments and Document history remember their placement and adjust to smaller displays.
 
 - Five visual styles: Studio (default), Sage, Graphite, Glacier and Calico.

@@ -693,6 +693,9 @@ mod tests {
 
     fn make_valid_sig_result(field: &str) -> SignatureVerificationResult {
         SignatureVerificationResult {
+            field_id: (1, 0),
+            byte_range: [0; 4],
+            issues: Vec::new(),
             field_name: field.to_string(),
             status: SignatureStatus::Valid,
             signature_type: SignatureType::Pades,
@@ -729,6 +732,9 @@ mod tests {
 
     fn make_invalid_sig_result(field: &str) -> SignatureVerificationResult {
         SignatureVerificationResult {
+            field_id: (1, 0),
+            byte_range: [0; 4],
+            issues: Vec::new(),
             field_name: field.to_string(),
             status: SignatureStatus::Invalid,
             signature_type: SignatureType::Pkcs7Detached,
@@ -766,6 +772,9 @@ mod tests {
     /// Helper that creates a sig result with full ETSI data (DTBSR, sig value, certs, etc.)
     fn make_full_sig_result(field: &str) -> SignatureVerificationResult {
         SignatureVerificationResult {
+            field_id: (1, 0),
+            byte_range: [0; 4],
+            issues: Vec::new(),
             field_name: field.to_string(),
             status: SignatureStatus::Valid,
             signature_type: SignatureType::Pades,
@@ -928,6 +937,9 @@ mod tests {
     #[test]
     fn test_generate_indeterminate_report() {
         let sig = SignatureVerificationResult {
+            field_id: (1, 0),
+            byte_range: [0; 4],
+            issues: Vec::new(),
             field_name: "Sig1".to_string(),
             status: SignatureStatus::Indeterminate,
             signature_type: SignatureType::Pades,

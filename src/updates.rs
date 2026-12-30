@@ -150,6 +150,20 @@ pub fn valid_destination(channel: Channel, url: &str) -> bool {
     }
 }
 
+/// A matching GitHub asset identifies the release. It does not prove the
+/// publisher of the executable, so the app opens the official release page.
+pub fn windows_release_page(channel: Channel, asset: &str) -> Option<String> {
+    if !matches!(channel, Channel::Windows | Channel::WindowsArm) {
+        return None;
+    }
+    direct_destination(channel, asset)?;
+    let (tag, _) = asset
+        .strip_prefix(RELEASES_URL)?
+        .strip_prefix("/download/")?
+        .split_once('/')?;
+    Some(format!("{RELEASES_URL}/tag/{tag}"))
+}
+
 fn direct_destination(channel: Channel, url: &str) -> Option<Version> {
     let (tag, name) = url
         .strip_prefix(RELEASES_URL)?
@@ -424,6 +438,25 @@ mod tests {
             "assets":[{"name":name,"browser_download_url":format!("https://github.com/gokcol/Ashina/releases/download/{v}/{name}"),"state":"uploaded","size":100}]
         })
     }
+    #[test]
+    fn windows_actions_link_to_a_release_never_an_installer() {
+        let asset = format!("{RELEASES_URL}/download/v4.0.5/Ashina-4.0.5-Setup.exe");
+        assert_eq!(
+            windows_release_page(Channel::Windows, &asset),
+            Some(format!("{RELEASES_URL}/tag/v4.0.5"))
+        );
+        for channel in [Channel::Store, Channel::WindowsArm, Channel::MacArm] {
+            assert!(windows_release_page(channel, &asset).is_none());
+        }
+        for bad in [
+            asset.replace("github.com", "example.org"),
+            format!("{asset}?next=other"),
+            asset.replace("v4.0.5", "../v4.0.5"),
+        ] {
+            assert!(windows_release_page(Channel::Windows, &bad).is_none());
+        }
+    }
+
     #[test]
     fn versions_compare_numerically_and_reject_prereleases() {
         assert!(Version::parse("2.10.0") > Version::parse("2.9.9"));

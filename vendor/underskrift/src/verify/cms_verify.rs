@@ -106,7 +106,7 @@ pub struct CmsVerifyResult {
 ///
 /// This performs the core cryptographic verification per RFC 5652 §5.6:
 /// 1. Parse the DER-encoded ContentInfo/SignedData
-/// 2. Extract the signer info (first signer — PDF signatures have exactly one)
+/// 2. Require exactly one signer per PDF signature dictionary
 /// 3. Extract the messageDigest signed attribute and compare to `data_hash`
 /// 4. Re-encode the signed attributes as a SET OF for signature verification
 /// 5. Verify the signature over the signed attributes using the signer's public key
@@ -114,6 +114,29 @@ pub struct CmsVerifyResult {
 /// `cms_bytes` is the raw DER from the PDF /Contents field.
 /// `data_hash` is the hash of the byte-range-selected PDF data.
 pub fn verify_cms(cms_bytes: &[u8], data_hash: &[u8]) -> Result<CmsVerifyResult, VerifyError> {
+    verify_cms_with_digest(cms_bytes, |_| data_hash.to_vec())
+}
+
+// A PDF may have several signature fields. Each individual CMS container,
+// including a timestamp token, must resolve to exactly one SignerInfo.
+fn sole_signer(signers: &[SignerInfo]) -> Result<&SignerInfo, VerifyError> {
+    match signers {
+        [signer] => Ok(signer),
+        [] => Err(VerifyError::MissingEvidence(
+            "no signer infos in SignedData".into(),
+        )),
+        _ => Err(VerifyError::CmsVerification(
+            "expected exactly one signer per signature".into(),
+        )),
+    }
+}
+
+// Select the digest before checking messageDigest. Re-checking an initial
+// SHA-256 guess would retain a spurious failure for valid SHA-384/512 PDFs.
+pub(super) fn verify_cms_with_digest(
+    cms_bytes: &[u8],
+    digest: impl FnOnce(DigestAlgorithm) -> Vec<u8>,
+) -> Result<CmsVerifyResult, VerifyError> {
     let mut issues = Vec::new();
 
     // Step 1: Parse ContentInfo
@@ -138,23 +161,13 @@ pub fn verify_cms(cms_bytes: &[u8], data_hash: &[u8]) -> Result<CmsVerifyResult,
     // Step 3: Extract all embedded certificates
     let embedded_certificates = extract_certificates(&signed_data);
 
-    // Step 4: Get the first (and typically only) SignerInfo
-    let signer_infos: Vec<&SignerInfo> = signed_data.signer_infos.0.iter().collect();
-    if signer_infos.is_empty() {
-        return Err(VerifyError::CmsVerification(
-            "no signer infos in SignedData".to_string(),
-        ));
+    let signer_info = sole_signer(signed_data.signer_infos.0.as_slice())?;
+    let algorithm = oid_to_digest_algorithm(&signer_info.digest_alg.oid)
+        .ok_or_else(|| VerifyError::UnsupportedAlgorithm(signer_info.digest_alg.oid.to_string()))?;
+    let digest_algorithm = Some(algorithm);
+    if signer_info.signed_attrs.is_none() {
+        return Err(VerifyError::MissingEvidence("no signed attributes".into()));
     }
-    if signer_infos.len() > 1 {
-        issues.push(format!(
-            "multiple signer infos found ({}); using first",
-            signer_infos.len()
-        ));
-    }
-    let signer_info = signer_infos[0];
-
-    // Step 5: Determine digest algorithm from SignerInfo
-    let digest_algorithm = oid_to_digest_algorithm(&signer_info.digest_alg.oid);
 
     // Step 6: Find the signer's certificate
     let signer_certificate = find_signer_certificate(signer_info, &embedded_certificates);
@@ -165,7 +178,7 @@ pub fn verify_cms(cms_bytes: &[u8], data_hash: &[u8]) -> Result<CmsVerifyResult,
     // Step 7: Check messageDigest attribute
     let digest_matches = match extract_message_digest(signer_info) {
         Some(cms_digest) => {
-            if cms_digest == data_hash {
+            if cms_digest == digest(algorithm) {
                 true
             } else {
                 issues.push("messageDigest does not match data hash".to_string());
@@ -173,8 +186,9 @@ pub fn verify_cms(cms_bytes: &[u8], data_hash: &[u8]) -> Result<CmsVerifyResult,
             }
         }
         None => {
-            issues.push("messageDigest attribute not found in signed attributes".to_string());
-            false
+            return Err(VerifyError::MissingEvidence(
+                "expected a single messageDigest value in signed attributes".into(),
+            ));
         }
     };
 
@@ -207,6 +221,9 @@ pub fn verify_cms(cms_bytes: &[u8], data_hash: &[u8]) -> Result<CmsVerifyResult,
     let signature_valid = if let Some(ref cert) = signer_certificate {
         match verify_signer_info_signature(signer_info, cert, cms_bytes) {
             Ok(()) => true,
+            Err(e @ (VerifyError::UnsupportedAlgorithm(_) | VerifyError::MissingEvidence(_))) => {
+                return Err(e)
+            }
             Err(e) => {
                 issues.push(format!("signature verification failed: {e}"));
                 false
@@ -288,17 +305,19 @@ fn find_signer_certificate(
 /// Extract the messageDigest value from signed attributes.
 fn extract_message_digest(signer_info: &SignerInfo) -> Option<Vec<u8>> {
     let signed_attrs = signer_info.signed_attrs.as_ref()?;
-    for attr in signed_attrs.iter() {
-        if attr.oid == rfc5911::ID_MESSAGE_DIGEST {
-            // The attribute value is an OCTET STRING
-            if let Some(value) = attr.values.iter().next() {
-                let value_der = value.to_der().ok()?;
-                let octet_string = OctetString::from_der(&value_der).ok()?;
-                return Some(octet_string.as_bytes().to_vec());
-            }
-        }
+    let mut matches = signed_attrs
+        .iter()
+        .filter(|attr| attr.oid == rfc5911::ID_MESSAGE_DIGEST);
+    let attr = matches.next()?;
+    let [value] = attr.values.as_slice() else {
+        return None;
+    };
+    if matches.next().is_some() {
+        return None;
     }
-    None
+    let value_der = value.to_der().ok()?;
+    let octet_string = OctetString::from_der(&value_der).ok()?;
+    Some(octet_string.as_bytes().to_vec())
 }
 
 /// Extract the CMS `signingTime` attribute value from signed attributes.
@@ -613,13 +632,7 @@ pub fn verify_timestamp_token(
 
     // Step 3: Extract TSA certificates and signer info
     let tsa_certs = extract_certificates(&signed_data);
-    let signer_infos: Vec<&SignerInfo> = signed_data.signer_infos.0.iter().collect();
-    if signer_infos.is_empty() {
-        return Err(VerifyError::CmsVerification(
-            "timestamp token: no signer infos".to_string(),
-        ));
-    }
-    let tsa_signer_info = signer_infos[0];
+    let tsa_signer_info = sole_signer(signed_data.signer_infos.0.as_slice())?;
 
     // Step 4: Find TSA signer certificate
     let tsa_signer_cert = find_signer_certificate(tsa_signer_info, &tsa_certs);
@@ -790,13 +803,7 @@ pub fn verify_doc_timestamp(
 
     // Step 3: Extract TSA certificates and signer info
     let tsa_certs = extract_certificates(&signed_data);
-    let signer_infos: Vec<&SignerInfo> = signed_data.signer_infos.0.iter().collect();
-    if signer_infos.is_empty() {
-        return Err(VerifyError::CmsVerification(
-            "doc timestamp: no signer infos".to_string(),
-        ));
-    }
-    let tsa_signer_info = signer_infos[0];
+    let tsa_signer_info = sole_signer(signed_data.signer_infos.0.as_slice())?;
 
     // Step 4: Find TSA signer certificate
     let tsa_signer_cert = find_signer_certificate(tsa_signer_info, &tsa_certs);
@@ -1122,24 +1129,12 @@ fn verify_signer_info_signature(
     // This preserves the original attribute ordering, which is critical because
     // SetOfVec::to_der() may re-sort elements in DER canonical order, but the
     // signer signed the attributes in their original order.
-    let attrs_bytes = extract_raw_signed_attrs(raw_cms_bytes).unwrap_or_else(|| {
-        // Fallback: re-encode from parsed structure (may fail for some signers)
-        let signed_attrs = signer_info.signed_attrs.as_ref().unwrap();
-        let attrs_der = signed_attrs.to_der().unwrap_or_default();
-        if !attrs_der.is_empty() && attrs_der[0] == 0xA0 {
-            let mut fixed = attrs_der;
-            fixed[0] = 0x31;
-            fixed
-        } else {
-            attrs_der
-        }
-    });
-
-    if attrs_bytes.is_empty() {
-        return Err(VerifyError::CmsVerification(
-            "no signed attributes found for signature verification".to_string(),
-        ));
+    if signer_info.signed_attrs.is_none() {
+        return Err(VerifyError::MissingEvidence("no signed attributes".into()));
     }
+    let attrs_bytes = extract_raw_signed_attrs(raw_cms_bytes).ok_or_else(|| {
+        VerifyError::MissingEvidence("cannot read the signer's signed attributes".into())
+    })?;
 
     // Get signature algorithm OID
     let sig_alg_oid = &signer_info.signature_algorithm.oid;
@@ -1154,7 +1149,13 @@ fn verify_signer_info_signature(
     let signature_bytes = signer_info.signature.as_bytes();
 
     // Verify using the appropriate algorithm
-    verify_cms_signature(sig_alg_oid, &attrs_bytes, signature_bytes, &spki_der)
+    verify_cms_signature(
+        sig_alg_oid,
+        &signer_info.digest_alg.oid,
+        &attrs_bytes,
+        signature_bytes,
+        &spki_der,
+    )
 }
 
 /// Extract the raw signed attributes bytes from the original CMS DER,
@@ -1213,10 +1214,12 @@ fn extract_raw_signed_attrs(cms_bytes: &[u8]) -> Option<Vec<u8>> {
         if tag == 0x31 {
             // Found signerInfos SET OF
             let (_, signer_infos_body) = field_reader.read_tlv(pos)?;
-            // signer_infos_body contains the value of SET OF, which is one or more SignerInfo SEQUENCEs
-            // Parse first SignerInfo SEQUENCE
+            // Require a single entry here as well as in the parsed SET OF.
             let si_reader = DerReader::new(signer_infos_body);
-            let (_, si_body) = si_reader.read_sequence(0)?;
+            let (end, si_body) = si_reader.read_sequence(0)?;
+            if end != signer_infos_body.len() {
+                return None;
+            }
 
             // Navigate SignerInfo fields:
             let si_field_reader = DerReader::new(si_body);
@@ -1322,12 +1325,29 @@ impl<'a> DerReader<'a> {
 /// Verify a CMS signature given the algorithm OID, data, signature, and public key.
 fn verify_cms_signature(
     sig_alg_oid: &const_oid::ObjectIdentifier,
+    digest_oid: &const_oid::ObjectIdentifier,
     data: &[u8],
     signature: &[u8],
     spki_der: &[u8],
 ) -> Result<(), VerifyError> {
     use crate::crypto::algorithm::{OID_ED25519, OID_RSASSA_PSS};
     use const_oid::db;
+
+    // For rsaEncryption the digest is specified separately by SignerInfo.
+    if *sig_alg_oid == db::rfc5912::RSA_ENCRYPTION {
+        return match DigestAlgorithm::from_oid(digest_oid) {
+            Some(DigestAlgorithm::Sha256) => {
+                verify_rsa_cms::<sha2::Sha256>(data, signature, spki_der)
+            }
+            Some(DigestAlgorithm::Sha384) => {
+                verify_rsa_cms::<sha2::Sha384>(data, signature, spki_der)
+            }
+            Some(DigestAlgorithm::Sha512) => {
+                verify_rsa_cms::<sha2::Sha512>(data, signature, spki_der)
+            }
+            _ => Err(VerifyError::UnsupportedAlgorithm(digest_oid.to_string())),
+        };
+    }
 
     if *sig_alg_oid == db::rfc5912::SHA_256_WITH_RSA_ENCRYPTION {
         verify_rsa_cms::<sha2::Sha256>(data, signature, spki_der)
@@ -1358,9 +1378,7 @@ fn verify_cms_signature(
     } else if *sig_alg_oid == OID_ED25519 {
         verify_ed25519_cms(data, signature, spki_der)
     } else {
-        Err(VerifyError::CmsVerification(format!(
-            "unsupported signature algorithm: {sig_alg_oid}"
-        )))
+        Err(VerifyError::UnsupportedAlgorithm(sig_alg_oid.to_string()))
     }
 }
 

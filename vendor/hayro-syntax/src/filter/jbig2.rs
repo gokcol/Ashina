@@ -21,6 +21,7 @@ pub(crate) fn decode(
         .and_then(|g| g.decoded().ok());
 
     let image = hayro_jbig2::Image::new_embedded(data, globals.as_deref()).ok()?;
+    let pixels = crate::object::stream::checked_image_samples(image.width(), image.height(), 1)?;
 
     // Whenever possible (if we don't have an indexed color space), we convert
     // the data as 8-bit instead of 1-bit, so that it can be easier converted
@@ -86,7 +87,7 @@ pub(crate) fn decode(
         }
 
         let mut decoder = Luma8Decoder {
-            output: vec![0xFF; image.width() as usize * image.height() as usize],
+            output: vec![0xFF; pixels],
             pos: 0,
         };
         image.decode(&mut decoder).ok()?;

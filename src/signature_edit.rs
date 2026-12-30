@@ -19,14 +19,25 @@ fn registry() -> &'static Mutex<HashSet<[u8; 32]>> {
 }
 
 /// Signature dictionaries: `/Type /Sig` (or `/DocTimeStamp`) with a byte range.
-fn signature_dictionaries(doc: &Document) -> impl Iterator<Item = (ObjectId, &Dictionary)> {
+pub(crate) fn signature_dictionaries(
+    doc: &Document,
+) -> impl Iterator<Item = (ObjectId, &Dictionary)> {
     doc.objects.iter().filter_map(|(id, o)| {
         let d = o.as_dict().ok()?;
-        let typed = d
-            .get(b"Type")
-            .and_then(Object::as_name)
-            .is_ok_and(|v| v == b"Sig" || v == b"DocTimeStamp");
-        (typed || d.get(b"ByteRange").is_ok() && d.get(b"Contents").is_ok()).then_some((*id, d))
+        // A /V entry may carry the whole signature dictionary inline.
+        // Protect it on opening, unlocking and incremental saves as well.
+        let is_signature = |dict: &Dictionary| {
+            dict.get(b"Type")
+                .and_then(Object::as_name)
+                .is_ok_and(|v| v == b"Sig" || v == b"DocTimeStamp")
+                || dict.has(b"ByteRange") && dict.has(b"Contents")
+        };
+        if is_signature(d) {
+            Some((*id, d))
+        } else {
+            let inline = d.get(b"V").and_then(Object::as_dict).ok()?;
+            is_signature(inline).then_some((*id, inline))
+        }
     })
 }
 /// Each signature is identified by its signature value, which survives rewrites.
@@ -118,11 +129,11 @@ fn verify_preserved(
     prev: &Document,
     next: &Document,
 ) -> Result<()> {
-    let ok = |bytes: &[u8]| -> Result<HashSet<String>> {
+    let ok = |bytes: &[u8]| -> Result<HashSet<ObjectId>> {
         Ok(crate::signing::verify(bytes, None)?
             .into_iter()
             .filter(|s| s.crypto_valid && s.digest_matches && s.byte_range_valid)
-            .map(|s| s.field)
+            .map(|s| s.field_id)
             .collect())
     };
     let removed = removal_records(next)
@@ -130,17 +141,17 @@ fn verify_preserved(
         .filter_map(|record| record.as_reference().ok())
         .filter(|id| matches!(next.objects.get(id), Some(Object::Null)))
         .collect::<HashSet<_>>();
-    let mut cleared: HashSet<String> = signature_widgets(next)
+    let mut cleared: HashSet<ObjectId> = signature_widgets(next)
         .into_iter()
         .filter(|(_, field, _)| !field.has(b"V"))
-        .map(|(_, field, _)| field_name(&field))
+        .map(|(field_id, _, _)| field_id)
         .collect();
     cleared.extend(
         signature_widgets(prev)
             .into_iter()
-            .filter_map(|(_, field, _)| {
+            .filter_map(|(field_id, field, _)| {
                 let id = field.get(b"V").ok()?.as_reference().ok()?;
-                removed.contains(&id).then(|| field_name(&field))
+                removed.contains(&id).then_some(field_id)
             }),
     );
     let before = ok(original)?;
@@ -165,6 +176,7 @@ fn removal_records(doc: &Document) -> &[Object] {
 /// A signature form field and where its widget sits on the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SignatureField {
+    pub id: ObjectId,
     pub name: String,
     /// The reusable field's unsigned prompt, separate from the signer's name.
     pub caption: String,
@@ -197,12 +209,13 @@ fn signature_widgets(doc: &Document) -> Vec<(ObjectId, Dictionary, Vec<ObjectId>
         return vec![];
     };
     let mut out = vec![];
-    let mut stack: Vec<Object> = fields;
+    let mut stack: Vec<_> = fields
+        .iter()
+        .filter_map(|entry| entry.as_reference().ok())
+        .map(|id| (id, false))
+        .collect();
     let mut seen = HashSet::new();
-    while let Some(entry) = stack.pop() {
-        let Ok(id) = entry.as_reference() else {
-            continue;
-        };
+    while let Some((id, inherited_sig)) = stack.pop() {
         if !seen.insert(id) || seen.len() > 10_000 {
             continue;
         }
@@ -210,24 +223,26 @@ fn signature_widgets(doc: &Document) -> Vec<(ObjectId, Dictionary, Vec<ObjectId>
             continue;
         };
         let kids: Vec<ObjectId> = dict
-            .get(b"Kids")
+            .get_deref(b"Kids", doc)
             .and_then(Object::as_array)
             .map(|k| k.iter().filter_map(|o| o.as_reference().ok()).collect())
             .unwrap_or_default();
         let is_sig = dict
             .get(b"FT")
             .and_then(Object::as_name)
-            .is_ok_and(|ft| ft == b"Sig");
-        if is_sig {
+            .map_or(inherited_sig, |ft| ft == b"Sig");
+        let (fields, kids): (Vec<_>, Vec<_>) = kids.into_iter().partition(|&kid| {
+            !is_sig
+                || doc
+                    .get_dictionary(kid)
+                    .is_ok_and(|d| d.has(b"T") || d.has(b"FT") || d.has(b"V"))
+        });
+        let terminal = fields.is_empty();
+        stack.extend(fields.into_iter().map(|kid| (kid, is_sig)));
+        if is_sig && (terminal || dict.has(b"V")) {
             // Widgets are the field itself (merged) or kids without their own /T.
-            let widgets = if kids.is_empty() {
-                vec![id]
-            } else {
-                kids.clone()
-            };
+            let widgets = if kids.is_empty() { vec![id] } else { kids };
             out.push((id, dict.clone(), widgets));
-        } else {
-            stack.extend(kids.into_iter().map(Object::Reference));
         }
     }
     out
@@ -240,7 +255,7 @@ pub fn signature_fields(bytes: &[u8]) -> Result<Vec<SignatureField>> {
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     Ok(signature_widgets(&doc)
         .into_iter()
-        .map(|(_, field, widgets)| {
+        .map(|(id, field, widgets)| {
             let widget = widgets
                 .first()
                 .and_then(|w| doc.get_dictionary(*w).ok())
@@ -279,6 +294,7 @@ pub fn signature_fields(bytes: &[u8]) -> Result<Vec<SignatureField>> {
                     crate::content::displayed_rect([r[0], r[1], r[2], r[3]], *transform)
                 });
             SignatureField {
+                id,
                 name: field_name(&field),
                 caption: crate::form_design::widget_caption(&doc, widget),
                 page,
@@ -292,16 +308,23 @@ pub fn signature_fields(bytes: &[u8]) -> Result<Vec<SignatureField>> {
 fn signature_dictionary<'a>(
     doc: &'a Document,
     name: &str,
-) -> Result<(ObjectId, ObjectId, &'a Dictionary)> {
-    let (field_id, field, _) = signature_widgets(doc)
+) -> Result<(ObjectId, Option<ObjectId>, &'a Dictionary)> {
+    let mut matches = signature_widgets(doc)
         .into_iter()
-        .find(|(_, f, _)| field_name(f) == name)
+        .filter(|(_, f, _)| field_name(f) == name);
+    let (field_id, _, _) = matches
+        .next()
         .with_context(|| format!("Signature field “{name}” not found"))?;
-    let value = field.get(b"V").context("That field is not signed")?;
-    let sig_id = value
-        .as_reference()
-        .context("Inline signature values are not supported")?;
-    Ok((field_id, sig_id, doc.get_dictionary(sig_id)?))
+    ensure!(
+        matches.next().is_none(),
+        "Several signature fields share that name"
+    );
+    let value = doc
+        .get_dictionary(field_id)?
+        .get(b"V")
+        .context("That field is not signed")?;
+    let (sig_id, signature) = doc.dereference(value)?;
+    Ok((field_id, sig_id, signature.as_dict()?))
 }
 
 /// The document exactly as it was when `field` was signed.
@@ -315,7 +338,10 @@ pub fn signed_revision(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
         .map(|v| v.as_i64())
         .collect::<std::result::Result<_, _>>()?;
     ensure!(range.len() == 4, "Malformed signature byte range");
-    let end = usize::try_from(range[2] + range[3]).context("Malformed signature byte range")?;
+    let end = usize::try_from(range[2])
+        .ok()
+        .and_then(|offset| offset.checked_add(usize::try_from(range[3]).ok()?))
+        .context("Malformed signature byte range")?;
     ensure!(end <= bytes.len(), "The signed revision is incomplete");
     Ok(bytes[..end].to_vec())
 }
@@ -349,6 +375,7 @@ pub fn remove_signature(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
         crate::forms::xfa::READ_ONLY
     );
     let (field_id, sig_id, _) = signature_dictionary(&doc, field)?;
+    let sig_id = sig_id.context("Removing an inline signature is not supported")?;
     let widgets = signature_widgets(&doc)
         .into_iter()
         .find(|(id, _, _)| *id == field_id)

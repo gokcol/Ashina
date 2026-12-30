@@ -33,3 +33,37 @@ Performance in Parallels must be measured separately.
 Microsoft Store packaging remains x64; adding an ARM64 Store package is a
 separate submission step. This workflow does not change the accepted Store
 identity or the existing Store submission.
+
+## Signing direct Windows releases
+
+The Windows build workflow signs both architectures on a separate x64 runner.
+The Rust build and test jobs receive no signing credentials. The upload job has
+write access to release assets and does not check out or build application code.
+
+Before the first signed release, configure a GitHub environment named
+`windows-signing`, restricted to the `main` branch. Use a Microsoft Artifact
+Signing public trust certificate profile. Grant the workload identity only
+the certificate profile signer role on that profile. Federate GitHub Actions
+with the subject `repo:gokcol/Ashina:environment:windows-signing` and the
+Azure token exchange audience. See [Microsoft's action setup](https://github.com/Azure/artifact-signing-action).
+Keep the test environment outside this trust relationship.
+
+Set the following environment variables in GitHub. The workflow requires no
+exported private key or client password.
+
+| Name | Value |
+| --- | --- |
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Identifiers for the federated workload and subscription |
+| `WINDOWS_SIGNING_ENDPOINT` | Regional endpoint for the signing account |
+| `WINDOWS_SIGNING_ACCOUNT`, `WINDOWS_SIGNING_PROFILE` | Signing account and public trust profile names |
+| `WINDOWS_PUBLISHER_SUBJECT` | Exact subject of the expected publisher certificate as reported by PowerShell |
+
+Create the release tag on the commit to ship and prepare a draft release.
+Dispatch from `main` with a release tag `vX.Y.Z` matching Cargo. This builds
+the tagged revision even if main has advanced. The workflow checks that the
+commit belongs to main before building, verifies
+publisher and timestamp on both the packaged app and installer, computes the
+checksums, then checks the tag again just before upload. Existing assets are
+never overwritten. Missing signing configuration stops direct publication.
+Leaving the release input empty builds unsigned test artifacts only.
+Microsoft Store submissions use the separate MSIX workflow.

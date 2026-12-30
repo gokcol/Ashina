@@ -2,6 +2,7 @@ use crate::bit_reader::{BitReader, BitWriter};
 use crate::filter::png::{self, BytesPerPixel, RowFilter};
 use crate::object::Dict;
 use crate::object::dict::keys::{BITS_PER_COMPONENT, COLORS, COLUMNS, EARLY_CHANGE, PREDICTOR};
+use crate::object::stream::MAX_DECODED_BYTES;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -10,39 +11,59 @@ pub(crate) mod flate {
     use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
     use crate::object::Dict;
 
-    #[cfg(feature = "unsafe")]
     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
-        use flate2::read::{DeflateDecoder, ZlibDecoder};
-        use std::io::Read;
-
-        fn zlib_stream(data: &[u8]) -> Option<Vec<u8>> {
-            let mut decoder = ZlibDecoder::new(data);
-            let mut result = Vec::new();
-            decoder.read_to_end(&mut result).ok().map(|_| result)
-        }
-
-        fn deflate_stream(data: &[u8]) -> Option<Vec<u8>> {
-            let mut decoder = DeflateDecoder::new(data);
-            let mut result = Vec::new();
-            decoder.read_to_end(&mut result).ok().map(|_| result)
-        }
-
-        let decoded = zlib_stream(data)
-            .or_else(|| deflate_stream(data))
-            .or_else(|| {
-                warn!("flate stream is broken, decoding with fallback");
-
-                fallback::decode(data)
-            })?;
+        let decoded = decode_bounded(data, MAX_DECODED_BYTES)?;
         let params = PredictorParams::from_params(params);
         apply_predictor(decoded, &params)
     }
 
+    #[cfg(feature = "unsafe")]
+    fn decode_bounded(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+        use flate2::read::{DeflateDecoder, ZlibDecoder};
+        use std::io::Read;
+
+        // Retry malformed input only. Exceeding the budget is terminal, even
+        // for a stream that could also be interpreted as raw DEFLATE.
+        fn read(mut decoder: impl Read, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
+            let mut result = Vec::new();
+            decoder
+                .by_ref()
+                .take(limit as u64)
+                .read_to_end(&mut result)?;
+            if result.len() == limit && decoder.read(&mut [0])? != 0 {
+                return Ok(None);
+            }
+            Ok(Some(result))
+        }
+
+        match read(ZlibDecoder::new(data), limit)
+            .or_else(|_| read(DeflateDecoder::new(data), limit))
+        {
+            Ok(result) => result,
+            Err(_) => {
+                warn!("flate stream is broken, decoding with fallback");
+                fallback::decode(data, limit)
+            }
+        }
+    }
+
     #[cfg(not(feature = "unsafe"))]
-    pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
-        let decoded = fallback::decode(data)?;
-        let params = PredictorParams::from_params(params);
-        apply_predictor(decoded, &params)
+    fn decode_bounded(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+        fallback::decode(data, limit)
+    }
+
+    #[test]
+    fn flate_limit_is_inclusive_and_never_returns_partial_output() {
+        let zlib = [
+            0x78, 0x9c, 0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0, 5, 0x8c, 1, 0xf5,
+        ];
+        let stored = [1, 5, 0, 250, 255, b'H', b'e', b'l', b'l', b'o'];
+        for stream in [&zlib[..], &zlib[2..9], &stored[..]] {
+            for decoder in [decode_bounded, fallback::decode] {
+                assert_eq!(decoder(stream, 5).as_deref(), Some(&b"Hello"[..]));
+                assert!(decoder(stream, 4).is_none());
+            }
+        }
     }
 
     /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
@@ -51,11 +72,7 @@ pub(crate) mod flate {
         use alloc::vec;
         use alloc::vec::Vec;
 
-        pub(crate) fn decode(data: &[u8]) -> Option<Vec<u8>> {
-            flate_decode(data)
-        }
-
-        fn flate_decode(data: &[u8]) -> Option<Vec<u8>> {
+        pub(crate) fn decode(data: &[u8], limit: usize) -> Option<Vec<u8>> {
             if data.len() >= 2 {
                 let cmf = data[0];
                 let flg = data[1];
@@ -64,12 +81,12 @@ pub(crate) mod flate {
                     && ((cmf as u16) << 8 | flg as u16).is_multiple_of(31)
                     && (flg & 0x20) == 0
                 {
-                    let mut stream = FlateStream::new(&data[2..]);
+                    let mut stream = FlateStream::new(&data[2..], limit);
                     return stream.decode();
                 }
             }
 
-            let mut stream = FlateStream::new(data);
+            let mut stream = FlateStream::new(data, limit);
             stream.decode()
         }
 
@@ -79,17 +96,21 @@ pub(crate) mod flate {
             code_buf: u32,
             code_size: u8,
             output: Vec<u8>,
+            limit: usize,
+            overflow: bool,
             eof: bool,
         }
 
         impl<'a> FlateStream<'a> {
-            fn new(data: &'a [u8]) -> Self {
+            fn new(data: &'a [u8], limit: usize) -> Self {
                 FlateStream {
                     data,
                     pos: 0,
                     code_buf: 0,
                     code_size: 0,
                     output: Vec::new(),
+                    limit,
+                    overflow: false,
                     eof: false,
                 }
             }
@@ -97,9 +118,17 @@ pub(crate) mod flate {
             fn decode(&mut self) -> Option<Vec<u8>> {
                 while !self.eof && self.pos < self.data.len() {
                     self.read_block();
+                    if self.overflow {
+                        return None;
+                    }
                 }
 
                 Some(core::mem::take(&mut self.output))
+            }
+
+            fn fits(&mut self, count: usize) -> bool {
+                self.overflow = count > self.limit - self.output.len();
+                !self.overflow
             }
 
             fn get_byte(&mut self) -> Option<u8> {
@@ -253,6 +282,9 @@ pub(crate) mod flate {
                     }
                 } else {
                     let block = self.get_bytes(block_len as usize);
+                    if !self.fits(block.len()) {
+                        return;
+                    }
                     self.output.extend_from_slice(&block);
                     if block.len() < block_len as usize {
                         self.eof = true;
@@ -283,6 +315,9 @@ pub(crate) mod flate {
                     };
 
                     if code1 < 256 {
+                        if !self.fits(1) {
+                            return;
+                        }
                         self.output.push(code1 as u8);
                     } else if code1 == 256 {
                         return;
@@ -332,6 +367,9 @@ pub(crate) mod flate {
                         }
 
                         // Copy from previous output
+                        if !self.fits(length) {
+                            return;
+                        }
                         let start = self.output.len().wrapping_sub(distance);
                         for _ in 0..length {
                             if start < self.output.len() {
@@ -573,7 +611,7 @@ pub(crate) mod lzw {
     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
         let params = PredictorParams::from_params(params);
 
-        let decoded = decode_impl(data, params.early_change)?;
+        let decoded = decode_impl(data, params.early_change, super::MAX_DECODED_BYTES)?;
 
         apply_predictor(decoded, &params)
     }
@@ -583,7 +621,17 @@ pub(crate) mod lzw {
     const MAX_ENTRIES: usize = 4096;
     const INITIAL_SIZE: u16 = 258;
 
-    fn decode_impl(data: &[u8], early_change: bool) -> Option<Vec<u8>> {
+    #[test]
+    fn lzw_limit_is_inclusive_and_rejects_whole_entries() {
+        let input = [0x80, 0x0B, 0x60, 0x50, 0x22, 0x0C, 0x0C, 0x85, 0x01];
+        for early_change in [true, false] {
+            assert_eq!(decode_impl(&input, early_change, 10).unwrap().len(), 10);
+            assert!(decode_impl(&input, early_change, 9).is_none());
+            assert!(decode_impl(&input, early_change, 2).is_none());
+        }
+    }
+
+    fn decode_impl(data: &[u8], early_change: bool, limit: usize) -> Option<Vec<u8>> {
         let mut table = Table::new(early_change);
         let mut bit_size = table.code_length();
         let mut reader = BitReader::new(data);
@@ -615,6 +663,9 @@ pub(crate) mod lzw {
                     if new < table.size() {
                         let entry = table.get(new)?;
                         let first_byte = entry[0];
+                        if entry.len() > limit - decoded.len() {
+                            return None;
+                        }
                         decoded.extend_from_slice(entry);
 
                         if let Some(prev_code) = prev {
@@ -626,6 +677,9 @@ pub(crate) mod lzw {
                         let first_byte = prev_entry[0];
 
                         let new_entry = table.register(prev_code, first_byte)?;
+                        if new_entry.len() > limit - decoded.len() {
+                            return None;
+                        }
                         decoded.extend_from_slice(new_entry);
                     } else {
                         warn!("LZW decode error: code {new} not found and prev is None");

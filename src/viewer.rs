@@ -1388,9 +1388,17 @@ impl<'a> ExportCache<'a> {
 
 impl PageRenderer {
     pub fn new(bytes: &[u8]) -> Result<Self> {
-        let rendering = lopdf::Document::load_mem(bytes)
-            .ok()
-            .and_then(|mut doc| image_render_copy(&mut doc));
+        let rendering = match lopdf::Document::load_mem(bytes) {
+            Ok(mut doc) => image_render_copy(&mut doc),
+            Err(
+                err @ lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                    ..
+                }),
+            ) => {
+                return Err(err.into());
+            }
+            Err(_) => None,
+        };
         Ok(Self {
             pdf: open_render_pdf(rendering, || Pdf::new(bytes.to_vec()))?,
             images: hayro::ImageCache::default(),
@@ -1476,16 +1484,39 @@ impl PageBatch<'_> {
         let page = self.pdf.pages().get(page).context("Page not found")?;
         let (width, height) = page.render_dimensions();
         let scale = page_scale(width, height, scale)?;
+        // The viewer may display a best-effort page. A flattened export
+        // cannot recover missing pixels once that rendering replaces it.
+        anyhow::ensure!(
+            !page.raw().contains_key(b"Contents")
+                || page.page_stream().is_some()
+                || page
+                    .raw()
+                    .get::<hayro::hayro_syntax::object::Null>(b"Contents")
+                    .is_some(),
+            "The complete page content could not be decoded."
+        );
+        let failed = Arc::new(AtomicBool::new(false));
+        let signal = failed.clone();
+        let mut settings = crate::render_fonts::settings();
+        settings.warning_sink = Arc::new(move |warning| {
+            if matches!(warning, interpret::InterpreterWarning::ImageDecodeFailure) {
+                signal.store(true, Ordering::Relaxed);
+            }
+        });
         let raster = hayro::render(
             page,
             self.resources.next_page(),
-            &crate::render_fonts::settings(),
+            &settings,
             &hayro::RenderSettings::default(),
             &hayro::PixmapSettings {
                 x_scale: scale,
                 y_scale: scale,
                 bg_color: hayro::vello_cpu::color::palette::css::WHITE,
             },
+        );
+        anyhow::ensure!(
+            !failed.load(Ordering::Relaxed),
+            "An image on this page could not be decoded. The page may be incomplete."
         );
         Ok((
             [raster.width() as usize, raster.height() as usize],

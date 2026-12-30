@@ -251,11 +251,9 @@ impl Store {
         // editing permission is process-local, so it is not present after a
         // restart. Reading a recovery copy must not require that permission or
         // rewrite the signed bytes; the desktop restores its editing state.
-        let doc = lopdf::Document::load_mem(&bytes).context("Invalid recovery PDF")?;
-        ensure!(
-            !doc.is_encrypted(),
-            "Encrypted recovery PDFs cannot be restored; the copy was retained"
-        );
+        // Password-protected snapshots stay encrypted until the normal open
+        // flow asks for the password. No credentials are stored alongside them.
+        lopdf::Document::load_mem(&bytes).context("Invalid recovery PDF")?;
         Ok(bytes)
     }
     pub fn write(
@@ -310,9 +308,8 @@ impl Store {
         parts: &[&[u8]],
     ) -> Result<()> {
         let verified = crate::file_save::verify_stage(tmp.as_file_mut(), parts)?;
-        crate::file_save::check_stage_name(tmp, &verified)?.persist(path)?;
-        #[cfg(unix)]
-        File::open(&self.own)?.sync_all()?;
+        let stage = crate::file_save::check_stage_name(tmp, &verified)?;
+        crate::file_save::commit_stage(stage, path, true)?;
         Ok(())
     }
     pub fn remove(&self, entry: &Entry) -> Result<()> {

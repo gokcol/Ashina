@@ -161,6 +161,11 @@ impl Viewer {
         self.home.remember(&path);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == saved.id) {
             tab.last_used = workspace::timestamp();
+            let protection_changed = match (&tab.protection, &saved.protection) {
+                (None, None) => false,
+                (Some(old), Some(new)) => !old.same_policy(new),
+                _ => true,
+            };
             tab.protection = saved.protection;
             tab.path = path;
             tab.has_destination = true;
@@ -178,7 +183,14 @@ impl Viewer {
                 };
                 self.content.finish_image_save(saved.id, through);
             }
-            if tab.session.as_ref().is_none_or(|s| !s.dirty()) {
+            let dirty_revision = tab
+                .session
+                .as_ref()
+                .filter(|s| s.dirty())
+                .map(|s| s.revision());
+            if protection_changed {
+                self.recovery.protection_changed(saved.id, dirty_revision);
+            } else if dirty_revision.is_none() {
                 self.recovery.clear(saved.id);
             }
         }

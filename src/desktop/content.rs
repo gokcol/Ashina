@@ -1958,14 +1958,12 @@ impl Viewer {
                                     parts.push(format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
                                 }
                             }
-                            note = Some(format!(
-                                "Redacted {} • Save to keep it; Undo is available until then",
-                                if parts.is_empty() {
-                                    "the marked areas".to_owned()
-                                } else {
-                                    parts.join(", ")
-                                }
-                            ));
+                            anyhow::ensure!(!parts.is_empty(), "No content was removed. Check the marks or flatten the marked pages.");
+                            note = Some(if r.shared_content {
+                                "The original content is still used elsewhere in this PDF. Check all copies before sharing.".into()
+                            } else {
+                                format!("Redacted {} • Save and review the copy before sharing", parts.join(", "))
+                            });
                             bytes
                         }
                         Edit::Flatten { dpi } => {

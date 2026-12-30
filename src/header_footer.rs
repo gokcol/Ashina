@@ -347,7 +347,7 @@ pub fn summary(bytes: &[u8]) -> Result<Summary> {
             };
             if let Some(kind) = stream_kind(stream) {
                 kinds[kind as usize] = true;
-            } else if let Some(content) = marked_content(stream) {
+            } else if let Some(content) = marked_content(stream)? {
                 for op in &content.operations {
                     if let Some(kind) = marked_kind(op) {
                         kinds[kind as usize] = true;
@@ -385,7 +385,7 @@ pub fn remove(bytes: &[u8], kinds: &[Kind]) -> Result<(Vec<u8>, usize)> {
                 None => {}
             }
             if stream_kind(stream).is_none()
-                && let Some(content) = marked_content(stream)
+                && let Some(content) = marked_content(stream)?
             {
                 let (operations, removed, left) = strip(content.operations, kinds);
                 stamps_left |= left;
@@ -462,15 +462,21 @@ fn stream_kind(stream: &Stream) -> Option<Kind> {
     Kind::from_tag(stream.dict.get(MARK).ok()?.as_name().ok()?)
 }
 
-/// The decoded content of a stream that mentions a stamp, if any.
-fn marked_content(stream: &Stream) -> Option<Content> {
-    let raw = stream
-        .decompressed_content()
-        .unwrap_or_else(|_| stream.content.clone());
-    raw.windows(MARK.len())
-        .any(|w| w == MARK)
-        .then(|| Content::decode(&raw).ok())
-        .flatten()
+/// Decode a merged stamp stream once. Never search or rewrite compressed
+/// bytes when a filter or size check failed.
+pub(crate) fn marked_stream(stream: &Stream, marker: &[u8]) -> Result<Option<Content>> {
+    if stream.dict.has(b"Filter") {
+        ensure!(!stream.filters()?.is_empty(), "Missing page filter");
+    }
+    let raw = stream.get_plain_content_with_limit(crate::viewer::MAX_FILE_BYTES as usize)?;
+    if !raw.windows(marker.len()).any(|w| w == marker) {
+        return Ok(None);
+    }
+    Ok(Some(Content::decode_strict(&raw)?))
+}
+
+fn marked_content(stream: &Stream) -> Result<Option<Content>> {
+    marked_stream(stream, MARK)
 }
 
 fn marked_kind(op: &Operation) -> Option<Kind> {

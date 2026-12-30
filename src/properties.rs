@@ -40,19 +40,17 @@ fn info(doc: &Document) -> Result<lopdf::Dictionary> {
         Err(_) => Ok(lopdf::Dictionary::new()),
     }
 }
-fn xmp_packet(doc: &Document) -> Result<Option<Vec<u8>>> {
+fn xmp_packet(doc: &Document, limit: usize) -> Result<Option<Vec<u8>>> {
     match doc.catalog()?.get(b"Metadata") {
         Ok(o) => {
             let stream = doc.dereference(o)?.1.as_stream()?;
             ensure!(
-                stream.content.len() <= 4 * 1024 * 1024,
+                stream.content.len() <= limit,
                 "XMP metadata is too large to edit"
             );
-            let bytes = stream.get_plain_content()?;
-            ensure!(
-                bytes.len() <= 4 * 1024 * 1024,
-                "XMP metadata is too large to edit"
-            );
+            let bytes = stream
+                .get_plain_content_with_limit(limit)
+                .context("Could not read XMP metadata within the size limit")?;
             Ok(Some(bytes))
         }
         Err(_) => Ok(None),
@@ -67,7 +65,7 @@ fn read_document(doc: &Document) -> Result<Properties> {
     let mut values: [String; 8] = Default::default();
     let mut xmp = String::new();
     let mut warning = None;
-    match xmp_packet(doc).and_then(|packet| {
+    match xmp_packet(doc, 4 * 1024 * 1024).and_then(|packet| {
         if let Some(packet) = packet {
             xmp = String::from_utf8(packet).context("XMP is not UTF-8")?;
             values = process_xmp(&xmp, None)?.1;
@@ -465,6 +463,33 @@ mod tests {
         doc.trailer.set("Info", info);
         crate::content::serialize(&mut doc).unwrap()
     }
+    #[test]
+    fn compressed_xmp_respects_the_edit_budget_during_decode() {
+        let text = format!("<metadata>{}</metadata>", "extension ".repeat(20));
+        let mut doc = Document::load_mem(&fixture(Some(&text))).unwrap();
+        let id = doc
+            .catalog()
+            .unwrap()
+            .get(b"Metadata")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let stream = doc.get_object_mut(id).unwrap().as_stream_mut().unwrap();
+        stream.compress().unwrap();
+        assert!(stream.content.len() < text.len() - 1);
+        assert_eq!(
+            xmp_packet(&doc, text.len()).unwrap().unwrap(),
+            text.as_bytes()
+        );
+        let err = xmp_packet(&doc, text.len() - 1).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<lopdf::Error>(),
+            Some(lopdf::Error::Decompress(
+                lopdf::DecompressError::MemoryLimitExceeded { .. }
+            ))
+        ));
+    }
+
     #[test]
     fn unicode_metadata_round_trip_preserves_content_and_supports_undo() {
         let bytes = fixture(None);

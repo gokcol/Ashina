@@ -42,6 +42,7 @@ fn standard_security_handler_credentials_and_saved_permissions() {
         assert!(security::open(bytes.clone().into(), "invalid").is_err());
         let user = security::open(bytes.clone().into(), USER).unwrap();
         assert!(user.protection().restricted());
+        assert!(!user.protection().supports_recovery());
         assert_eq!(user.protection().save(&bytes).unwrap(), bytes);
         let clear = security::unlock(&bytes, OWNER).unwrap();
         let edited = pages::apply(
@@ -55,6 +56,11 @@ fn standard_security_handler_credentials_and_saved_permissions() {
         assert!(user.protection().save(&edited).is_err());
         let owner = security::open(bytes.clone().into(), OWNER).unwrap();
         assert!(!owner.protection().restricted());
+        assert_eq!(
+            owner.protection().supports_recovery(),
+            case.1.starts_with("AES"),
+            "{case:?}"
+        );
         let saved = owner.protection().save(&edited).unwrap();
         assert_eq!(perm(&saved), perm(&bytes), "{case:?}");
         let doc = lopdf::Document::load_mem(&saved).unwrap();
@@ -120,6 +126,11 @@ fn standard_security_handler_credentials_and_saved_permissions() {
 fn empty_user_password_does_not_bypass_security_or_disable_owner_login() {
     for case in CASES {
         let bytes = encrypted(case, Permissions::PRINTABLE, "");
+        let owner = security::open(bytes.clone().into(), OWNER).unwrap();
+        assert!(
+            !owner.protection().supports_recovery(),
+            "permission-only protection is insufficient for recovery"
+        );
         assert!(security::needs_password(&bytes), "{case:?}");
         assert!(content::editable(&bytes).is_err());
         assert!(
@@ -279,6 +290,11 @@ fn unrestricted_user_edits_preserve_both_credentials() {
     for case in CASES {
         let bytes = encrypted(case, Permissions::all(), USER);
         let user = security::open(bytes.clone().into(), USER).unwrap();
+        assert_eq!(
+            user.protection().supports_recovery(),
+            case.1.starts_with("AES"),
+            "{case:?}"
+        );
         let clear = security::unlock(&bytes, USER).unwrap();
         let saved = user.protection().save(&clear).unwrap();
         for pw in [USER, OWNER] {

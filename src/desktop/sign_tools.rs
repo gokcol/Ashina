@@ -767,8 +767,14 @@ mod tests {
         app.editor.pending_sign_rect = Some((id, 0, [100., 110., 340., 182.]));
         let cancel = "Cancel signature placement";
         assert_eq!(bounds(&mut app, &ctx, cancel).len(), 1);
+        // Creating four test identities is synchronous. Give the asynchronous
+        // preview its own deadline, independent of PDF opening and fixture setup.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !app.digital.previews_ready() {
-            assert!(std::time::Instant::now() < deadline);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "signature preview did not render"
+            );
             frame(&mut app, &ctx, vec![]);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

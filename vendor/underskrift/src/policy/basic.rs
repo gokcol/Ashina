@@ -96,6 +96,10 @@ impl crate::policy::SignatureValidationPolicy for BasicPdfSignaturePolicy {
                 ));
                 false
             }
+            CryptoValidity::NotChecked(reason) => {
+                checks.push(PolicyCheckResult::fail("signature_crypto", reason.clone()));
+                return build_indeterminate_result(checks, reason.clone());
+            }
             CryptoValidity::UnknownAlgorithm(alg) => {
                 checks.push(PolicyCheckResult::fail(
                     "signature_crypto",
@@ -251,6 +255,9 @@ mod tests {
         status: SignatureStatus,
     ) -> SignatureVerificationResult {
         SignatureVerificationResult {
+            field_id: (1, 0),
+            byte_range: [0; 4],
+            issues: Vec::new(),
             field_name: "Signature1".into(),
             status,
             signature_type: SignatureType::Pades,

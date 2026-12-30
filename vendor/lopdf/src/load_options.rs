@@ -1,5 +1,10 @@
 use crate::Object;
 
+// Structural streams are decoded eagerly, often concurrently. Page and
+// image data are decoded on demand and can legitimately be much larger.
+pub(crate) const STRUCTURE_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const CONTENT_LIMIT: usize = 256 * 1024 * 1024;
+
 /// Type alias for the filter function used during PDF loading.
 ///
 /// The function receives an object ID and a mutable reference to the object,
@@ -28,7 +33,7 @@ pub type FilterFunc = fn((u32, u16), &mut Object) -> Option<((u32, u16), Object)
 ///     LoadOptions { strict: true, ..Default::default() },
 /// );
 /// ```
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LoadOptions {
     /// Password for encrypted PDFs.
     pub password: Option<String>,
@@ -47,8 +52,19 @@ pub struct LoadOptions {
     /// loading untrusted PDFs; a stream that would exceed it fails with
     /// [`crate::DecompressError::MemoryLimitExceeded`].
     ///
-    /// `None` (the default) applies no limit.
+    /// Defaults to 64 MiB in Ashina. `None` also uses this default.
     pub max_decompressed_size: Option<usize>,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self {
+            password: None,
+            filter: None,
+            strict: false,
+            max_decompressed_size: Some(STRUCTURE_LIMIT),
+        }
+    }
 }
 
 impl std::fmt::Debug for LoadOptions {

@@ -138,8 +138,8 @@ pub struct ImageObject {
 #[derive(Clone, Debug)]
 pub enum ImageEdit {
     Replace(Vec<u8>),
-    /// The first adjustment isolates one occurrence. None restores the original
-    /// resource (including its compression, color space, and transparency mask).
+    /// Isolate one occurrence. Reset reuses an original still drawn elsewhere
+    /// or restores the supplied baseline PNG under its original name.
     Appearance {
         original: String,
         replacement: String,
@@ -628,8 +628,7 @@ pub fn image_png(bytes: &[u8], page: u32, index: usize) -> Result<Vec<u8>> {
     image_resource_png(bytes, page, &selected)
 }
 
-/// Read a page image by its inspected resource name. The appearance inspector
-/// can also address the original resource while editing its replacement.
+/// Read a page image by its inspected resource name.
 pub fn image_resource_png(bytes: &[u8], page: u32, selected: &ImageObject) -> Result<Vec<u8>> {
     image_png_direct(bytes, page, selected).or_else(|_| render_image_png(bytes, page, selected))
 }
@@ -818,6 +817,12 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
         .context("Image no longer exists")?;
     let id = *doc.get_pages().get(&page).context("Page missing")?;
     let mut content = for_rewrite(&doc, id)?;
+    let retired = matches!(
+        edit,
+        ImageEdit::Delete | ImageEdit::Replace(_) | ImageEdit::Appearance { .. }
+    )
+    .then(|| crate::redact::resources::source(&doc, id, &content.operations[index]))
+    .transpose()?;
     match edit {
         ImageEdit::Delete => {
             content.operations.remove(index);
@@ -834,20 +839,12 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
                 } => (png.as_ref(), Some(original), Some(replacement)),
                 _ => unreachable!(),
             };
-            // A private entry is safe to overwrite only for the same adjustment
-            // session and a single Do. Other occurrences keep the original.
-            let private = original.is_some_and(|name| *name != selected.name)
-                && selected.name.starts_with("AshinaIm")
-                && content
-                    .operations
-                    .iter()
-                    .filter(|op| {
-                        op.operator == "Do"
-                            && op.operands.first().and_then(|o| o.as_name().ok())
-                                == Some(selected.name.as_bytes())
-                    })
-                    .count()
-                    == 1;
+            let reset = original.is_some() && original == replacement;
+            let bytes = if reset && original.is_some_and(|name| xo.has(name.as_bytes())) {
+                None
+            } else {
+                bytes
+            };
             let name = if let Some(bytes) = bytes {
                 let image = decode_image(bytes)?;
                 let image_id = embed_image(&mut doc, &image)?;
@@ -856,9 +853,6 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
                         !xo.has(replacement.as_bytes()),
                         "Image resource already exists"
                     );
-                    if private {
-                        xo.remove(selected.name.as_bytes());
-                    }
                     replacement.clone()
                 } else {
                     let mut n = 0;
@@ -878,9 +872,6 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
                     xo.has(original.as_bytes()),
                     "The original image is unavailable"
                 );
-                if private {
-                    xo.remove(selected.name.as_bytes());
-                }
                 original.clone()
             };
             res.set("XObject", xo);
@@ -959,6 +950,9 @@ pub fn edit_image(bytes: &[u8], page: u32, index: usize, edit: &ImageEdit) -> Re
         .encode()?,
     ));
     doc.get_dictionary_mut(id)?.set("Contents", stream);
+    if let Some(retired) = retired {
+        crate::redact::resources::retire(&mut doc, &HashSet::from([retired]))?;
+    }
     serialize(&mut doc)
 }
 /// Place a PNG or JPEG as page content in a displayed-page rectangle

@@ -525,7 +525,7 @@ impl DigitalState {
             trust,
             trust_generation: 0,
             system_trust: HashMap::new(),
-            create_trust: cfg!(any(target_os = "macos", target_os = "windows")),
+            create_trust: false,
             signatures,
             default_signature,
             default_ink,
@@ -2176,14 +2176,13 @@ impl Viewer {
                     }
                     Panel::Trusted => {
                         ui.label(
-                            RichText::new("Signatures from these certificates show as trusted in Ashina. You can add a certificate here or from a signature's details.")
+                            RichText::new("Each entry trusts one signing certificate. Add it here or from a signature's details.")
                                 .color(theme::muted()),
                         );
                         if let Some(system) = mypdf_milestone0::trust::system_name() {
                             ui.label(
                                 RichText::new(format!(
-                                    "Ashina also trusts what {system} trusts: its built-in root certificates and any certificate you mark “Always Trust”{}.",
-                                    if cfg!(target_os = "macos") { " in Keychain Access" } else { " in your certificate stores" }
+                                    "Ashina also checks {system} trust. Certificates must be current and suitable for signing documents."
                                 ))
                                 .small()
                                 .color(theme::muted()),
@@ -2298,12 +2297,21 @@ impl Viewer {
                                             ui.label(RichText::new(&info.subject).family(ui::semibold()));
                                         }
                                         ui.spacing_mut().item_spacing.y = 6.;
-                                        ui::check_row(ui, "Signature mathematics", sig.crypto_valid);
-                                        ui::check_row(ui, "Signed content digest", sig.digest_matches);
+                                        if sig.verification_incomplete {
+                                            ui::callout(ui, ui::Tone::Warning, "This signature could not be verified.");
+                                        } else {
+                                            ui::check_row(ui, "Signature mathematics", sig.crypto_valid);
+                                            ui::check_row(ui, "Signed content digest", sig.digest_matches);
+                                            if sig.binding_required || sig.certificate_binding_valid {
+                                                ui::check_row(ui, "Certificate binding", sig.certificate_binding_valid);
+                                            }
+                                        }
                                         ui::check_row(ui, "Signature byte range", sig.byte_range_valid);
-                                        ui::check_row(ui, "Certificate binding", sig.certificate_binding_valid);
+                                        for issue in &sig.issues {
+                                            ui.add(egui::Label::new(RichText::new(issue).small().color(theme::muted())).wrap());
+                                        }
                                         ui.add_space(4.);
-                                        egui::Grid::new((&sig.field, "signature_facts"))
+                                        egui::Grid::new((sig.field_id, "signature_facts"))
                                             .num_columns(2)
                                             .spacing(vec2(12., 6.))
                                             .show(ui, |ui| {
@@ -2313,16 +2321,17 @@ impl Viewer {
                                                 for (label, value) in [
                                                     (
                                                         "Identity trust",
-                                                        if sig.trusted && *trust {
-                                                            "Trusted against the selected certificate for this session"
-                                                        } else {
-                                                            "Unknown / untrusted"
-                                                        }
-                                                        .to_owned(),
+                                                        match sig.trusted_by.as_deref() {
+                                                            Some("your trusted certificates") if *trust => "Matches the selected certificate".to_owned(),
+                                                            Some(by) => format!("Certificate trusted by {by}"),
+                                                            None => "Unknown / untrusted".to_owned(),
+                                                        },
                                                     ),
                                                     (
                                                         "Coverage",
-                                                        if sig.covers_current_file {
+                                                        if !sig.byte_range_valid {
+                                                            "Invalid byte range"
+                                                        } else if sig.covers_current_file {
                                                             "Current file"
                                                         } else {
                                                             "Signed revision; later bytes exist"
@@ -3328,7 +3337,7 @@ impl Viewer {
                         signature,
                         name,
                         email: String::new(),
-                        trust: true,
+                        trust: false,
                     });
                 } else {
                     // Without a system store, the ID is a passphrase-protected file.
@@ -3520,7 +3529,7 @@ impl DigitalState {
             signature: None,
             name: "Jane Appleseed".into(),
             email: String::new(),
-            trust: true,
+            trust: false,
         });
     }
     /// Whether the previews asked for so far are drawn.
@@ -3839,6 +3848,19 @@ fn trust_controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_a_personal_id_leaves_system_trust_opt_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.digital = DigitalState::at(temp.path().join("profile"));
+        assert!(!app.digital.create_trust);
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            app.digital_action(Action::NewId(None), &ctx);
+            assert!(!app.digital.manager.new_id.as_ref().unwrap().trust);
+        }
+    }
 
     #[test]
     fn digital_id_import_unlocks_in_place_and_can_be_cancelled_or_retried() {

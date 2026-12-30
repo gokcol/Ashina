@@ -1,5 +1,7 @@
 name: Rust desktop checks
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   check:
     strategy:
@@ -9,11 +11,14 @@ jobs:
         os: [macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          toolchain: 1.93.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check cleanup safety and Mac release retention
         if: runner.os == 'macOS'
         run: |
@@ -25,15 +30,23 @@ jobs:
           /tmp/mypdf-updater-tests
       - run: cargo fmt --all -- --check
       - run: python scripts/test-release-notes.py
+      - run: python -B scripts/test-windows-release.py
       - run: python -B scripts/test-performance.py
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Every test file runs, so one failure does not hide the others.
       - run: cargo test --locked --no-fail-fast
+      # Root tests exercise the public PDF path. Run the dependency's small
+      # boundary fixtures too, with both implementations of the decoder.
+      - name: Check PDF filter limits with both decoding backends
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked --manifest-path vendor/hayro-syntax/Cargo.toml --target-dir target --lib --features unsafe filter::
+          cargo test --locked --manifest-path vendor/hayro-syntax/Cargo.toml --target-dir target --lib filter::
       - name: Compare desktop dialog screenshots with reviewed references
         env:
           ASHINA_UI_CAPTURES: ${{ runner.temp }}/ashina-dialogs
         run: cargo test --locked --bin ashina reviewed_dialog_screenshots -- --ignored --nocapture
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
         with:
           name: dialog-screenshots-${{ matrix.os }}
@@ -60,11 +73,14 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
+          toolchain: 1.93.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: android/core
       - name: Compile the Android JNI entry point for ARM64

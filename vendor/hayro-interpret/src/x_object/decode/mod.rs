@@ -11,9 +11,11 @@ use crate::x_object::image::{ImageKind, ImageXObject};
 use hayro_syntax::bit_reader::BitReader;
 use hayro_syntax::object::Array;
 use hayro_syntax::object::dict::keys::*;
-use hayro_syntax::object::stream::{FilterResult, ImageColorSpace, ImageDecodeParams};
+use hayro_syntax::object::stream::{
+    FilterResult, ImageColorSpace, ImageDecodeParams, MAX_DECODED_BYTES, checked_image_samples,
+};
 use smallvec::SmallVec;
-use std::iter;
+use std::{borrow::Cow, iter};
 
 struct DecodeContext<'a> {
     decoded: FilterResult<'a>,
@@ -45,7 +47,7 @@ fn decode_context<'a>(
         height: obj.height,
     };
 
-    let decoded = obj
+    let mut decoded = obj
         .stream
         .decoded_image(&decode_params)
         .map_err(|_| (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure))
@@ -94,6 +96,25 @@ fn decode_context<'a>(
         .or(dict_bpc)
         .unwrap_or(fallback_bpc);
 
+    // Check codec output too: it can differ from the declared size. Do this
+    // before any direct, packed, mask or color-key path can copy or pad data.
+    let Some(expected) = checked_payload(
+        width,
+        height,
+        color_space.num_components() as usize,
+        bits_per_component,
+        decoded.data.len(),
+    ) else {
+        (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure);
+        return None;
+    };
+    if decoded.data.len() > expected {
+        match &mut decoded.data {
+            Cow::Borrowed(data) => *data = &data[..expected],
+            Cow::Owned(data) => data.truncate(expected),
+        }
+    }
+
     let decode_arr = dict
         .get::<Array<'_>>(D)
         .or_else(|| dict.get::<Array<'_>>(DECODE))
@@ -111,6 +132,28 @@ fn decode_context<'a>(
     })
 }
 
+fn checked_payload(
+    width: u32,
+    height: u32,
+    components: usize,
+    bits: u8,
+    available: usize,
+) -> Option<usize> {
+    checked_image_samples(width, height, components)?;
+    if !(1..=16).contains(&bits) || available == 0 {
+        return None;
+    }
+    // Rows are aligned to whole bytes even for sub-byte samples. Tolerate
+    // small truncations, but never synthesize most of a missing image.
+    let stride = (width as usize)
+        .checked_mul(components)?
+        .checked_mul(usize::from(bits))?
+        .div_ceil(8);
+    let bytes = stride.checked_mul(height as usize)?;
+    (bytes <= MAX_DECODED_BYTES && bytes.saturating_sub(available) <= (bytes / 8).max(32))
+        .then_some(bytes)
+}
+
 #[must_use]
 fn fix_image_length<T: Copy>(
     image: &mut Vec<T>,
@@ -119,11 +162,12 @@ fn fix_image_length<T: Copy>(
     filler: T,
     num_components: usize,
 ) -> Option<()> {
+    let len = checked_image_samples(width, *height, num_components)?;
     let row_len = width as usize * num_components;
 
-    if (row_len * *height as usize) <= image.len() {
+    if len <= image.len() {
         // Too much data (or just the right amount), truncate it.
-        image.truncate(row_len * *height as usize);
+        image.truncate(len);
     } else {
         // Too little data, adapt the height and pad.
         *height = image.len().div_ceil(row_len) as u32;
@@ -150,7 +194,7 @@ fn decode_u8_samples(
 ) -> Option<Vec<u8>> {
     let source_max = 2.0_f32.powi(bits_per_component as i32) - 1.0;
     let num_components = color_space.num_components() as usize;
-    let capacity = width as usize * height as usize * num_components;
+    let capacity = checked_image_samples(width, height, num_components)?;
     let ranges = color_space.component_ranges();
     let indexed_hival = color_space.indexed_hival();
 
@@ -217,7 +261,10 @@ fn unpack_samples(
     num_components: usize,
     bits_per_component: u8,
 ) -> Option<Vec<u16>> {
-    let capacity = width as usize * height as usize * num_components;
+    let capacity = checked_image_samples(width, height, num_components)?;
+    if capacity > MAX_DECODED_BYTES / size_of::<u16>() {
+        return None;
+    }
 
     match bits_per_component {
         1..8 | 9..16 => {
@@ -274,4 +321,29 @@ fn for_each_sample(
     }
 
     Some(())
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_byte_aligned_and_minor_truncation_is_tolerated() {
+        assert_eq!(checked_payload(9, 100, 1, 1, 199), Some(200));
+        assert_eq!(checked_payload(10, 20, 3, 16, 1200), Some(1200));
+        assert_eq!(checked_payload(9, 100, 1, 1, 5), None);
+        assert_eq!(checked_payload(1, 1, 1, 1, 0), None);
+        assert_eq!(checked_payload(10, 20, 0, 8, 10), None);
+        assert_eq!(checked_payload(10, 20, 3, 0, 10), None);
+    }
+
+    #[test]
+    fn validates_sample_allocations_without_allocating_a_scan() {
+        let scan = 4960 * 7016 * 4;
+        assert_eq!(checked_payload(4960, 7016, 4, 8, scan), Some(scan));
+        assert_eq!(checked_payload(4960, 7016, 4, 16, scan * 2), None);
+        assert!(unpack_samples(&[], 4960, 7016, 4, 8).is_none());
+        assert_eq!(checked_payload(u32::MAX, u32::MAX, 4, 1, 1), None);
+        assert_eq!(checked_payload(2, 2, usize::MAX, 8, 1), None);
+    }
 }
