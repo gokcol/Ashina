@@ -1,0 +1,441 @@
+{
+  "host": "Windows 11 ARM64 on Parallels 27.1.0, Apple M5 Pro, 3024 x 1896 at 120 Hz",
+  "build": "Ashina 4.0.5 plus Parallels graphics changes, Rust 1.93.1, aarch64-pc-windows-gnullvm, release",
+  "workload": "desktop_frames --scripted --menus, eight generated 120-page documents, fresh profiles. Six permutations after a separate warmup. Windows process peak excludes host GPU memory.",
+  "renderers": {
+    "software": "DirectX 12, Microsoft Basic Render Driver, queue 1",
+    "automatic": "Parallels using Metal (Apple M5 Pro), OpenGL 3.3, synchronized swaps",
+    "unsynced": "Same driver with guest swap interval disabled, diagnostic only"
+  },
+  "counts_per_run": {
+    "interval": {
+      "typing": 63,
+      "drag": 63,
+      "scroll": 63,
+      "tabs": 71
+    },
+    "ui": {
+      "typing": 64,
+      "drag": 64,
+      "scroll": 64,
+      "tabs": 72,
+      "menu": 48
+    }
+  },
+  "capture": {
+    "width": 2400,
+    "height": 1640,
+    "mean_absolute_rgb_difference_out_of_255": 0.008107469512195122,
+    "pixels_with_any_channel_difference_over_16": 0,
+    "gpu_captures_identical": true
+  },
+  "summary": {
+    "automatic": {
+      "median_p95_interval_us": {
+        "drag": 10032.0,
+        "scroll": 9783.5,
+        "tabs": 9817.5,
+        "typing": 9679.5
+      },
+      "median_p95_ui_us": {
+        "drag": 1005.5,
+        "menu": 1271.5,
+        "scroll": 795.5,
+        "tabs": 802.0,
+        "typing": 1747.0
+      },
+      "median_peak_mib": 238.6,
+      "over_50ms": 0
+    },
+    "software": {
+      "median_p95_interval_us": {
+        "drag": 37799.0,
+        "scroll": 41830.5,
+        "tabs": 82408.5,
+        "typing": 33693.5
+      },
+      "median_p95_ui_us": {
+        "drag": 904.5,
+        "menu": 983.5,
+        "scroll": 439.0,
+        "tabs": 1342.0,
+        "typing": 1210.0
+      },
+      "median_peak_mib": 408.7,
+      "over_50ms": 378
+    },
+    "unsynced": {
+      "median_p95_interval_us": {
+        "drag": 2079.0,
+        "scroll": 1481.0,
+        "tabs": 4737.5,
+        "typing": 3748.5
+      },
+      "median_p95_ui_us": {
+        "drag": 469.5,
+        "menu": 636.5,
+        "scroll": 335.0,
+        "tabs": 441.5,
+        "typing": 752.0
+      },
+      "median_peak_mib": 255.8,
+      "over_50ms": 0
+    }
+  },
+  "samples": [
+    {
+      "round": 1,
+      "order": [
+        "software",
+        "automatic",
+        "unsynced"
+      ],
+      "software": {
+        "p95_interval_us": {
+          "drag": 49947,
+          "scroll": 42197,
+          "tabs": 84073,
+          "typing": 33631
+        },
+        "p95_ui_us": {
+          "drag": 1020,
+          "menu": 1056,
+          "scroll": 522,
+          "tabs": 1440,
+          "typing": 1466
+        },
+        "over_50ms": 74,
+        "peak_bytes": 427266048
+      },
+      "automatic": {
+        "p95_interval_us": {
+          "drag": 9592,
+          "scroll": 9903,
+          "tabs": 9200,
+          "typing": 9242
+        },
+        "p95_ui_us": {
+          "drag": 884,
+          "menu": 1347,
+          "scroll": 845,
+          "tabs": 898,
+          "typing": 1534
+        },
+        "over_50ms": 0,
+        "peak_bytes": 248799232
+      },
+      "unsynced": {
+        "p95_interval_us": {
+          "drag": 1898,
+          "scroll": 1491,
+          "tabs": 4825,
+          "typing": 2547
+        },
+        "p95_ui_us": {
+          "drag": 464,
+          "menu": 635,
+          "scroll": 365,
+          "tabs": 373,
+          "typing": 626
+        },
+        "over_50ms": 0,
+        "peak_bytes": 257531904
+      }
+    },
+    {
+      "round": 2,
+      "order": [
+        "unsynced",
+        "automatic",
+        "software"
+      ],
+      "software": {
+        "p95_interval_us": {
+          "drag": 33600,
+          "scroll": 41894,
+          "tabs": 75132,
+          "typing": 34565
+        },
+        "p95_ui_us": {
+          "drag": 927,
+          "menu": 1035,
+          "scroll": 426,
+          "tabs": 556,
+          "typing": 1261
+        },
+        "over_50ms": 66,
+        "peak_bytes": 428572672
+      },
+      "automatic": {
+        "p95_interval_us": {
+          "drag": 10051,
+          "scroll": 9330,
+          "tabs": 10358,
+          "typing": 9675
+        },
+        "p95_ui_us": {
+          "drag": 902,
+          "menu": 1458,
+          "scroll": 861,
+          "tabs": 876,
+          "typing": 2381
+        },
+        "over_50ms": 0,
+        "peak_bytes": 251879424
+      },
+      "unsynced": {
+        "p95_interval_us": {
+          "drag": 2106,
+          "scroll": 1471,
+          "tabs": 10424,
+          "typing": 5555
+        },
+        "p95_ui_us": {
+          "drag": 475,
+          "menu": 638,
+          "scroll": 316,
+          "tabs": 766,
+          "typing": 1701
+        },
+        "over_50ms": 0,
+        "peak_bytes": 269942784
+      }
+    },
+    {
+      "round": 3,
+      "order": [
+        "automatic",
+        "unsynced",
+        "software"
+      ],
+      "software": {
+        "p95_interval_us": {
+          "drag": 33838,
+          "scroll": 41694,
+          "tabs": 81927,
+          "typing": 33631
+        },
+        "p95_ui_us": {
+          "drag": 874,
+          "menu": 929,
+          "scroll": 425,
+          "tabs": 1344,
+          "typing": 1067
+        },
+        "over_50ms": 58,
+        "peak_bytes": 428634112
+      },
+      "automatic": {
+        "p95_interval_us": {
+          "drag": 9621,
+          "scroll": 10137,
+          "tabs": 9841,
+          "typing": 10197
+        },
+        "p95_ui_us": {
+          "drag": 1004,
+          "menu": 1234,
+          "scroll": 807,
+          "tabs": 707,
+          "typing": 1519
+        },
+        "over_50ms": 0,
+        "peak_bytes": 250843136
+      },
+      "unsynced": {
+        "p95_interval_us": {
+          "drag": 2309,
+          "scroll": 1210,
+          "tabs": 5719,
+          "typing": 5654
+        },
+        "p95_ui_us": {
+          "drag": 513,
+          "menu": 576,
+          "scroll": 226,
+          "tabs": 711,
+          "typing": 1758
+        },
+        "over_50ms": 0,
+        "peak_bytes": 262139904
+      }
+    },
+    {
+      "round": 4,
+      "order": [
+        "software",
+        "unsynced",
+        "automatic"
+      ],
+      "software": {
+        "p95_interval_us": {
+          "drag": 42406,
+          "scroll": 49916,
+          "tabs": 85076,
+          "typing": 41465
+        },
+        "p95_ui_us": {
+          "drag": 967,
+          "menu": 1134,
+          "scroll": 540,
+          "tabs": 1407,
+          "typing": 1095
+        },
+        "over_50ms": 64,
+        "peak_bytes": 426803200
+      },
+      "automatic": {
+        "p95_interval_us": {
+          "drag": 10132,
+          "scroll": 9607,
+          "tabs": 9697,
+          "typing": 9618
+        },
+        "p95_ui_us": {
+          "drag": 1007,
+          "menu": 1137,
+          "scroll": 674,
+          "tabs": 678,
+          "typing": 1419
+        },
+        "over_50ms": 0,
+        "peak_bytes": 250425344
+      },
+      "unsynced": {
+        "p95_interval_us": {
+          "drag": 2052,
+          "scroll": 1769,
+          "tabs": 4160,
+          "typing": 4329
+        },
+        "p95_ui_us": {
+          "drag": 463,
+          "menu": 815,
+          "scroll": 355,
+          "tabs": 448,
+          "typing": 675
+        },
+        "over_50ms": 0,
+        "peak_bytes": 278294528
+      }
+    },
+    {
+      "round": 5,
+      "order": [
+        "unsynced",
+        "software",
+        "automatic"
+      ],
+      "software": {
+        "p95_interval_us": {
+          "drag": 41760,
+          "scroll": 41664,
+          "tabs": 82730,
+          "typing": 33322
+        },
+        "p95_ui_us": {
+          "drag": 882,
+          "menu": 928,
+          "scroll": 437,
+          "tabs": 1233,
+          "typing": 1459
+        },
+        "over_50ms": 59,
+        "peak_bytes": 429088768
+      },
+      "automatic": {
+        "p95_interval_us": {
+          "drag": 10082,
+          "scroll": 9891,
+          "tabs": 9794,
+          "typing": 9940
+        },
+        "p95_ui_us": {
+          "drag": 1034,
+          "menu": 1143,
+          "scroll": 686,
+          "tabs": 743,
+          "typing": 2229
+        },
+        "over_50ms": 0,
+        "peak_bytes": 248836096
+      },
+      "unsynced": {
+        "p95_interval_us": {
+          "drag": 1968,
+          "scroll": 1753,
+          "tabs": 4650,
+          "typing": 3168
+        },
+        "p95_ui_us": {
+          "drag": 444,
+          "menu": 748,
+          "scroll": 354,
+          "tabs": 435,
+          "typing": 829
+        },
+        "over_50ms": 0,
+        "peak_bytes": 276656128
+      }
+    },
+    {
+      "round": 6,
+      "order": [
+        "automatic",
+        "software",
+        "unsynced"
+      ],
+      "software": {
+        "p95_interval_us": {
+          "drag": 33721,
+          "scroll": 41767,
+          "tabs": 82087,
+          "typing": 33756
+        },
+        "p95_ui_us": {
+          "drag": 782,
+          "menu": 932,
+          "scroll": 441,
+          "tabs": 1340,
+          "typing": 1159
+        },
+        "over_50ms": 57,
+        "peak_bytes": 436899840
+      },
+      "automatic": {
+        "p95_interval_us": {
+          "drag": 10013,
+          "scroll": 9676,
+          "tabs": 10416,
+          "typing": 9684
+        },
+        "p95_ui_us": {
+          "drag": 1329,
+          "menu": 1309,
+          "scroll": 784,
+          "tabs": 861,
+          "typing": 1960
+        },
+        "over_50ms": 0,
+        "peak_bytes": 250036224
+      },
+      "unsynced": {
+        "p95_interval_us": {
+          "drag": 2408,
+          "scroll": 1349,
+          "tabs": 3654,
+          "typing": 3012
+        },
+        "p95_ui_us": {
+          "drag": 483,
+          "menu": 505,
+          "scroll": 272,
+          "tabs": 365,
+          "typing": 634
+        },
+        "over_50ms": 0,
+        "peak_bytes": 266547200
+      }
+    }
+  ]
+}

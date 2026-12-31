@@ -44,6 +44,12 @@ fn run_gui(run: impl FnOnce() -> eframe::Result + UnwindSafe) -> Result<(), &'st
     match catch_unwind(run) {
         Ok(Ok(())) => Ok(()),
         Ok(Err(eframe::Error::Wgpu(_))) => Err("Ashina encountered a graphics error"),
+        #[cfg(windows)]
+        Ok(Err(
+            eframe::Error::OpenGL(_)
+            | eframe::Error::Glutin(_)
+            | eframe::Error::NoGlutinConfigs(..),
+        )) => Err("Ashina encountered a graphics error"),
         Ok(Err(eframe::Error::AppCreation(_))) => Err("Ashina couldn’t start"),
         Ok(Err(_)) => Err("Ashina encountered a window error"),
         Err(_) => Err("Ashina stopped unexpectedly"),
@@ -85,11 +91,12 @@ fn run() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native(
-        "Ashina",
-        options,
-        Box::new(move |cc| Ok(Box::new(desktop::Viewer::new(cc, paths)))),
-    )
+    let create: eframe::AppCreator<'_> =
+        Box::new(move |cc| Ok(Box::new(desktop::Viewer::new(cc, paths))));
+    #[cfg(windows)]
+    return desktop::run_windows_graphics(options, create);
+    #[cfg(not(windows))]
+    eframe::run_native("Ashina", options, create)
 }
 
 #[test]

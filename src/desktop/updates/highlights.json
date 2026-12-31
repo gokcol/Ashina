@@ -1,5 +1,13 @@
 [
   {
+    "version": "4.0.6",
+    "changes": [
+      { "section": "Improved", "text": "In Windows on supported Parallels desktops, Ashina automatically uses your Mac’s GPU for smoother scrolling, typing, dragging and tab switching." },
+      { "section": "Improved", "text": "If the graphics driver cannot start, Ashina switches to software rendering before opening your documents." },
+      { "section": "Improved", "text": "After an interrupted accelerated session, Ashina uses software rendering for one session and tries acceleration again after a clean exit." }
+    ]
+  },
+  {
     "version": "4.0.5",
     "changes": [
       { "section": "Fixed", "text": "Redaction checks for content left behind in the PDF. Mark all waits until every page has been indexed." },

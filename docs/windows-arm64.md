@@ -67,3 +67,72 @@ checksums, then checks the tag again just before upload. Existing assets are
 never overwritten. Missing signing configuration stops direct publication.
 Leaving the release input empty builds unsigned test artifacts only.
 Microsoft Store submissions use the separate MSIX workflow.
+
+## Checking graphics in Parallels
+
+On a local Parallels desktop, Ashina tries hardware OpenGL through the
+Parallels Metal driver. The guest can advertise DirectX 12 while exposing
+only resource binding tier 1. On this configuration wgpu 27 selects Microsoft's
+CPU renderer. OpenGL changes window presentation and composition only. PDF
+rasterization, document edits and saved files follow the same code paths.
+
+All active displays must use the Parallels WDDM adapter. Remote, mixed and
+unrecognized desktops retain the existing wgpu path. Ashina checks for the
+Parallels Metal renderer and desktop OpenGL 3.3 or later before creating the
+viewer. If that setup fails, it tries DirectX 12 software rendering once.
+After an interrupted accelerated session the next launch uses software until
+a clean exit. To force software for troubleshooting, quit Ashina and set
+`ASHINA_FORCE_SOFTWARE=1` in the launching process.
+
+Use the [desktop frame probe](../benches/desktop_frames.rs) in a visible VM.
+Build it once and run the executable printed by Cargo. Each run creates an
+isolated profile and eight synthetic 120-page documents.
+
+```powershell
+cargo +1.93.1 bench --offline --locked --bench desktop_frames --no-run
+# Set $probe to the executable path printed above.
+& $probe --scripted --menus
+& $probe --scripted --menus --reject-glow
+& $probe --scripted --menus --force-software
+& $probe --scripted --menus --auto-renderer
+```
+
+The first run uses the previous wgpu defaults. For the rejection test, require
+both `rejected_valid_glow=true` and `backend=Dx12 device_type=Cpu`. For the
+automatic run, confirm `backend=Glow` and a Parallels Metal renderer. The
+optional `--glow-no-vsync` diagnostic requires the same validated renderer
+and disables display sync for that benchmark only.
+
+Use a warmup pair, then alternate the last two commands across six pairs.
+Compare frame intervals and UI preparation across renderers. Only wgpu
+reports a GPU completion callback. Frame intervals include scheduling and
+presentation waits but do not measure physical input-to-display latency.
+For a visual comparison add `--capture` to each warmup in separate empty
+directories. Each writes one `synthetic.png` and refuses to overwrite it.
+
+### Windows 11 ARM64 measurements
+
+The [six-round comparison](performance/windows/parallels-arm64-graphics.json)
+used Rust 1.93.1 on an M5 Pro with Parallels 27.1.0 at 120 Hz. The table
+shows the median of each run’s 95th-percentile interval. Each of the six
+possible orders of the three configurations ran once. The final timed set
+had no retries. An earlier test with an idle VM had long waits and incomplete
+runs, so keep Windows active when repeating the measurements.
+
+| Action | Software | Automatic, synced | Diagnostic, unsynced |
+| --- | ---: | ---: | ---: |
+| Typing | 33.69 ms | 9.68 ms | 3.75 ms |
+| Dragging | 37.80 ms | 10.03 ms | 2.08 ms |
+| Scrolling | 41.83 ms | 9.78 ms | 1.48 ms |
+| Switching tabs | 82.41 ms | 9.82 ms | 4.74 ms |
+
+Automatic mode had zero gaps above 50 ms across 1,560 intervals. Software
+had 378. UI preparation alone took up to 0.54 ms longer at p95 on the
+accelerated path for some actions. The overall gain came from faster frames.
+Median peak Windows process memory was 238.6 MiB in automatic mode and
+408.7 MiB in software. These figures exclude memory the Mac uses for graphics.
+
+The app keeps display sync enabled. Submitting frames faster than the
+display refresh rate does not establish that they were displayed sooner.
+The GPU captures matched exactly. For the 2400 × 1640 software versus GPU
+capture, the mean absolute RGB difference was 0.008 on a 0–255 scale.

@@ -1738,6 +1738,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -3694,7 +3695,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mypdf-milestone0"
-version = "4.0.5"
+version = "4.0.6"
 dependencies = [
  "anyhow",
  "arboard",

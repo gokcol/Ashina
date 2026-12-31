@@ -1,12 +1,10 @@
-// Limit the frame backlog without changing the presentation mode or disabling vsync.
-// Use the same configuration in the windowed latency probe.
+#[cfg(any(windows, test))]
+mod graphics;
 #[cfg(windows)]
-pub(crate) fn windows_graphics() -> eframe::egui_wgpu::WgpuConfiguration {
-    eframe::egui_wgpu::WgpuConfiguration {
-        desired_maximum_frame_latency: Some(1),
-        ..Default::default()
-    }
-}
+pub(crate) use graphics::{run_windows_graphics, windows_graphics};
+#[cfg(all(windows, test))]
+#[allow(unused_imports)]
+pub(crate) use graphics::{test_rejected_glow, validate_parallels_gl, windows_software_graphics};
 
 mod annotation_geometry;
 mod annotation_image;
@@ -45,6 +43,8 @@ pub mod open_with;
 mod organize;
 mod page_resize;
 mod panels;
+#[cfg(any(windows, test))]
+mod parallels;
 mod pen_tools;
 #[cfg(any(not(target_os = "macos"), test))]
 mod portable_menu;
@@ -2933,7 +2933,7 @@ fn worker_panics_become_normal_completion_errors() {
 }
 
 impl eframe::App for Viewer {
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, #[cfg(windows)] _gl: Option<&eframe::glow::Context>) {
         if std::thread::panicking() {
             return;
         }

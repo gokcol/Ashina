@@ -1,7 +1,12 @@
 //! Opt-in, windowed desktop latency probe. No code in the shipping application.
 //! Run with cargo bench --bench desktop_frames -- --scripted (or --manual).
 //! Add --menus to exercise Read mode's context menu before the usual workload.
-//! Only durations and counts leave the process. Never log input payloads.
+//! Windows defaults to Wgpu for comparisons. Use --auto-renderer for Ashina's
+//! renderer selection, --force-software to measure the fallback, or
+//! --glow-no-vsync to diagnose swap waits on a validated Parallels context.
+//! --scripted --reject-glow tests a failed GL startup followed by CPU retry.
+//! --scripted --capture saves the generated document as synthetic.png in the
+//! working directory. Run captures separately from timing runs. Never log input.
 use eframe::{egui, egui_wgpu};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -223,7 +228,16 @@ struct Sample {
     gap_us: Option<u64>,
     results: Results,
 }
-type Results = Arc<Mutex<Vec<(&'static str, u64, u64, Option<u64>)>>>;
+type Results = Arc<Mutex<Vec<(&'static str, u64, Option<u64>, Option<u64>)>>>;
+impl Sample {
+    fn record(&self, gpu_us: Option<u64>) {
+        self.results
+            .lock()
+            .unwrap()
+            .push((self.kind, self.ui_us, gpu_us, self.gap_us));
+    }
+}
+
 impl egui_wgpu::CallbackTrait for Sample {
     fn prepare(
         &self,
@@ -236,11 +250,7 @@ impl egui_wgpu::CallbackTrait for Sample {
         let sample = self.clone();
         encoder.on_submitted_work_done(move || {
             let gpu_us = sample.start.elapsed().as_micros() as u64;
-            sample
-                .results
-                .lock()
-                .unwrap()
-                .push((sample.kind, sample.ui_us, gpu_us, sample.gap_us));
+            sample.record(Some(gpu_us));
         });
         vec![]
     }
@@ -284,6 +294,8 @@ fn action(raw: &egui::RawInput, dragging: bool) -> Option<&'static str> {
     })
 }
 
+type Capture = Arc<std::sync::OnceLock<Arc<egui::ColorImage>>>;
+
 struct Probe {
     app: desktop::Viewer,
     manual: bool,
@@ -294,6 +306,7 @@ struct Probe {
     previous: Option<(&'static str, Instant)>,
     results: Results,
     expected: usize,
+    capture: Option<Capture>,
 }
 impl eframe::App for Probe {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -303,7 +316,16 @@ impl eframe::App for Probe {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let now = Instant::now();
         if !self.manual {
+            if let Some(capture) = &self.capture {
+                for event in &raw.events {
+                    if let egui::Event::Screenshot { image, .. } = event {
+                        let _ = capture.set(image.clone());
+                    }
+                }
+            }
             raw.events.clear();
+            raw.dropped_files.clear();
+            raw.hovered_files.clear();
             raw.modifiers = Default::default();
             if desktop::step(&mut self.app, ctx, self.frame, self.menu_frames, raw) {
                 self.frame += 1;
@@ -333,6 +355,7 @@ impl eframe::App for Probe {
         }
         if (!self.manual
             && self.frame > 279 + self.menu_frames
+            && self.capture.as_ref().is_none_or(|c| c.get().is_some())
             && self.results.lock().unwrap().len() == self.expected)
             || self.start.elapsed() >= Duration::from_secs(45)
         {
@@ -340,13 +363,26 @@ impl eframe::App for Probe {
             return;
         }
         self.app.update(ctx, frame);
-        if let Some(mut sample) = self.current.clone() {
+        // One raw input may take several layout passes. Time through the final
+        // pass, and submit at most one sample and screenshot per input.
+        if ctx.will_discard() {
+            return;
+        }
+        if self.capture.is_some() && self.frame == self.menu_frames + 197 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        if let Some(mut sample) = self.current.take() {
             sample.ui_us = sample.start.elapsed().as_micros() as u64;
-            ctx.debug_painter()
-                .add(egui_wgpu::Callback::new_paint_callback(
-                    ctx.content_rect(),
-                    sample,
-                ));
+            if frame.wgpu_render_state().is_some() {
+                ctx.debug_painter()
+                    .add(egui_wgpu::Callback::new_paint_callback(
+                        ctx.content_rect(),
+                        sample,
+                    ));
+            } else {
+                // Glow has no equivalent GPU completion callback.
+                sample.record(None);
+            }
         }
         if self.manual {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -355,16 +391,43 @@ impl eframe::App for Probe {
         }
     }
 }
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let manual = args.iter().any(|x| x == "--manual");
     let memory = args.iter().any(|x| x == "--memory");
     let menus = !manual && args.iter().any(|x| x == "--menus");
-    if !manual && !memory && !args.iter().any(|x| x == "--scripted") {
+    let scripted = args.iter().any(|x| x == "--scripted");
+    let capture = args.iter().any(|x| x == "--capture");
+    let reject = args.iter().any(|x| x == "--reject-glow");
+    anyhow::ensure!(
+        !(capture || reject) || (scripted && !manual && !memory),
+        "--capture and --reject-glow require a scripted frame run"
+    );
+    if !manual && !memory && !scripted {
         return Ok(());
     }
     #[cfg(not(test))]
     anyhow::bail!("use cargo bench");
+    let automatic = args.iter().any(|x| x == "--auto-renderer");
+    let software = args.iter().any(|x| x == "--force-software");
+    let unsynced = args.iter().any(|x| x == "--glow-no-vsync");
+    let overrides = [automatic, software, unsynced, reject]
+        .into_iter()
+        .filter(|v| *v)
+        .count();
+    anyhow::ensure!(
+        overrides <= 1,
+        "choose one of --auto-renderer, --force-software, --glow-no-vsync or --reject-glow"
+    );
+    anyhow::ensure!(
+        overrides == 0 || (cfg!(windows) && !memory),
+        "renderer selection requires a Windows frame run"
+    );
+    anyhow::ensure!(
+        overrides == 0 || !args.iter().any(|arg| arg == "--default-queue"),
+        "--default-queue applies to the Wgpu baseline only"
+    );
     if !args.iter().any(|x| x == "--isolated") {
         let dir = tempfile::tempdir()?;
         let status = std::process::Command::new(std::env::current_exe()?)
@@ -377,10 +440,15 @@ fn main() -> anyhow::Result<()> {
     }
     let results = Results::default();
     let sink = results.clone();
+    let capture = capture.then(Capture::default);
+    let screenshot = capture.clone();
     let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default().with_inner_size([1200., 820.]),
-        #[cfg(windows)]
-        wgpu_options: if args.iter().any(|arg| arg == "--default-queue") {
+        #[cfg(all(test, windows))]
+        wgpu_options: if software {
+            desktop::windows_software_graphics()
+        } else if args.iter().any(|arg| arg == "--default-queue") {
             Default::default()
         } else {
             desktop::windows_graphics()
@@ -394,36 +462,85 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("The native memory probe requires macOS or Windows");
     }
     let full_backdrop = args.iter().any(|arg| arg == "--full-backdrop");
-    println!(
-        "arch={} requested_queue={:?}",
-        std::env::consts::ARCH,
-        options.wgpu_options.desired_maximum_frame_latency
-    );
+    let title = if manual {
+        "Ashina frame test"
+    } else {
+        "Ashina · Automated frame test"
+    };
+    let run = |mut options: eframe::NativeOptions, creator: eframe::AppCreator<'_>| {
+        options.viewport = options.viewport.with_title(title);
+        #[cfg(all(test, windows))]
+        if reject {
+            return desktop::test_rejected_glow(options, creator);
+        }
+        #[cfg(windows)]
+        if automatic {
+            return desktop::run_windows_graphics(options, creator);
+        } else if unsynced {
+            options.renderer = eframe::Renderer::Glow;
+            options.hardware_acceleration = eframe::HardwareAcceleration::Required;
+            options.vsync = false;
+        }
+        eframe::run_native(title, options, creator)
+    };
+    let arch = std::env::consts::ARCH;
+    let queue = options.wgpu_options.desired_maximum_frame_latency;
+    // Automatic mode can retry with Wgpu. Report whichever context survived.
+    let mut used_wgpu = false;
     let (stop, rx) = std::sync::mpsc::channel::<()>();
-    eframe::run_native(
-        if manual {
-            "Ashina frame test"
-        } else {
-            "Ashina · Automated frame test"
-        },
+    run(
         options,
-        Box::new(move |cc| {
-            let state = cc.wgpu_render_state.as_ref().unwrap();
-            let info = state.adapter.get_info();
-            println!(
-                "backend={:?} device_type={:?}",
-                info.backend, info.device_type
-            );
-            let device = state.device.clone();
-            // Without polling, a completion may not be dispatched until the next input.
-            std::thread::spawn(move || {
-                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    rx.recv_timeout(Duration::from_millis(1))
-                {
-                    let _ = device.poll(wgpu::PollType::Poll);
+        Box::new(|cc| {
+            if let Some(state) = &cc.wgpu_render_state {
+                used_wgpu = true;
+                println!("arch={arch} requested_queue={queue:?}");
+                let info = state.adapter.get_info();
+                let cpu = info.device_type == wgpu::DeviceType::Cpu;
+                println!(
+                    "backend={:?} device_type={:?}",
+                    info.backend, info.device_type
+                );
+                println!(
+                    "adapter_id={:04x}:{:04x} adapter_name={:?} adapter_driver={:?} cpu={cpu}",
+                    info.vendor, info.device, info.name, info.driver
+                );
+                if (software || reject) && !cpu {
+                    return Err("software run did not select a CPU adapter".into());
                 }
-            });
+                let device = state.device.clone();
+                // Without polling, a completion may not be dispatched until the next input.
+                std::thread::spawn(move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        rx.recv_timeout(Duration::from_millis(1))
+                    {
+                        let _ = device.poll(wgpu::PollType::Poll);
+                    }
+                });
+            }
+            #[cfg(windows)]
+            if let Some(gl) = &cc.gl {
+                use eframe::glow::{self, HasContext};
+                if reject {
+                    return Err("rejected context was passed to the viewer".into());
+                }
+                let sync = if unsynced { "GL-no-vsync" } else { "GL-vsync" };
+                println!("arch={arch} requested_queue={sync}");
+                // SAFETY: eframe makes this context current on the creation thread.
+                unsafe {
+                    println!(
+                        "backend=Glow renderer={:?} vendor={:?} version={:?}",
+                        gl.get_parameter_string(glow::RENDERER),
+                        gl.get_parameter_string(glow::VENDOR),
+                        gl.get_parameter_string(glow::VERSION)
+                    );
+                }
+            }
+            #[cfg(all(test, windows))]
+            if unsynced {
+                desktop::validate_parallels_gl(cc)?;
+            }
             Ok(Box::new(Probe {
+                capture,
                 app: desktop::fixture(cc, full_backdrop),
                 manual,
                 menu_frames: if menus { desktop::MENU_FRAMES } else { 0 },
@@ -438,9 +555,23 @@ fn main() -> anyhow::Result<()> {
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     drop(stop);
+    if let Some(screenshot) = screenshot {
+        use image::ImageEncoder;
+        let image = screenshot
+            .get()
+            .ok_or_else(|| anyhow::anyhow!("no synthetic screenshot received"))?;
+        let file = std::fs::File::create_new("synthetic.png")?;
+        image::codecs::png::PngEncoder::new(file).write_image(
+            image.as_raw(),
+            image.width() as u32,
+            image.height() as u32,
+            image::ExtendedColorType::Rgba8,
+        )?;
+        println!("capture={}x{}", image.width(), image.height());
+    }
     let mut metrics = BTreeMap::<_, Vec<u64>>::new();
     for &(kind, ui, gpu, gap) in results.lock().unwrap().iter() {
-        for (key, value) in [("ui", Some(ui)), ("gpu_done", Some(gpu)), ("interval", gap)] {
+        for (key, value) in [("ui", Some(ui)), ("gpu_done", gpu), ("interval", gap)] {
             if let Some(value) = value {
                 metrics
                     .entry(format!("{kind}_{key}_us"))
@@ -455,11 +586,18 @@ fn main() -> anyhow::Result<()> {
             .into_iter()
             .chain(menus.then_some(("menu", desktop::MENU_OPENS)))
         {
-            anyhow::ensure!(
-                metrics.get(&format!("{name}_gpu_done_us")).map(Vec::len) == Some(n),
-                "incomplete series: {name}, received {:?}",
-                metrics.get(&format!("{name}_gpu_done_us")).map(Vec::len)
-            );
+            for (stage, expected) in [
+                ("ui", n),
+                ("gpu_done", if used_wgpu { n } else { 0 }),
+                ("interval", if name == "menu" { 0 } else { n - 1 }),
+            ] {
+                let key = format!("{name}_{stage}_us");
+                let received = metrics.get(&key).map_or(0, Vec::len);
+                anyhow::ensure!(
+                    received == expected,
+                    "incomplete series: {key}, received {received}, expected {expected}"
+                );
+            }
         }
     }
     anyhow::ensure!(!metrics.is_empty(), "no input recorded");

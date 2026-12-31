@@ -1515,6 +1515,9 @@ mod tests {
         app.request_close(None, &ctx);
         assert!(app.close_intent.is_some());
         app.approve_exit(&ctx);
+        #[cfg(windows)]
+        app.on_exit(None);
+        #[cfg(not(windows))]
         app.on_exit();
         assert!(!app.recovery.tracking.contains_key(&id));
     }
