@@ -181,7 +181,7 @@ impl NativeMenu {
 }
 
 /// Attribution and disclaimer, available from Help & tutorials.
-pub(super) const ABOUT: &str = "Ashina was built with the help of Claude, Anthropic's AI assistant, to make everyday business paperwork easier. It is provided as is, without warranty of any kind: keep copies of important documents and use it at your own risk.";
+pub(super) const ABOUT: &str = "Developed by Orhan Gökçöl.\n\nAshina is provided as is, without warranty of any kind. Keep copies of important documents and use it at your own risk.";
 
 #[cfg(all(target_os = "macos", not(test)))]
 pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String>) {

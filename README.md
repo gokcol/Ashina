@@ -90,7 +90,7 @@ Version **2.0.0** also adds a compact reusable-style manager with previews, purp
 
 Version **1.6.0** adds Graphite, Glacier and Calico visual styles, three icon-color options, and grouped signature settings. Digital signing, signature removal and undo/redo preserve the reading position and keep page images visible while updating. Page reordering also retains its thumbnails. Version **1.5.2** fixes copying embedded signature images, pasting signatures into the ink-signature creator, and deleting active text boxes. Version **1.5.1** fixes tab dragging in normal Mac windows, keeping window movement separate from document reordering. Version 1.5.0 adds compact document tabs with drag reordering, searchable overflow, contextual actions and named tab groups. About now credits Orhan Gökçöl. Version 1.4.1 moved workflow tools into the Tools menu and distinguished same-name signing certificates with IDs and expiry details. Version 1.4 added nearby text-style matching, optional table/baseline guides, equal object spacing and sizes, document templates, local batch processing, and sharing-copy cleanup. New text boxes fit one line and grow or shrink with their contents. Native Rust, local files, no WebViews. Published **Mac app for Apple Silicon** and **Windows x64 and ARM64 installer** downloads are available from [Releases](https://github.com/gokcol/Ashina/releases).
 
-> Ashina was built with the help of Claude, Anthropic's AI assistant, to make everyday business paperwork easier. It is provided as is, without warranty of any kind: keep copies of important documents and use it at your own risk.
+> Ashina is provided as is, without warranty of any kind. Keep copies of important documents and use it at your own risk.
 
 ## Automations
 
