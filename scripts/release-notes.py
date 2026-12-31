@@ -31,11 +31,30 @@ def render(changelog, version):
     return github, store
 
 
+def sync_readme(markdown, changelog):
+    """Only the source notes track main. Download links always track published assets."""
+    start, end = "<!-- desktop-notes:start -->", "<!-- desktop-notes:end -->"
+    if markdown.count(start) != 1 or markdown.count(end) != 1 or markdown.index(start) > markdown.index(end):
+        raise ValueError("Expected one desktop-notes section in README.md")
+    latest = changelog["releases"][0]
+    github, _ = render(changelog, latest["version"])
+    return markdown.split(start)[0] + start + "\n#" + github + end + markdown.split(end)[1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", required=True)
-    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--sync-readme", action="store_true", help="Refresh the desktop changelog in README.md")
+    parser.add_argument("--version")
+    parser.add_argument("--out-dir", type=Path)
     args = parser.parse_args()
+    if args.sync_readme:
+        if args.version or args.out_dir:
+            parser.error("--sync-readme always uses the first desktop release entry")
+        path = ROOT / "README.md"
+        path.write_text(sync_readme(path.read_text(encoding="utf-8"), read_changelog()), encoding="utf-8")
+        return
+    if not args.version or not args.out_dir:
+        parser.error("supply --version and --out-dir, or --sync-readme")
     github, store = render(read_changelog(), args.version)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "github-release.md").write_text(github, encoding="utf-8")

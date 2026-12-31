@@ -1,13 +1,35 @@
 <img src="packaging/branding/MyPDF-calico-v2.png" width="112" alt="Ashina calico cat editing a PDF">
 
-# Ashina — native Rust desktop PDF editor
+# Ashina PDF Reader & Editor
 
-**Ashina** is a native PDF reader and editor for macOS and Windows. **Ashina 4.0.4** (Mac build **344**) speeds up switching between PDFs, reduces memory use during editing and strengthens checks before saving files.
+Read, edit, annotate and sign PDFs on macOS and Windows. Ashina runs on your computer and works without an account. Compare revisions, fill forms, search scans with offline OCR or automate repetitive work across a folder of PDFs.
 
-[Download Ashina 4.0.4](https://github.com/gokcol/Ashina/releases/tag/v4.0.4) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md)
+[Latest desktop release and Mac download](https://github.com/gokcol/Ashina/releases/latest) · [Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT) · [Feature guide](FEATURES.md) · [Screenshots](#screenshots)
 
-## Recent improvements
+## Get Ashina
 
+- **Mac** — Download the notarized DMG from the [latest release](https://github.com/gokcol/Ashina/releases/latest). Quit Ashina and copy it to Applications. For future updates choose **Ashina → Check for Updates…**. Copies from 3.2.5 and earlier need this one manual update.
+- **Windows** — Install [Ashina PDF Editor from the Microsoft Store](https://apps.microsoft.com/detail/9MXR0WLW42XT). The Store manages updates. Standalone x64 and ARM64 downloads are on hold pending publisher signing. Earlier downloads may be unsigned.
+- **Android** — [Get the signed ARM64 APK](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) for Android 9 or later. See the [Android guide](android/README.md) for mobile features.
+
+## Desktop changelog
+
+These notes follow the source on this branch. Check the [latest published release](https://github.com/gokcol/Ashina/releases/latest) for available downloads. Store updates appear after certification.
+
+<!-- desktop-notes:start -->
+### Ashina 4.0.6
+
+- In Windows on supported Parallels desktops, Ashina automatically uses your Mac’s GPU for smoother scrolling, typing, dragging and tab switching.
+- If the graphics driver cannot start, Ashina switches to software rendering before opening your documents.
+- After an interrupted accelerated session, Ashina uses software rendering for one session and tries acceleration again after a clean exit.
+<!-- desktop-notes:end -->
+
+[Full changelog](changelog.json) · [Release history](https://github.com/gokcol/Ashina/releases) · [Update settings](#app-updates-and-release-notes)
+
+## Working with PDFs
+
+- Check redactions before sharing. Signature details distinguish an intact document from a trusted signer.
+- On supported Parallels desktops, Ashina uses hardware acceleration and can fall back to software rendering. [Windows build notes](docs/windows-arm64.md)
 - In **Read**, the selection menu stays closer to the text when there’s room to drag both blue handles.
 - Ashina saves reading positions with fewer disk writes. Text previews use less memory at high zoom.
 - Saving checks again for changes made in other apps. Recovery tracks rapid undo and redo, and signing preserves fields and comments stored in separate lists.
@@ -19,14 +41,12 @@
 - In the Microsoft Store edition, open **☰ → Help → Check for Updates…** to reach Ashina’s Store listing even if the check fails.
 - Toolbar icons show a single tooltip with a shortcut or hint. Windows menus fit more commands on screen while keeping the same button height for mouse and touch.
 - Hover over a shortened filename in **Open Recent** to see the full path in one tooltip.
-- In **Ashina 3.8.8** (Mac build **333**), **Place** and **Cancel** stay in position while **Edit → Table** checks the page for tables.
+- **Place** and **Cancel** stay in position while **Edit → Table** checks the page for tables.
 - In **Draw**, snap connectors to shapes, adjust Bézier curves and double-click a line to add a label. Choose **Follow path** to bend the text along a curve. Calibrate a known distance to measure a drawing.
 - Preview a text or image watermark in front of or behind page content without moving the controls.
 - Search across a tab group or all open PDFs. Use **File → Save All** to save changes across tabs.
 - Compare edits with the last saved version or preview recovery copies before restoring them.
 - Check **Document health** for missing required fields and unresolved comments before sharing.
-
-**Ashina 3.8.3** (Mac build **316**) adds view-only support for XFA forms and improves image editing.
 
 - Open a fixed XFA form to see its PDF pages. On supported dynamic forms, **Text view** shows questions and saved answers. Choose **PDF pages** to check the original layout.
 - In **Edit → Image**, the image follows its outline as you drag it. Adjust opacity, blur and borders as often as you like before saving. If an image is invisible at 0% opacity, select it in the image list and raise its opacity before saving.
@@ -48,9 +68,8 @@
 - In the **Pages** sidebar, use the arrows beside the page count, or click a thumbnail and press ↑/↓ or Page Up/Page Down. You can step through a spread or grid one page at a time.
 - In **Draw**, select a closed shape and choose **Fill → Gradient**. Click the ends of the bar to choose their colors. Click anywhere between them to add up to two more colors. Drag an intermediate marker to move it, click it to remove it, or right-click or hold it to change its color. You can also reverse the colors or adjust the angle.
 
-On Mac, choose **Ashina → Check for Updates…** for GitHub downloads from version 3.2.6 onward. If you installed 3.2.5 or earlier from GitHub, [download the Mac installer once](https://github.com/gokcol/Ashina/releases/download/v4.0.4/Ashina-4.0.4.dmg), quit Ashina and replace it in Applications.
-
-**Ashina for Android 1.1.1** is available as a signed APK for ARM64 devices running Android 9 or later. [Android download](https://github.com/gokcol/Ashina/releases/tag/android-v1.1.1) · [Android user guide](android/README.md)
+<details>
+<summary>Earlier desktop versions</summary>
 
 Version **3.1.1**, Mac build **244**, is [available for macOS and Windows](https://github.com/gokcol/Ashina/releases/tag/v3.1.1). It adds threaded review comments, voice notes, revision tools, sharing cleanup and smoother editing, with fixes that keep the note inspector open and position popovers beside their markers. See the [complete feature guide](FEATURES.md) for workflows, platform support and compatibility limits; the guide is also attached to the release. The 3.1 line now enters a feature freeze focused on reliability and performance.
 
@@ -90,6 +109,8 @@ Version **2.0.0** also adds a compact reusable-style manager with previews, purp
 
 Version **1.6.0** adds Graphite, Glacier and Calico visual styles, three icon-color options, and grouped signature settings. Digital signing, signature removal and undo/redo preserve the reading position and keep page images visible while updating. Page reordering also retains its thumbnails. Version **1.5.2** fixes copying embedded signature images, pasting signatures into the ink-signature creator, and deleting active text boxes. Version **1.5.1** fixes tab dragging in normal Mac windows, keeping window movement separate from document reordering. Version 1.5.0 adds compact document tabs with drag reordering, searchable overflow, contextual actions and named tab groups. About now credits Orhan Gökçöl. Version 1.4.1 moved workflow tools into the Tools menu and distinguished same-name signing certificates with IDs and expiry details. Version 1.4 added nearby text-style matching, optional table/baseline guides, equal object spacing and sizes, document templates, local batch processing, and sharing-copy cleanup. New text boxes fit one line and grow or shrink with their contents. Native Rust, local files, no WebViews. Published **Mac app for Apple Silicon** and **Windows x64 and ARM64 installer** downloads are available from [Releases](https://github.com/gokcol/Ashina/releases).
 
+</details>
+
 > Ashina is provided as is, without warranty of any kind. Keep copies of important documents and use it at your own risk.
 
 ## Automations
@@ -99,15 +120,6 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 ## Document properties
 
 Choose **File → Document Properties…** on Mac or Windows (also available through Find a Tool). Edit title, author, subject, keywords, creator and producer, then click **Apply** and save the PDF. Clear a field to remove it. Changes support Undo/Redo and keep the PDF Info dictionary and XMP metadata synchronized. Creation and modification dates, PDF version, page count, current page size, protection status and existing XMP can be inspected; applying edits updates the modification date automatically. Signed documents are read-only here.
-
-## Choose a Windows download
-
-The [GitHub release](https://github.com/gokcol/Ashina/releases/tag/v4.0.4) includes two Windows architectures.
-
-- **ARM64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v4.0.4/Ashina-4.0.4-Setup-arm64.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v4.0.4/Ashina-4.0.4-windows-arm64.zip) for Windows on ARM and Parallels on Apple Silicon.
-- **x64** · [Installer](https://github.com/gokcol/Ashina/releases/download/v4.0.4/Ashina-4.0.4-Setup.exe) or [portable ZIP](https://github.com/gokcol/Ashina/releases/download/v4.0.4/Ashina-4.0.4-windows-x64.zip) for Intel/AMD PCs.
-
-Both include native offline OCR and translation runtimes. The ARM64 app avoids x64 CPU emulation, but its DirectX 12 renderer still depends on compatible graphics support; Parallels performance needs separate measurement. Microsoft Store packaging currently remains x64. See [Windows ARM64 build and validation](docs/windows-arm64.md).
 
 ## OCR (Mac and Windows)
 
@@ -261,7 +273,7 @@ Local Mac builds produce `dist/Ashina.app` with a separate preview identifier an
 
 For distribution, use `sh scripts/release-macos.sh`. It builds the PDF-capable app in a temporary folder, signs it with a Developer ID and packages it in a signed DMG. The release script requires a notary profile and checks both the app and DMG before preparing the update feed. The installed app appears in Finder’s **Open With** menu with the *Alternate* rank. The release and rollback folders retain disk images without loose app copies.
 
-On Windows, GitHub Actions lints and tests Ashina on every push (platform-specific OCR and certificate-store tests cover their native backends; native print tests cover both platforms), and the hand-run **Windows build** workflow builds `Ashina.exe` (with its icon and version details), packs it into `Ashina-<version>-windows-x64.zip`, builds the `Ashina-<version>-Setup.exe` installer with Inno Setup (`packaging/windows/MyPDF.iss`), and can attach both to a release. The installer needs no administrator rights: it installs for the current user (or for everyone, if chosen), adds a Start menu entry and an uninstaller, and, when its "Open with" option is ticked, lists Ashina in the Open With menu for PDF files; uninstalling removes that entry again. The Windows app is not yet code-signed, so Windows SmartScreen asks before the first launch; the 0.95.1 app and installer (install, Start menu, Open With, uninstall) have been tried by hand on Windows 11 in Parallels Desktop and work.
+GitHub Actions checks Windows x64 and ARM64 on every push. The [Windows build workflow](.github/workflows/windows-build.yml) produces standalone installers and portable ZIPs. See [Windows packaging and signing](docs/windows-arm64.md) for the validation and publication steps.
 
 Run `python3 -B scripts/clean-macos-open-with.py --check` after manual packaging or installation. It checks `artifacts` and `dist` for app bundles that Finder could register as PDF editors, including renamed backups. The release script runs this read-only check automatically.
 
@@ -540,6 +552,8 @@ For automation, identity commands accept `--password-file` instead of a prompt. 
 
 ## App updates and release notes
 
+When preparing a desktop version, add its entry to the top of `changelog.json` and run `python3 -B scripts/release-notes.py --sync-readme`. The desktop checks verify that the README matches the same entry used for GitHub and Microsoft Store notes. Download links follow the published release independently of work on this branch.
+
 On Mac, open **Help → Help & tutorials** while reading or editing a PDF. The **Ashina** menu contains **About Ashina**, **What’s New**, **Check for Updates…** and **Settings…** (⌘,). The Mac App Store edition offers **Open Mac App Store** for updates. On Windows, find help, release notes, updates and About together under **☰ → Help**.
 
 Open **What’s New** to read this version’s highlights or expand earlier releases offline. **About Ashina** lets you copy the version and build for support. Where available, **Star on GitHub** or **Rate on Microsoft Store** opens the project or review page. Giving feedback is optional.
@@ -620,7 +634,7 @@ Microsoft Store packaging is available through the **Microsoft Store MSIX** work
 - **Committers and reviewers:** [gokcol](https://github.com/gokcol)
 - **Approvers:** [gokcol](https://github.com/gokcol)
 
-Every Windows release is built from this repository by the GitHub Actions workflow in `.github/workflows/windows-build.yml`. Releases are approved by the maintainer before publication. The Windows build workflow does not currently perform code signing.
+The maintainer approves releases before publication.
 
 **Privacy:** Documents are processed locally; the app has no advertising, usage analytics or automatic crash-report uploads. See the [Ashina privacy policy](PRIVACY.md) for local storage, recovery copies, digital signatures, external services and deletion controls.
 
