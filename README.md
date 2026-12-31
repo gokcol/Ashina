@@ -17,11 +17,13 @@ Read, edit, annotate and sign PDFs on macOS and Windows. Ashina runs on your com
 These notes follow the source on this branch. Check the [latest published release](https://github.com/gokcol/Ashina/releases/latest) for available downloads. Store updates appear after certification.
 
 <!-- desktop-notes:start -->
-### Ashina 4.0.6
+### Ashina 4.0.7
 
-- In Windows on supported Parallels desktops, Ashina automatically uses your Mac’s GPU for smoother scrolling, typing, dragging and tab switching.
-- If the graphics driver cannot start, Ashina switches to software rendering before opening your documents.
-- After an interrupted accelerated session, Ashina uses software rendering for one session and tries acceleration again after a clean exit.
+- Zooming in on scanned pages reuses more image data. Inactive tabs release more memory when they go to sleep.
+- Editing existing text preserves more of the original font and spacing, including in rotated text.
+- If another app replaces a temporary file during a save, Ashina leaves that replacement intact.
+- Changing a dropdown’s appearance keeps its selection and the value used in form calculations.
+- Signing an existing request reuses the original signature field and avoids duplicate fields.
 <!-- desktop-notes:end -->
 
 [Full changelog](changelog.json) · [Release history](https://github.com/gokcol/Ashina/releases) · [Update settings](#app-updates-and-release-notes)
@@ -575,10 +577,11 @@ Published Mac builds through 3.2.5 trust the previous Sparkle key. Install 3.2.6
 
 The pinned Sparkle tools come from `scripts/prepare-sparkle.sh`. The signing wrapper uses the Keychain-trusted `generate_keys` tool. It deletes its private temporary export before passing the key to the signer on standard input. Keep an encrypted backup off the signing Mac with its passphrase stored separately. After a migration, restore the same key with Sparkle’s `generate_keys --account Ashina -f` from a protected temporary file, remove the temporary file and run the preflight again. Never upload a private key or its backup. A different key requires another manual install for existing users.
 
-`changelog.json` is the shared source for GitHub, Store and Sparkle notes. Keep development changes in `unreleased`. When preparing a release, move the completed changes into a new `releases` entry matching the application version and clear those unreleased entries. Prepend a matching summary to [the offline highlights](src/desktop/updates/highlights.json) and tag platform-specific items with their audience. Generate the publication text with the following command.
+`changelog.json` is the shared source for GitHub, Store and Sparkle notes. Keep development changes in `unreleased`. When preparing a release, move the completed changes into a new `releases` entry matching the application version and clear those unreleased entries. Prepend a matching summary to [the offline highlights](src/desktop/updates/highlights.json) and tag platform-specific items with their audience. Use the desktop version from the first release entry when generating the publication text.
 
 ```sh
-python3 scripts/release-notes.py --version 3.1.0 --out-dir artifacts/release-notes
+VERSION=$(python3 -c 'import json; print(json.load(open("changelog.json", encoding="utf-8"))["releases"][0]["version"])')
+python3 -B scripts/release-notes.py --version "$VERSION" --out-dir artifacts/release-notes
 ```
 
 This produces `github-release.md` and Store-ready `release-notes.txt`. The Store listing workflow generates its notes from this same file. Generation never publishes a release or submits to the Store.

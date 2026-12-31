@@ -539,5 +539,15 @@ pub(crate) mod cached {
         pub(crate) fn get(&self) -> &Pages<'_> {
             &self.pages
         }
+
+        pub(crate) fn release_page_streams(&mut self) -> usize {
+            // Keep the parsed page tree and xref intact. Exclusive access
+            // guarantees no interpreter can still borrow these buffers.
+            self.pages
+                .pages
+                .iter_mut()
+                .filter_map(|page| page.page_streams.take().flatten())
+                .fold(0usize, |total, data| total.saturating_add(data.capacity()))
+        }
     }
 }

@@ -6,6 +6,40 @@ use mypdf_milestone0::viewer::{Event, PageRenderer, RasterKey, Worker};
 use std::{sync::Arc, time::Duration};
 
 #[test]
+fn sleep_discards_decoded_content_and_rebuilds_only_the_requested_page() {
+    let mut doc = lopdf::Document::load_mem(&load_pdf::report(8, 64)).unwrap();
+    for page in doc.get_pages().into_values() {
+        let stream_id = doc.get_page_contents(page)[0];
+        let stream = doc
+            .get_object_mut(stream_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap();
+        let mut content = vec![b' '; 128 * 1024];
+        content.extend_from_slice(&stream.content);
+        stream.set_content(content);
+        stream.compress().unwrap();
+    }
+    let mut buffer = Vec::new();
+    doc.save_to(&mut buffer).unwrap();
+    let mut pdf = hayro::hayro_syntax::Pdf::new(buffer).unwrap();
+    assert_eq!(pdf.release_page_streams(), 0);
+    let cache = hayro::hayro_interpret::InterpreterCache::new();
+    for page in pdf.pages().iter() {
+        let text = mypdf_milestone0::viewer::extract_page(page, &cache);
+        assert!(!text.text.is_empty());
+    }
+    drop(cache);
+    let expected = pdf.pages()[3].page_stream().unwrap().to_vec();
+    let total = pdf.release_page_streams();
+    assert!(total >= 1024 * 1024);
+    assert_eq!(pdf.release_page_streams(), 0);
+    assert_eq!(pdf.pages()[3].page_stream().unwrap(), expected);
+    let one = pdf.release_page_streams();
+    assert!((expected.len()..total).contains(&one));
+}
+
+#[test]
 fn sleeping_and_waking_preserve_every_display_pixel() {
     let mut doc = lopdf::Document::load_mem(&load_pdf::report(2, 256)).unwrap();
     let second = doc.get_pages()[&2];

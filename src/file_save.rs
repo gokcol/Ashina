@@ -154,10 +154,34 @@ fn checked_destination(
     Ok((meta, file))
 }
 
+/// The file can be moved by a sync client even when write or flush fails.
+/// Keep cleanup disarmed until the temporary name is proven to be ours.
+/// On success the caller rechecks the name immediately before publication.
+pub(crate) fn prepare_stage(
+    dir: &Path,
+    parts: &[&[u8]],
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<(tempfile::NamedTempFile, Metadata)> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.disable_cleanup(true);
+    let result = write(tmp.as_file_mut()).and_then(|()| verify_stage(tmp.as_file_mut(), parts));
+    match result {
+        Ok(verified) => Ok((tmp, verified)),
+        Err(err) => {
+            // Preserve the original I/O error. Drop a partial file only when
+            // its name still refers to this handle, just as on the success path.
+            if let Ok(meta) = tmp.as_file().metadata() {
+                drop(check_stage_name(tmp, &meta));
+            }
+            Err(err)
+        }
+    }
+}
+
 /// Verify the synced bytes before replacing either a document or its last
 /// recovery copy. Separate slices let recovery include its header without
 /// allocating another document-sized buffer.
-pub(crate) fn verify_stage(staged: &mut File, parts: &[&[u8]]) -> Result<Metadata> {
+fn verify_stage(staged: &mut File, parts: &[&[u8]]) -> Result<Metadata> {
     staged
         .sync_all()
         .context("Cannot flush the temporary file")?;
@@ -326,12 +350,13 @@ fn publish(
     let before = expected
         .map(|hash| checked_destination(path, hash, None).map(|(meta, _)| meta))
         .transpose()?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    write(temporary.as_file_mut()).context("Cannot write the complete temporary file")?;
-    if let Some(meta) = &before {
-        temporary.as_file().set_permissions(meta.permissions())?;
-    }
-    let verified = verify_stage(temporary.as_file_mut(), &[bytes])?;
+    let (temporary, verified) = prepare_stage(parent, &[bytes], |file| {
+        write(file).context("Cannot write the complete temporary file")?;
+        if let Some(meta) = &before {
+            file.set_permissions(meta.permissions())?;
+        }
+        Ok(())
+    })?;
     if let (Some(hash), Some(before)) = (expected, before) {
         // Serialize Ashina's final checks and replacements. External programs can
         // still write between the last filesystem check and rename.
@@ -573,6 +598,49 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(fs::read(path).unwrap(), b"external");
         }
+    }
+
+    #[test]
+    fn failed_staging_only_cleans_up_our_own_file() -> Result<()> {
+        for replace in [false, true] {
+            for interrupted in [false, true] {
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().join("document.pdf");
+                let moved = dir.path().join("moved");
+                if replace {
+                    fs::write(&path, b"original")?;
+                }
+                let expected = existing(&path)?;
+                let mut foreign = None;
+                let result = publish(&path, expected, b"complete", |file| {
+                    file.write_all(b"part")?;
+                    let staged = fs::read_dir(dir.path())?
+                        .map(|item| item.unwrap().path())
+                        .find(|item| *item != path)
+                        .unwrap();
+                    fs::rename(&staged, &moved)?;
+                    fs::write(&staged, b"peer")?;
+                    foreign = Some(staged);
+                    if interrupted {
+                        return Err(ErrorKind::StorageFull.into());
+                    }
+                    Ok(()) // Short successful write discovered by verification.
+                });
+                let error = result.unwrap_err();
+                if interrupted {
+                    assert_eq!(
+                        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                        ErrorKind::StorageFull
+                    );
+                } else {
+                    assert!(error.to_string().contains("unexpected length"));
+                }
+                assert_eq!(existing(&path)?, expected);
+                assert_eq!(fs::read(foreign.unwrap())?, b"peer");
+                assert_eq!(fs::read(moved)?, b"part");
+            }
+        }
+        Ok(())
     }
 
     #[test]

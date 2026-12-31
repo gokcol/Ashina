@@ -3,12 +3,12 @@
 Ashina stays a native Rust desktop app. This package adds a Windows application
 identity, Start menu artwork, PDF **Open with** registration, and Store-managed
 installation/updates. It targets Windows 10 version 2004 (build 19041) or later,
-and Windows 11, on x64. It does not change the default PDF application.
+and Windows 11, on x64 and ARM64. It does not change the default PDF application.
 
 The MSIX pipeline is separate from the existing Inno Setup/portable downloads.
 Its unsigned output is for **Partner Center submission**, not direct installation
 from GitHub. Microsoft signs the Store-distributed package after certification.
-The GitHub EXE installer remains unsigned.
+Standalone releases require independent publisher signing and timestamp verification.
 
 ## Reserve the product identity
 
@@ -31,17 +31,22 @@ and direct Windows downloads retain the name Ashina.
 
 ## Build
 
-On GitHub, run **Actions → Microsoft Store MSIX → Run workflow**:
+In **Actions → Microsoft Store MSIX → Run workflow** select the release tag
+or full commit SHA and choose the following options.
 
-- `ref`: the release tag or full commit SHA to package.
-- `mode`: `store` after configuring the three variables; `test` otherwise.
-- `package_version`: usually blank, which uses `version.txt` in this directory.
-  For Ashina **3.1.3**, the internal MSIX version is **3.1.3.0**, which
-  sorts above the previous submitted package **3.1.2.0** and preserves ordinary
-  upgrades. Public app versions and MSIX package versions are maintained
-  separately. Increase `version.txt` for each Store release.
-  An explicit override must be at least the checked-in package version.
-  The fourth field is reserved by Microsoft and must remain zero.
+- **Mode** defaults to `test`. Choose `store` only after configuring the identity.
+- **Architecture** defaults to `x64`. Choose `arm64` for a native ARM package or
+  `both` to build separate packages on matching runners. Keep the Store identity
+  and package version identical for both architectures. Check both reports before
+  submitting any packages to the existing listing.
+- **Package version** defaults to `version.txt` in this directory. Increase it
+  for each release. An override must be at least the checked-in version.
+  Keep the fourth component at zero.
+
+Use native PowerShell and Rust for the selected architecture. For ARM64, add
+`-Architecture arm64` to the packaging and test commands. The packaging checks
+reject mismatched executable, OCR and translation architectures, a stale app
+version, and a manifest that does not match the requested architecture.
 
 On a Windows machine with Rust and the Windows SDK:
 

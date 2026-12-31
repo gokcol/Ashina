@@ -1,10 +1,12 @@
 # Run on Windows after building ashina.exe and msix_assets.exe. Checks input
 # boundaries and XML escaping with the real SDK, without publishing anything.
+param([ValidateSet('x64', 'arm64')][string]$Architecture = 'x64')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $packager = Join-Path $PSScriptRoot 'package-msix.ps1'
 function Expect-Rejection([hashtable]$Arguments, [string]$Pattern) {
     $Arguments.SkipBuild = $true
+    if (-not $Arguments.ContainsKey('Architecture')) { $Arguments.Architecture = $Architecture }
     $rejected = $false
     try { & $packager @Arguments } catch {
         if ($_.Exception.Message -notmatch $Pattern) { throw }
@@ -23,15 +25,20 @@ foreach ($version in @('1.0.0.1', '0.1.0.0', '65536.0.0.0', '1.0.0-beta.0')) {
 foreach ($version in @('1.2.0.0', '1.11.1.0')) {
     Expect-Rejection @{ TestIdentity = $true; PackageVersion = $version } 'preserve Store upgrade ordering'
 }
+$opposite = if ($Architecture -eq 'x64') { 'arm64' } else { 'x64' }
+Expect-Rejection @{ TestIdentity = $true; Architecture = $opposite } "Expected a native Windows $opposite binary"
 # Exercise XML-special characters as data, not manifest markup. This QA
 # identity lives only in a disposable folder, never in published artifacts.
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('mypdf-msix-qa-' + [guid]::NewGuid().ToString('N'))
 try {
-    & $packager -SkipBuild -IdentityName 'MyPDF.XmlEscapingQA' -Publisher 'CN=MyPDF QA, O=QA & Co' `
+    & $packager -SkipBuild -Architecture $Architecture -IdentityName 'MyPDF.XmlEscapingQA' -Publisher 'CN=MyPDF QA, O=QA & Co' `
         -PublisherDisplayName 'QA Gökçöl & Co' -DisplayName 'MyPDF (QA) <Test>' -OutputDirectory $scratch
     $package = Get-ChildItem $scratch -Filter '*.msix' | Select-Object -First 1
     if (-not $package) { throw 'XML escaping validation did not produce a package.' }
     $info = Get-Content ($package.FullName + '.json') -Raw | ConvertFrom-Json
+    if ($info.architecture -ne $Architecture -or $package.Name -notlike "*-$Architecture.msix") {
+        throw 'Architecture did not round-trip through the MSIX metadata and filename.'
+    }
     if ($info.displayName -cne 'MyPDF (QA) <Test>' -or $info.publisherDisplayName -cne 'QA Gökçöl & Co') { throw 'Display-name escaping did not round-trip.' }
     $expectedVersion = (Get-Content (Join-Path $PSScriptRoot '../packaging/windows/msix/version.txt') -Raw).Trim()
     $expectedAppVersion = (Select-String -Path (Join-Path $PSScriptRoot '../Cargo.toml') -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value

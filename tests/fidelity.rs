@@ -380,7 +380,8 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
     // Reopen from disk each time. Alternate real edits so the final rendering
     // must match the first reviewed copy even after multiple rewrites.
     let mut object_counts = [None; 2];
-    for cycle in 0..50 {
+    let control_page = mypdf_milestone0::viewer::render_page(&bytes, 1, 1.)?;
+    for cycle in 0..100 {
         let current = fs::read(&repeated)?;
         let layers = annotations::load(&Document::load_mem(&current)?);
         assert_eq!(layers.len(), 1);
@@ -398,6 +399,13 @@ fn local_text_edit_save_as_recover_and_resave_preserve_unrelated_content() -> Re
         let actual = fs::read(&repeated)?;
         unchanged_objects(&before, &actual, Some(to))?;
         check_semantics(&actual)?;
+        if (cycle + 1) % 10 == 0 {
+            assert!(
+                mypdf_milestone0::viewer::render_page(&actual, 1, 1.)? == control_page,
+                "Untouched page changed on save {}",
+                cycle + 1
+            );
+        }
         let count = Document::load_mem(&actual)?.objects.len();
         assert_eq!(
             *object_counts[cycle % 2].get_or_insert(count),

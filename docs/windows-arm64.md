@@ -24,15 +24,14 @@ download/inference steps, and print progress without document content. Verified
 native dependencies are cached before later checks so a failed validation does
 not discard their successful builds. No user documents or recordings are used.
 
-For Windows on ARM in Parallels on Apple Silicon, use the ARM64 build. Ordinary
-Intel/AMD Windows PCs need x64. Architecture alone does not solve graphics
-compatibility: this build still uses the existing DirectX 12 renderer, which
-can fall back to software when the VM cannot provide compatible acceleration.
-Performance in Parallels must be measured separately.
+Use ARM64 on Windows on ARM and x64 on Intel or AMD machines. Ashina
+automatically selects hardware acceleration on supported Parallels desktops
+and can fall back to software rendering. Performance varies by graphics driver.
 
-Microsoft Store packaging remains x64; adding an ARM64 Store package is a
-separate submission step. This workflow does not change the accepted Store
-identity or the existing Store submission.
+The [Microsoft Store workflow](../packaging/windows/msix/README.md) defaults
+to x64. Select `arm64` or `both` for architecture-specific packages. Upload
+the validated packages under the existing identity in Partner Center. A build
+alone leaves the published architectures and Store listing unchanged.
 
 ## Signing direct Windows releases
 

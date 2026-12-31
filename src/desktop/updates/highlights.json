@@ -1,5 +1,15 @@
 [
   {
+    "version": "4.0.7",
+    "changes": [
+      { "section": "Improved", "text": "Zooming in on scanned pages reuses more image data. Inactive tabs release more memory when they go to sleep." },
+      { "section": "Fixed", "text": "Editing existing text preserves more of the original font and spacing, including in rotated text." },
+      { "section": "Fixed", "text": "If another app replaces a temporary file during a save, Ashina leaves that replacement intact." },
+      { "section": "Fixed", "text": "Changing a dropdown’s appearance keeps its selection and the value used in form calculations." },
+      { "section": "Fixed", "text": "Signing an existing request reuses the original signature field and avoids duplicate fields." }
+    ]
+  },
+  {
     "version": "4.0.6",
     "changes": [
       { "section": "Improved", "text": "In Windows on supported Parallels desktops, Ashina automatically uses your Mac’s GPU for smoother scrolling, typing, dragging and tab switching." },

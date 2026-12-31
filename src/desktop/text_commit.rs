@@ -120,11 +120,117 @@ pub(super) fn render_background(
     render(&text_block::replace(bytes, page, &replacement)?)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::desktop) struct OriginalOperator {
+    index: usize,
+    preview: [f32; 4],
+}
+
 impl InlineText {
     pub(super) fn native_preview(&self) -> bool {
         matches!(&self.target,InlineTarget::Block(b) if b.rotation==0. && b.transformed.is_none()
             && !b.selection.runs.is_empty() && b.selection.annotations.is_empty())
     }
+
+    /// A click opens a line editor even for a single PDF operator. A plain
+    /// correction can still use that operator's original font and text matrix.
+    pub(super) fn original_operator(
+        &self,
+        inspection: Option<&Inspection>,
+    ) -> Option<OriginalOperator> {
+        let InlineTarget::Block(block) = &self.target else {
+            return None;
+        };
+        let [(ordinal, expected)] = block.selection.runs.as_slice() else {
+            return None;
+        };
+        let run = inspection
+            .filter(|i| i.key == self.key)?
+            .text
+            .as_ref()
+            .ok()?
+            .get(*ordinal)?;
+        let layout = run.layout.as_ref()?;
+        if !self.native_preview()
+            || layout.vertical
+            || *expected != self.original
+            || run.text != self.original
+            || layout.text != self.original
+            || self.text == self.original
+            || self.text.contains(['\n', '\r', '\t'])
+            || mypdf_milestone0::unicode_text::complex(&self.original)
+            || mypdf_milestone0::unicode_text::complex(&self.text)
+        {
+            return None;
+        }
+        let ([initial], [current]) = (block.initial_spans.as_slice(), block.spans.as_slice())
+        else {
+            return None;
+        };
+        let fit = block.fit.as_ref()?;
+        let overflow::Measurement::Ready(measured) = &fit.measure else {
+            return None;
+        };
+        let mut lines = measured.line_bounds(fit.width, block.alignment);
+        let mut preview = lines.next()?;
+        // The estimated ascent/descent is Latin-based. Allow the original
+        // line's existing vertical extent, e.g. for full-height CJK glyphs.
+        let [_, top, _, bottom] = run.rect?;
+        preview[1] = preview[1].min(top - self.rect[1]);
+        preview[3] = preview[3].max(bottom - self.rect[1]);
+        (!block.placement_changed(self.rect)
+            && block.preserve_layout
+            && block.layout.len() == 1
+            && block.layout == block.initial_layout
+            && block.alignment == Alignment::Left
+            && initial.font == current.font
+            && initial.size == current.size
+            && initial.color == current.color
+            && fit.text == self.text
+            && lines.next().is_none())
+        .then_some(OriginalOperator {
+            index: run.operator_index,
+            preview,
+        })
+    }
+}
+
+/// Verify the actual PDF metrics as well as the preview. A wider embedded
+/// face, inferred spaces or missing glyphs need the regular block writer.
+pub(super) fn replace_in_place(
+    bytes: &[u8],
+    page: u32,
+    operator: OriginalOperator,
+    block: &text_block::Replacement,
+) -> Option<Vec<u8>> {
+    let [(ordinal, original)] = block.selection.runs.as_slice() else {
+        return None;
+    };
+    let updated =
+        document::replace_in_original_font(bytes, page, operator.index, original, &block.text)
+            .ok()?;
+    let runs = mypdf_milestone0::text_geometry::runs(&updated, page).ok()?;
+    let run = runs.get(*ordinal)?;
+    let layout = run.layout.as_ref()?;
+    let line = block.layout.first()?;
+    let [x, y, w, h] = block.rect;
+    let [left, top, right, bottom] = run.rect?;
+    // Space::warning uses the previewed ink, not the extra room for typing.
+    // A tracked font can reach a neighboring column even inside this box.
+    let [l, t, r, b] = operator.preview;
+    (run.operator_index == operator.index
+        && layout.text == block.text
+        && (layout.origin[0] - x - line.left).abs() < 0.1
+        && (layout.origin[1] - y - line.baseline).abs() < 0.1
+        && left >= x + l - 0.5
+        && top >= y + t - 0.5
+        && right <= x + r + 0.5
+        && bottom <= y + b + 0.5
+        && left >= x - 0.1
+        && right <= x + w + 0.1
+        && top >= y - 0.1
+        && bottom <= y + h + 0.1)
+        .then_some(updated)
 }
 
 impl ContentState {
@@ -266,6 +372,82 @@ pub(super) fn paint_masks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracked_font_cannot_overrun_the_preview_into_a_separate_column() -> anyhow::Result<()> {
+        use lopdf::{Document, Stream, dictionary};
+        use mypdf_milestone0::{rich_text, text_geometry};
+        let mut pdf = Document::load_mem(&convert::blank(400., 500.)?)?;
+        let id = pdf.get_pages()[&1];
+        let font = pdf.add_object(dictionary! {
+            "Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica", "Encoding"=>"WinAnsiEncoding"
+        });
+        let stream = pdf.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F 12 Tf 9 Tc 1 0 0 1 50 400 Tm (A) Tj 0 Tc 1 0 0 1 95 400 Tm (Next) Tj ET"
+                .to_vec(),
+        ));
+        pdf.get_dictionary_mut(id)?.set("Contents", stream);
+        pdf.get_dictionary_mut(id)?
+            .set("Resources", dictionary! {"Font"=>dictionary!{"F"=>font}});
+        let source = content::serialize(&mut pdf)?;
+        let runs = text_geometry::runs(&source, 1)?;
+        let neighbor = runs[1].rect.unwrap();
+        let items = context::run_candidates((1, 0, 0), &runs);
+        let mut draft = line_at(
+            items[0].clone(),
+            &items,
+            PageSize {
+                width: 400.,
+                height: 500.,
+            },
+        );
+        assert_eq!(draft.original, "A");
+        draft.text = "WWW".into();
+        let InlineTarget::Block(block) = &mut draft.target else {
+            panic!("expected line")
+        };
+        block.spans = rich_text::edited(&draft.original, &draft.text, &block.spans);
+        block.styled_text.clone_from(&draft.text);
+        block.fit = Some(TextFit::measure(
+            &draft.text,
+            draft.rect[2] - draft.rect[0],
+            &block.spans,
+            &block.layout,
+            None,
+        ));
+        let info = Inspection {
+            key: draft.key,
+            text: Ok(runs),
+            images: Ok(vec![]),
+            fields: Ok(vec![]),
+            designed: Ok(vec![]),
+            guides: Default::default(),
+        };
+        let operator = draft.original_operator(Some(&info)).unwrap();
+        assert!(draft.rect[0] + operator.preview[2] < neighbor[0]);
+        let tracked = document::replace_run(&source, 1, "A", "WWW")?;
+        let right = text_geometry::runs(&tracked, 1)?[0].rect.unwrap()[2];
+        assert!(right > neighbor[0] && right < draft.rect[2]);
+        let InlineTarget::Block(block) = draft.target else {
+            unreachable!()
+        };
+        let edit = block_replacement(*block, draft.text, draft.rect, draft.size, draft.color);
+        assert!(replace_in_place(&source, 1, operator, &edit).is_none());
+        let output = text_block::replace(&source, 1, &edit)?;
+        let after = text_geometry::runs(&output, 1)?;
+        assert_eq!(after[1].rect.unwrap(), neighbor);
+        assert!(
+            after
+                .iter()
+                .find(|r| r.text == "WWW")
+                .unwrap()
+                .rect
+                .unwrap()[2]
+                < neighbor[0]
+        );
+        Ok(())
+    }
 
     #[test]
     fn cached_patch_covers_mask_after_zooming_out() {

@@ -1,4 +1,5 @@
 use crate::Renderer;
+use crate::hayro_syntax::Filter;
 use crate::image_cache::{Key, Lookup, Prepared};
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
@@ -7,6 +8,7 @@ use kurbo::{Affine, Rect};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
+use std::borrow::Cow;
 use std::sync::Arc;
 use vello_cpu::peniko::{Compose, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{Image, ImageSource, Mask, PixelMetadata, Pixmap, peniko};
@@ -34,28 +36,38 @@ struct SolidColorImage {
     interpolate: bool,
 }
 
-enum RenderImageData {
-    Rgb(RgbData),
-    Luma(LumaData),
+struct Samples<'a> {
+    data: Cow<'a, [u8]>,
+    width: u32,
+    height: u32,
+    interpolate: bool,
+}
+
+enum RenderImageData<'a> {
+    Rgb(Samples<'a>),
+    Luma(Samples<'a>),
     Solid(SolidColorImage),
 }
 
-impl From<ImageData> for RenderImageData {
-    fn from(value: ImageData) -> Self {
+impl<'a> From<Cow<'a, ImageData>> for RenderImageData<'a> {
+    fn from(value: Cow<'a, ImageData>) -> Self {
+        let (width, height, interpolate) = (value.width(), value.height(), value.interpolate());
+        let samples = |data| Samples {
+            data,
+            width,
+            height,
+            interpolate,
+        };
         match value {
-            ImageData::Rgb(rgb) => Self::Rgb(rgb),
-            ImageData::Luma(luma) => Self::Luma(luma),
+            Cow::Owned(ImageData::Rgb(rgb)) => Self::Rgb(samples(Cow::Owned(rgb.data))),
+            Cow::Owned(ImageData::Luma(luma)) => Self::Luma(samples(Cow::Owned(luma.data))),
+            Cow::Borrowed(ImageData::Rgb(rgb)) => Self::Rgb(samples(Cow::Borrowed(&rgb.data))),
+            Cow::Borrowed(ImageData::Luma(luma)) => Self::Luma(samples(Cow::Borrowed(&luma.data))),
         }
     }
 }
 
-impl From<RgbData> for RenderImageData {
-    fn from(value: RgbData) -> Self {
-        Self::Rgb(value)
-    }
-}
-
-impl RenderImageData {
+impl RenderImageData<'_> {
     fn width(&self) -> u32 {
         match self {
             Self::Rgb(d) => d.width,
@@ -82,7 +94,11 @@ impl RenderImageData {
 }
 
 impl Renderer<'_> {
-    fn draw_image_with_alpha_mask(&mut self, image_data: RenderImageData, alpha_data: LumaData) {
+    fn draw_image_with_alpha_mask(
+        &mut self,
+        image_data: RenderImageData<'_>,
+        alpha_data: LumaData,
+    ) {
         let img_width = image_data.width();
         let img_height = image_data.height();
         let image_transform = *self.ctx.transform();
@@ -122,13 +138,16 @@ impl Renderer<'_> {
 
     fn resize_image_data(
         &self,
-        data: Vec<u8>,
+        data: impl AsRef<[u8]>,
         src_width: u32,
         src_height: u32,
         new_width: u32,
         new_height: u32,
         pixel_format: ImagePixelFormat,
     ) -> Vec<u8> {
+        // Consume cold, uncached samples here, so they drop before the
+        // caller allocates the RGBA output or resizes a separate mask.
+        let data = data.as_ref();
         match pixel_format {
             ImagePixelFormat::Luma => self.resize_image_data_impl::<1>(
                 data,
@@ -165,7 +184,7 @@ impl Renderer<'_> {
 
     fn resize_image_data_impl<const N: usize>(
         &self,
-        data: Vec<u8>,
+        data: &[u8],
         src_width: u32,
         src_height: u32,
         new_width: u32,
@@ -178,8 +197,8 @@ impl Renderer<'_> {
     ) -> Vec<u8> {
         let source_size = ImageSize::new(src_width as usize, src_height as usize);
         let target_size = ImageSize::new(new_width as usize, new_height as usize);
-        let src = ImageStore::<u8, N>::from_slice(&data, src_width as usize, src_height as usize)
-            .unwrap();
+        let src =
+            ImageStore::<u8, N>::from_slice(data, src_width as usize, src_height as usize).unwrap();
         let mut out = vec![0; new_width as usize * new_height as usize * N];
         let mut dst =
             ImageStoreMut::<u8, N>::from_slice(&mut out, new_width as usize, new_height as usize)
@@ -189,17 +208,16 @@ impl Renderer<'_> {
         out
     }
 
-    fn draw_image(&mut self, image_data: impl Into<RenderImageData>, alpha_data: Option<LumaData>) {
+    fn draw_image(&mut self, image_data: RenderImageData<'_>, alpha_data: Option<LumaData>) {
         self.draw_raster(image_data, alpha_data, None);
     }
 
     fn draw_raster(
         &mut self,
-        image_data: impl Into<RenderImageData>,
+        image_data: RenderImageData<'_>,
         alpha_data: Option<LumaData>,
         admission: Option<(Key, Affine)>,
     ) {
-        let image_data = image_data.into();
         let cur_transform = *self.ctx.transform();
         let mut additional_transform = Affine::IDENTITY;
 
@@ -302,7 +320,7 @@ impl Renderer<'_> {
                 );
                 img_width = new_width;
                 img_height = new_height;
-                resized
+                Cow::Owned(resized)
             };
 
             luma_data
@@ -340,7 +358,7 @@ impl Renderer<'_> {
                 );
                 img_width = new_width;
                 img_height = new_height;
-                (resized_luma, resized_alpha)
+                (Cow::Owned(resized_luma), resized_alpha)
             };
 
             let mut out = Vec::with_capacity(img_width as usize * img_height as usize * 4);
@@ -398,7 +416,7 @@ impl Renderer<'_> {
                         .iter()
                         .flat_map(|g| [*g, *g, *g])
                         .collect::<Vec<_>>();
-                    (rgb, alpha_data.map(|a| a.data))
+                    (Cow::Owned(rgb), alpha_data.map(|a| a.data))
                 }
                 RenderImageData::Solid(solid) => {
                     let mut rgb =
@@ -406,7 +424,7 @@ impl Renderer<'_> {
                     for _ in 0..solid.width as usize * solid.height as usize {
                         rgb.extend_from_slice(&solid.color);
                     }
-                    (rgb, alpha_data.map(|a| a.data))
+                    (Cow::Owned(rgb), alpha_data.map(|a| a.data))
                 }
             };
 
@@ -497,6 +515,19 @@ impl Renderer<'_> {
             );
         }
         self.draw_pixmap(pixels, quality, cur_transform * additional_transform);
+    }
+
+    fn draw_samples(
+        &mut self,
+        transform: Affine,
+        image: Cow<'_, ImageData>,
+        alpha: Option<LumaData>,
+        admit: Option<Key>,
+    ) {
+        let (sx, sy) = image.scale_factors();
+        let decode = Affine::scale_non_uniform(sx as f64, sy as f64);
+        self.ctx.set_transform(transform * decode);
+        self.draw_raster(image.into(), alpha, admit.map(|k| (k, decode)));
     }
 
     fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine) {
@@ -602,7 +633,10 @@ impl Renderer<'_> {
                                     let mut sub_renderer = Renderer::new(&mut ctx, self.global);
                                     let mut sub_pix = Pixmap::new(width, height);
                                     sub_renderer.ctx.set_transform(transform);
-                                    sub_renderer.draw_image(rgb_bytes, Some(stencil));
+                                    sub_renderer.draw_image(
+                                        Cow::<ImageData>::Owned(rgb_bytes).into(),
+                                        Some(stencil),
+                                    );
                                     sub_renderer.ctx.flush();
                                     let mut resources = vello_cpu::Resources::default();
                                     sub_renderer.ctx.render(&mut sub_pix, &mut resources);
@@ -653,14 +687,50 @@ impl Renderer<'_> {
                         prepared.quality,
                         transform * prepared.decode * prepared.resize,
                     );
+                } else if let Lookup::Resample { samples, admit } = lookup {
+                    self.draw_samples(
+                        transform,
+                        Cow::Borrowed(&samples),
+                        None,
+                        key.filter(|_| admit),
+                    );
                 } else {
                     let admit = key.filter(|_| matches!(lookup, Lookup::Admit));
+                    // JPEG and Flate decode independently of the requested size.
+                    // JPEG 2000 and masks may use resolution-dependent samples.
+                    let keep_samples = key.filter(|_| {
+                        matches!(lookup, Lookup::AdmitSamples)
+                            && matches!(
+                                r.stream().filters().as_slice(),
+                                [Filter::DctDecode | Filter::FlateDecode]
+                            )
+                            && !r.stream().dict().contains_key(b"SMask")
+                            && !r.stream().dict().contains_key(b"Mask")
+                            && !r.stream().dict().contains_key(b"SMaskInData")
+                    });
                     r.with_rgba(
                         |image, alpha| {
-                            let (sx, sy) = image.scale_factors();
-                            let decode = Affine::scale_non_uniform(sx as f64, sy as f64);
-                            self.ctx.set_transform(transform * decode);
-                            self.draw_raster(image, alpha, admit.map(|k| (k, decode)));
+                            let image = if let Some(key) = keep_samples
+                                && alpha.is_none()
+                            {
+                                let samples = self.global.images.insert_samples(key, image);
+                                // Only a retained entry needs to be borrowed. If admission
+                                // failed, give the renderer ownership of the original allocation.
+                                match Arc::try_unwrap(samples) {
+                                    Ok(image) => image,
+                                    Err(shared) => {
+                                        return self.draw_samples(
+                                            transform,
+                                            Cow::Borrowed(&shared),
+                                            None,
+                                            None,
+                                        );
+                                    }
+                                }
+                            } else {
+                                image
+                            };
+                            self.draw_samples(transform, Cow::Owned(image), alpha, admit);
                         },
                         Some((target_width, target_height)),
                     );

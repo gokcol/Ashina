@@ -1,5 +1,7 @@
-Ashina 4.0.6
+Ashina 4.0.7
 
-• In Windows on supported Parallels desktops, Ashina automatically uses your Mac’s GPU for smoother scrolling, typing, dragging and tab switching.
-• If the graphics driver cannot start, Ashina switches to software rendering before opening your documents.
-• After an interrupted accelerated session, Ashina uses software rendering for one session and tries acceleration again after a clean exit.
+• Zooming in on scanned pages reuses more image data. Inactive tabs release more memory when they go to sleep.
+• Editing existing text preserves more of the original font and spacing, including in rotated text.
+• If another app replaces a temporary file during a save, Ashina leaves that replacement intact.
+• Changing a dropdown’s appearance keeps its selection and the value used in form calculations.
+• Signing an existing request reuses the original signature field and avoids duplicate fields.

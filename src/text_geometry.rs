@@ -82,7 +82,12 @@ pub(crate) fn inspect_decoded(
         if let Some(tag) = ids.get(&index) {
             let font_size = runs[*tag - 1].size;
             if font_size.is_finite() && font_size.abs() > f32::EPSILON {
-                spacing.insert(*tag, text_spacing.map(|v| v / font_size * 1000.));
+                let codes = if text_spacing[1] == 0. {
+                    Vec::new()
+                } else {
+                    crate::document::shown_bytes(&op)?.unwrap_or_default()
+                };
+                spacing.insert(*tag, (text_spacing.map(|v| v / font_size * 1000.), codes));
             }
             let rgb: Vec<Object> = [(tag >> 16) & 255, (tag >> 8) & 255, tag & 255]
                 .into_iter()
@@ -235,7 +240,7 @@ struct Geometry {
     marked: crate::text_order::MarkedText,
     boxes: HashMap<usize, (Rect, f32)>,
     glyphs: HashMap<usize, Vec<Option<PositionedText>>>,
-    spacing: HashMap<usize, [f32; 2]>,
+    spacing: HashMap<usize, ([f32; 2], Vec<u8>)>,
     font_spaces: HashMap<u128, f32>,
     count: usize,
 }
@@ -276,7 +281,7 @@ impl<'a> Device<'a> for Geometry {
         if id == 0 {
             return;
         }
-        for glyph in run.glyphs() {
+        for (index, glyph) in run.glyphs().iter().enumerate() {
             self.count += 1;
             if self.count > 100_000 {
                 return;
@@ -295,7 +300,7 @@ impl<'a> Device<'a> for Geometry {
                     g.advance_width()
                 })
                 .and_then(|advance| {
-                    let [character, word] = self.spacing.get(&id).copied()?;
+                    let ([character, word], codes) = self.spacing.get(&id)?;
                     let axis = transform
                         * (if run.vertical {
                             Point::new(0., -1.)
@@ -315,8 +320,14 @@ impl<'a> Device<'a> for Geometry {
                     if space {
                         self.font_spaces.insert(g.font_cache_key(), advance);
                     }
-                    let end = origin
-                        + axis * f64::from(advance + character + if space { word } else { 0. });
+                    // Tw keys on the single-byte code 0x20, regardless of
+                    // Unicode. Only index by byte for one-byte glyph runs.
+                    let gap = if codes.len() == run.glyphs().len() && codes[index] == b' ' {
+                        *word
+                    } else {
+                        0.
+                    };
+                    let end = origin + axis * f64::from(advance + character + gap);
                     if !origin.is_finite() || !end.is_finite() {
                         return None;
                     }
@@ -358,12 +369,16 @@ mod tests {
     use super::*;
 
     fn positioned_fixture(operations: Vec<Operation>) -> Vec<u8> {
+        encoded_fixture(operations, "WinAnsiEncoding".into())
+    }
+
+    fn encoded_fixture(operations: Vec<Operation>, encoding: Object) -> Vec<u8> {
         let blank = crate::convert::blank(595., 842.).unwrap();
         let mut doc = lopdf::Document::load_mem(&blank).unwrap();
         let page = doc.get_pages()[&1];
         let font = doc.add_object(lopdf::dictionary! {
             "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
-            "Encoding" => "WinAnsiEncoding"
+            "Encoding" => encoding
         });
         let mut content = vec![
             Operation::new("BT", vec![]),
@@ -493,6 +508,158 @@ mod tests {
             show("1 234 567"),
         ]);
         assert_eq!(reconstructed(&runs(&bytes, 1).unwrap()), "2026 1 234 567");
+    }
+
+    #[test]
+    fn identical_replacement_keeps_original_bytes_and_marked_text() -> Result<()> {
+        let bytes = positioned_fixture(vec![
+            crate::unicode_text::actual_text("İstanbul"),
+            show("Istanbul"),
+            Operation::new("EMC", vec![]),
+        ]);
+        let unchanged = crate::document::replace_run(&bytes, 1, "Istanbul", "Istanbul")?;
+        assert!(unchanged == bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn word_spacing_follows_pdf_codes_when_differences_remap_spaces() -> Result<()> {
+        let encoding = Object::Dictionary(lopdf::dictionary! {
+            "Type"=>"Encoding",
+            "BaseEncoding"=>"WinAnsiEncoding",
+            "Differences"=>vec![32.into(), "X".into(), "space".into()]
+        });
+        let bytes = encoded_fixture(
+            vec![
+                Operation::new("Tw", vec![7.into()]),
+                show("A!"),
+                show("A "),
+                show("B"),
+            ],
+            encoding.clone(),
+        );
+        let located = runs(&bytes, 1)?;
+        assert_eq!(located[0].text, "A ");
+        assert_eq!(located[1].text, "AX");
+        for pair in located.windows(2) {
+            let previous = pair[0].layout.as_ref().unwrap();
+            let next = pair[1].layout.as_ref().unwrap();
+            assert!((previous.end[0] - next.origin[0]).abs() < 0.01);
+        }
+        let fallback = |gap: i64| -> Result<_> {
+            let source = encoded_fixture(
+                vec![Operation::new("Tw", vec![gap.into()]), show("A!B")],
+                encoding.clone(),
+            );
+            let updated = crate::document::replace_run(&source, 1, "A B", "İstanbul 42")?;
+            Ok(runs(&updated, 1)?[0].layout.as_ref().unwrap().end)
+        };
+        assert_eq!(fallback(7)?, fallback(0)?);
+        Ok(())
+    }
+
+    #[test]
+    fn subset_cids_keep_tracking_without_adding_single_byte_word_spacing() -> Result<()> {
+        let bytes = crate::content::add_text(
+            &crate::convert::blank(400., 500.)?,
+            1,
+            "12 ",
+            [50., 100., 200., 40.],
+            18.,
+            [0.; 3],
+        )?;
+        let mut doc = lopdf::Document::load_mem(&bytes)?;
+        let id = doc.get_pages()[&1];
+        let mut page = doc.get_and_decode_page_content(id)?;
+        let i = page
+            .operations
+            .iter()
+            .position(|op| op.operator == "TJ")
+            .unwrap();
+        let codes: Vec<u8> = page.operations[i].operands[0]
+            .as_array()?
+            .iter()
+            .filter_map(|s| s.as_str().ok())
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(codes.len(), 6);
+        let digit = Object::string_literal(&codes[..2]);
+        let rest = Object::string_literal(&codes[2..]);
+        page.operations.splice(
+            i..=i,
+            [
+                Operation::new("Tw", vec![7.into()]),
+                Operation::new(
+                    "TJ",
+                    vec![Object::Array(vec![digit.clone(), (-30).into(), rest])],
+                ),
+                Operation::new("Tj", vec![digit]),
+            ],
+        );
+        let stream = doc.add_object(Stream::new(Dictionary::new(), page.encode()?));
+        doc.get_dictionary_mut(id)?.set("Contents", stream);
+        let source = crate::content::serialize(&mut doc)?;
+        let updated = crate::document::replace_in_original_font(&source, 1, i + 1, "12 ", "21 ")?;
+        let before = runs(&source, 1)?;
+        let after = runs(&updated, 1)?;
+        assert_eq!(after[0].text, "21 ");
+        assert_eq!(before[1].rect, after[1].rect);
+        let end = after[0].layout.as_ref().unwrap().end;
+        let next = after[1].layout.as_ref().unwrap().origin;
+        assert!((end[0] - next[0]).abs() < 0.01, "{end:?} vs {next:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_keeps_rotated_word_spacing_rise_and_next_line() -> Result<()> {
+        for quote in [false, true] {
+            let replace = |gap: i64| -> Result<_> {
+                let mut ops = vec![
+                    Operation::new("TL", vec![24.into()]),
+                    Operation::new("Ts", vec![3.into()]),
+                    Operation::new("Tz", vec![80.into()]),
+                    Operation::new("Tw", vec![gap.into()]),
+                    Operation::new("q", vec![]),
+                    Operation::new("Tw", vec![25.into()]),
+                    Operation::new("Q", vec![]),
+                ];
+                if quote {
+                    ops.push(Operation::new("Tw", vec![25.into()]));
+                    ops.push(Operation::new(
+                        "\"",
+                        vec![gap.into(), 1.into(), Object::string_literal("A B")],
+                    ));
+                } else {
+                    ops.push(Operation::new("Tc", vec![1.into()]));
+                    ops.push(show("A B"));
+                }
+                ops.push(Operation::new(
+                    "'",
+                    vec![Object::string_literal("Next line")],
+                ));
+                let bytes = crate::pages::apply(
+                    &positioned_fixture(ops),
+                    &crate::pages::Operation::Rotate {
+                        pages: vec![0],
+                        clockwise: true,
+                    },
+                )?;
+                let before = runs(&bytes, 1)?;
+                let updated = crate::document::replace_run(&bytes, 1, "A B", "İstanbul 42")?;
+                let after = runs(&updated, 1)?;
+                let original = before[0].layout.as_ref().unwrap();
+                let changed = after[0].layout.as_ref().unwrap();
+                assert_eq!(changed.origin, original.origin);
+                assert_eq!(changed.direction, original.direction);
+                assert_eq!(after.last().unwrap().layout, before[1].layout);
+                assert_eq!(after.last().unwrap().font, before[1].font);
+                Ok(changed.end[1])
+            };
+            let extra = replace(5)? - replace(0)?;
+            assert!((extra - 4.).abs() < 0.01, "quote={quote}, extra={extra}");
+        }
+        Ok(())
     }
 
     #[test]

@@ -216,6 +216,22 @@ fn decode_u8_samples(
         }
     };
 
+    // A packed black-and-white scan has just two possible output values.
+    // Use the same byte expansion as masks when both endpoints are exact.
+    // Leave truncated rows to the bit reader, which pads missing samples.
+    if bits_per_component == 1 && num_components == 1 {
+        let (width, height) = (width as usize, height as usize);
+        let endpoints = (decode_component(0, 0)?, decode_component(1, 0)?);
+        if matches!(endpoints, (0, 255) | (255, 0)) && data.len() >= width.div_ceil(8) * height {
+            return Some(mask::expand_bilevel(
+                data,
+                width,
+                height,
+                endpoints.0 == 255,
+            ));
+        }
+    }
+
     match bits_per_component {
         1..8 | 9..16 => {
             let mut buf = Vec::with_capacity(capacity);

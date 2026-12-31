@@ -230,9 +230,10 @@ impl Store {
         let path = entry.receipt();
         regular_if_present(&path)?;
         let dir = path.parent().context("Missing recovery directory")?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(&entry.receipt_id()?)?;
-        tmp.persist(path)?;
+        let id = entry.receipt_id()?;
+        let (tmp, verified) =
+            crate::file_save::prepare_stage(dir, &[&id], |file| Ok(file.write_all(&id)?))?;
+        crate::file_save::check_stage_name(tmp, &verified)?.persist(path)?;
         Ok(())
     }
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
@@ -294,20 +295,21 @@ impl Store {
             used.saturating_add(parts.iter().map(|p| p.len() as u64).sum::<u64>()) <= BUDGET,
             "Recovery storage limit reached (2 GB). Save a copy of your work."
         );
-        let mut tmp = tempfile::NamedTempFile::new_in(&self.own)?;
-        for part in parts {
-            tmp.write_all(part)?;
-        }
-        self.publish_snapshot(tmp, &path, parts)
+        self.publish_snapshot(&path, parts, |file| {
+            for part in parts {
+                file.write_all(part)?;
+            }
+            Ok(())
+        })
     }
 
     fn publish_snapshot(
         &self,
-        mut tmp: tempfile::NamedTempFile,
         path: &Path,
         parts: &[&[u8]],
+        write: impl FnOnce(&mut File) -> Result<()>,
     ) -> Result<()> {
-        let verified = crate::file_save::verify_stage(tmp.as_file_mut(), parts)?;
+        let (tmp, verified) = crate::file_save::prepare_stage(&self.own, parts, write)?;
         let stage = crate::file_save::check_stage_name(tmp, &verified)?;
         crate::file_save::commit_stage(stage, path, true)?;
         Ok(())
@@ -476,13 +478,16 @@ mod tests {
         let data = vec![42; 131_075];
         let parts: &[&[u8]] = &[MAGIC, b"size", b"metadata", &data];
         for offset in [0, 8, 12, 20, 20 + 65_536, 20 + 131_074] {
-            let mut tmp = tempfile::NamedTempFile::new_in(&store.own)?;
-            for part in parts {
-                tmp.write_all(part)?;
-            }
-            tmp.seek(SeekFrom::Start(offset))?;
-            tmp.write_all(&[0])?;
-            let err = store.publish_snapshot(tmp, &path, parts).unwrap_err();
+            let err = store
+                .publish_snapshot(&path, parts, |tmp| {
+                    for part in parts {
+                        tmp.write_all(part)?;
+                    }
+                    tmp.seek(SeekFrom::Start(offset))?;
+                    tmp.write_all(&[0])?;
+                    Ok(())
+                })
+                .unwrap_err();
             assert!(err.to_string().contains("contents changed"));
             assert_eq!(fs::read(&path)?, before);
             assert_eq!(fs::read_dir(&store.own)?.count(), 2);

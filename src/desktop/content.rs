@@ -293,6 +293,7 @@ pub(super) enum Edit {
     },
     Block {
         rotation: Option<f32>,
+        original_operator: Option<text_commit::OriginalOperator>,
         page: u32,
         block: text_block::Replacement,
     },
@@ -1701,7 +1702,10 @@ impl Viewer {
                     // The worker owns an Arc for the entire transaction. Borrow the
                     // original PDF until an edit actually needs a writable copy.
                     let background = background.and_then(|pending| pending.recv().ok());
-                    let bytes = if revision == 0 || background.is_some() || matches!(edit, Edit::ReduceSize(_)) {
+                    // The erased background includes pending annotations. An
+                    // in-place edit needs them on the original page as well.
+                    let in_place = matches!(edit, Edit::Block { original_operator: Some(_), .. });
+                    let bytes = if revision == 0 || (background.is_some() && !in_place) || matches!(edit, Edit::ReduceSize(_)) {
                         std::borrow::Cow::Borrowed(source.as_ref())
                     } else {
                         std::borrow::Cow::Owned(mypdf_milestone0::annotations::export(&source, &annotations)?)
@@ -1936,8 +1940,12 @@ impl Viewer {
                         Edit::TableWrite { page, table } => mypdf_milestone0::tables::write(&bytes, page, &table)?,
                         Edit::TableDelete {page,table} => mypdf_milestone0::tables::delete(&bytes,page,&table)?,
                         Edit::TableCells { page, table, base } => mypdf_milestone0::tables::edit_detected(&bytes,page,&table,&base)?,
-                        Edit::Block { page, block, rotation } => {
-                            let document = if let Some(clean) = background {
+                        Edit::Block { page, block, rotation, original_operator } => {
+                            let document = if let Some(updated) = original_operator.and_then(|original| {
+                                text_commit::replace_in_place(&bytes, page, original, &block)
+                            }) {
+                                PreparedDocument::from_bytes(updated)?
+                            } else if let Some(clean) = background {
                                 PreparedDocument::from_bytes(clean.replace(page, &block, rotation)?)?
                             } else {
                                 text_block::prepare_change(&bytes, page, &block, rotation)?
@@ -3215,6 +3223,7 @@ impl Viewer {
             return;
         }
         if draft.changed() {
+            let original_operator = draft.original_operator(self.content.inspection.as_ref());
             match draft.target {
                 InlineTarget::Block(block) => {
                     // Include the writer's last line, but don't export extra
@@ -3236,6 +3245,7 @@ impl Viewer {
                         Edit::Block {
                             rotation: (block.rotation != block.initial_rotation)
                                 .then_some(block.rotation),
+                            original_operator,
                             page: draft.key.2 as u32 + 1,
                             block: block_replacement(
                                 *block,
@@ -9756,6 +9766,66 @@ mod tests {
             font: run.base_font,
             focus: false,
         }
+    }
+
+    #[test]
+    fn single_line_correction_keeps_the_subset_font_and_pending_annotation() {
+        use mypdf_milestone0::{annotations as ann, text_geometry};
+        let (mut app, ctx, source) = keyboard_fixture();
+        let mark = ann::Annotation::new(
+            0,
+            [200., 350., 330., 390.],
+            ann::Kind::Text {
+                text: "Pending".into(),
+            },
+            Default::default(),
+        );
+        let id = mark.id.clone();
+        let session = app.tabs[0].session.as_mut().unwrap();
+        session.commit(vec![mark]).unwrap();
+        let mut draft = line_at(keyboard_run(&app, &source), &[], app.tabs[0].pages[0]);
+        let before = text_geometry::runs(&source, 1).unwrap();
+        app.content.inspection = Some(Inspection {
+            key: draft.key,
+            text: Ok(before.clone()),
+            images: Ok(vec![]),
+            fields: Ok(vec![]),
+            designed: Ok(vec![]),
+            guides: Default::default(),
+        });
+        let InlineTarget::Block(block) = &draft.target else {
+            panic!("expected a native line")
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                erased_page(
+                    &mut app.content.erased,
+                    draft.key,
+                    block,
+                    app.tabs[0].session.as_ref().unwrap(),
+                    ui,
+                    1.,
+                );
+            });
+        });
+        draft.text = "Original word".into();
+        app.content.existing = Some(draft);
+        app.finish_existing_text(&ctx);
+        keyboard_wait(&mut app, &ctx);
+        let session = app.tabs[0].session.as_ref().unwrap();
+        assert!(session.annotations.iter().any(|a| a.id == id));
+        let after = text_geometry::runs(&session.source, 1).unwrap();
+        assert_eq!(
+            after.len(),
+            1,
+            "the source shouldn't be erased and appended"
+        );
+        assert_eq!(after[0].text, "Original word");
+        assert_eq!(after[0].font, before[0].font);
+        assert_eq!(
+            after[0].layout.as_ref().unwrap().origin,
+            before[0].layout.as_ref().unwrap().origin
+        );
     }
 
     #[test]

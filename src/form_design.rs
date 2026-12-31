@@ -303,10 +303,14 @@ fn dict_of<'a>(doc: &'a Document, d: &'a Dictionary, key: &[u8]) -> Option<&'a D
         .map(|o| resolve(doc, o))
         .and_then(|o| o.as_dict().ok())
 }
-fn rect_of(d: &Dictionary) -> Result<[f32; 4]> {
-    let a = d.get(b"Rect")?.as_array()?;
+pub(crate) fn rect_of(doc: &Document, d: &Dictionary) -> Result<[f32; 4]> {
+    let a = d.get_deref(b"Rect", doc)?.as_array()?;
     ensure!(a.len() == 4, "Invalid field rectangle");
-    let v: Vec<f32> = a.iter().map(|o| o.as_float()).collect::<Result<_, _>>()?;
+    let mut v = [0.; 4];
+    for (value, item) in v.iter_mut().zip(a) {
+        *value = doc.dereference(item)?.1.as_float()?;
+        ensure!(value.is_finite(), "Invalid field rectangle");
+    }
     Ok([
         v[0].min(v[2]),
         v[1].min(v[3]),
@@ -521,7 +525,7 @@ fn rotation(doc: &Document, widget: ObjectId) -> i64 {
 }
 /// The widget's size as people see it: turned sideways on a rotated page.
 fn widget_size(doc: &Document, widget: ObjectId) -> Result<(f32, f32)> {
-    let r = rect_of(doc.get_dictionary(widget)?)?;
+    let r = rect_of(doc, doc.get_dictionary(widget)?)?;
     let (w, h) = ((r[2] - r[0]).max(1.), (r[3] - r[1]).max(1.));
     Ok(if rotation(doc, widget) % 180 == 90 {
         (h, w)
@@ -862,18 +866,21 @@ fn on_states(doc: &Document, widget: ObjectId) -> Vec<String> {
         })
         .unwrap_or_default()
 }
-fn options_of(doc: &Document, field: ObjectId) -> Vec<(String, String)> {
+/// Shared by the editor, form rules and appearance writer. A choice's export
+/// value and its display label can be separate indirect text strings.
+pub(crate) fn options_of(doc: &Document, field: ObjectId) -> Vec<(String, String)> {
+    let text = |o: &Object| text_of(resolve(doc, o));
     inherited(doc, field, b"Opt")
         .and_then(|o| o.as_array().ok().cloned())
         .unwrap_or_default()
         .iter()
         .map(|o| match resolve(doc, o).as_array() {
             Ok(pair) => (
-                pair.first().map(text_of).unwrap_or_default(),
-                pair.get(1).map(text_of).unwrap_or_default(),
+                pair.first().map(text).unwrap_or_default(),
+                pair.get(1).map(text).unwrap_or_default(),
             ),
             Err(_) => {
-                let v = text_of(o);
+                let v = text(o);
                 (v.clone(), v)
             }
         })
@@ -1052,15 +1059,13 @@ pub(crate) fn refresh_display(
                 .into()
             }
             FieldType::Dropdown => {
-                let label = options_of(doc, field)
-                    .into_iter()
-                    .find(|(v, _)| *v == value)
-                    .map_or(value.clone(), |(_, l)| l);
+                let options = options_of(doc, field);
+                let label = choice_label(&options, &value);
                 text_appearance(
                     doc,
                     widget,
                     &look,
-                    display.unwrap_or(&label),
+                    display.unwrap_or(label),
                     false,
                     true,
                     strict,
@@ -1278,7 +1283,7 @@ fn names(doc: &Document) -> HashMap<String, ObjectId> {
         let Ok(d) = doc.get_dictionary(id) else {
             continue;
         };
-        let local = d.get(b"T").map(text_of).unwrap_or_default();
+        let local = d.get_deref(b"T", doc).map(text_of).unwrap_or_default();
         let name = match (prefix.is_empty(), local.is_empty()) {
             (true, _) => local,
             (false, true) => prefix,
@@ -1375,7 +1380,7 @@ pub(crate) fn describe_in(
             let (Some(&page), Ok(d)) = (page_of.get(&w), doc.get_dictionary(w)) else {
                 continue;
             };
-            let Ok(r) = rect_of(d) else { continue };
+            let Ok(r) = rect_of(doc, d) else { continue };
             widgets.push(DesignWidget {
                 id: w,
                 page,
@@ -1426,13 +1431,14 @@ fn read_properties(
         .as_ref()
         .map(text_of)
         .unwrap_or_default();
+    let options = options_of(doc, field);
     Properties {
         name: d
-            .and_then(|d| d.get(b"T").ok())
+            .and_then(|d| d.get_deref(b"T", doc).ok())
             .map(text_of)
             .unwrap_or_default(),
         tooltip: d
-            .and_then(|d| d.get(b"TU").ok())
+            .and_then(|d| d.get_deref(b"TU", doc).ok())
             .map(text_of)
             .unwrap_or_default(),
         required: ff & REQUIRED != 0,
@@ -1453,6 +1459,7 @@ fn read_properties(
             .map(|v| v as usize),
         default_value: match kind {
             FieldType::Checkbox | FieldType::Radio => String::new(),
+            FieldType::Dropdown | FieldType::ListBox => choice_label(&options, &default).to_owned(),
             _ => default,
         },
         checked: matches!(kind, FieldType::Checkbox | FieldType::Radio)
@@ -1467,7 +1474,7 @@ fn read_properties(
             } else {
                 CheckStyle::Check
             }),
-        options: options_of(doc, field).into_iter().map(|(_, l)| l).collect(),
+        options: options.into_iter().map(|(_, l)| l).collect(),
         editable: ff & EDIT != 0,
         caption: match kind {
             FieldType::Button | FieldType::Signature => {
@@ -1485,6 +1492,105 @@ fn read_properties(
 fn js_action(js: &str) -> Dictionary {
     dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(js) }
 }
+
+pub(crate) fn choice_label<'a>(options: &'a [(String, String)], value: &'a str) -> &'a str {
+    options
+        .iter()
+        .find(|(key, _)| key == value)
+        .map_or(value, |(_, label)| label)
+}
+
+fn write_choices(
+    doc: &mut Document,
+    field: ObjectId,
+    p: &Properties,
+    editable: bool,
+    old_value: &str,
+    old_default: &str,
+) -> Result<()> {
+    let previous = options_of(doc, field);
+    let same_options = previous.iter().map(|(_, label)| label).eq(&p.options);
+    let same_default = p.default_value == choice_label(&previous, old_default);
+    if same_options && same_default && editable == (flags(doc, field) & EDIT != 0) {
+        // A cosmetic edit must not reset a selection or rewrite a shared /Opt.
+        return Ok(());
+    }
+    // Properties exposes the same labels as the designer's choice menus.
+    // Carry each label's export code through reordering, insertions and removal.
+    let options: Vec<_> = p
+        .options
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|label| {
+            let key = previous
+                .iter()
+                .find(|(_, l)| l == label)
+                .map_or(label, |(key, _)| key.as_str());
+            (key, label)
+        })
+        .collect();
+    ensure!(!options.is_empty(), "Add at least one choice");
+    ensure!(
+        options
+            .iter()
+            .map(|(key, _)| key)
+            .collect::<HashSet<_>>()
+            .len()
+            == options.len(),
+        "Each choice must be different"
+    );
+    let default = options
+        .iter()
+        .find(|(_, label)| *label == p.default_value)
+        .map(|(key, _)| *key);
+    ensure!(
+        p.default_value.is_empty() || default.is_some() || editable,
+        "The default must be one of the choices"
+    );
+    let default = default.unwrap_or(&p.default_value);
+    let d = doc.get_dictionary_mut(field)?;
+    if !same_options {
+        d.set(
+            "Opt",
+            options
+                .iter()
+                .map(|(key, label)| {
+                    if key == label {
+                        pdf_text(label)
+                    } else {
+                        Object::Array(vec![pdf_text(key), pdf_text(label)])
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    if !same_default {
+        if default.is_empty() {
+            d.remove(b"DV");
+        } else {
+            d.set("DV", pdf_text(default));
+        }
+    }
+    let keep = editable || options.iter().any(|(key, _)| *key == old_value);
+    let selected = if keep && (same_default || default.is_empty()) {
+        old_value
+    } else {
+        default
+    };
+    if selected.is_empty() {
+        d.remove(b"V");
+    } else {
+        d.set("V", pdf_text(selected));
+    }
+    if let Some(i) = options.iter().position(|(key, _)| *key == selected) {
+        d.set("I", vec![Object::Integer(i as i64)]);
+    } else {
+        d.remove(b"I");
+    }
+    Ok(())
+}
+
 /// Write a field's settings; `widget` is the radio button whose export value changes.
 fn write_properties(
     doc: &mut Document,
@@ -1542,24 +1648,8 @@ fn write_properties(
         number(p.font_size),
         rgb(p.text_color)
     ));
-    let options: Vec<String> = p
-        .options
-        .iter()
-        .map(|o| o.trim().to_owned())
-        .filter(|o| !o.is_empty())
-        .collect();
     if matches!(kind, FieldType::Dropdown | FieldType::ListBox) {
-        ensure!(!options.is_empty(), "Add at least one choice");
-        ensure!(
-            options.iter().collect::<HashSet<_>>().len() == options.len(),
-            "Each choice must be different"
-        );
-        ensure!(
-            p.default_value.is_empty()
-                || options.contains(&p.default_value)
-                || kind == FieldType::Dropdown && p.editable,
-            "The default must be one of the choices"
-        );
+        write_choices(doc, field, p, ff & EDIT != 0, &old_value, &old_default)?;
     }
     if kind == FieldType::Date && !p.default_value.is_empty() {
         crate::form_data::parse_date(&p.date_format, &p.default_value)
@@ -1613,40 +1703,20 @@ fn write_properties(
             d.remove(b"MaxLen");
         }
     }
-    match kind {
-        FieldType::Text | FieldType::Date => {
-            // A new default also becomes the value; clearing it clears a value that was the default.
-            if p.default_value.is_empty() {
-                d.remove(b"DV");
-                if old_value == old_default {
-                    d.remove(b"V");
-                }
-            } else {
-                let default = pdf_text(&p.default_value);
-                d.set("DV", default.clone());
-                if p.default_value != old_default || old_value.is_empty() {
-                    d.set("V", default);
-                }
-            }
-        }
-        FieldType::Dropdown | FieldType::ListBox => {
-            d.set(
-                "Opt",
-                options.iter().map(|o| pdf_text(o)).collect::<Vec<_>>(),
-            );
-            if p.default_value.is_empty() {
-                d.remove(b"DV");
-            } else {
-                d.set("DV", pdf_text(&p.default_value));
-                d.set("V", pdf_text(&p.default_value));
-            }
-            let keep = options.contains(&old_value) || kind == FieldType::Dropdown && p.editable;
-            if !keep && p.default_value.is_empty() {
+    if matches!(kind, FieldType::Text | FieldType::Date) {
+        // A new default also becomes the value. Clear a value that was the default.
+        if p.default_value.is_empty() {
+            d.remove(b"DV");
+            if old_value == old_default {
                 d.remove(b"V");
-                d.remove(b"I");
+            }
+        } else {
+            let default = pdf_text(&p.default_value);
+            d.set("DV", default.clone());
+            if p.default_value != old_default || old_value.is_empty() {
+                d.set("V", default);
             }
         }
-        _ => {}
     }
     if kind == FieldType::Date {
         let format = p.date_format.trim();
@@ -2161,7 +2231,7 @@ pub fn set_tab_order(bytes: &[u8], order: TabOrder) -> Result<Vec<u8>> {
                     .and_then(Object::as_name)
                     .is_ok_and(|s| s == b"Widget")
                     .then_some(())?;
-                let r = rect_of(d).ok()?;
+                let r = rect_of(&doc, d).ok()?;
                 Some((id, content::displayed_rect(r, geometry[i].1)))
             })
             .collect();
@@ -2178,7 +2248,8 @@ pub fn set_tab_order(bytes: &[u8], order: TabOrder) -> Result<Vec<u8>> {
                         d.get(b"Subtype")
                             .and_then(Object::as_name)
                             .is_ok_and(|s| s == b"Widget")
-                    }) && rect_of(doc.get_dictionary(id).unwrap()).is_ok() =>
+                            && rect_of(&doc, d).is_ok()
+                    }) =>
                 {
                     sorted.next().map(Object::Reference).unwrap_or(a.clone())
                 }
@@ -2266,7 +2337,7 @@ pub fn flatten(bytes: &[u8]) -> Result<(Vec<u8>, usize)> {
             if hidden {
                 continue;
             }
-            let Ok(rect) = rect_of(d) else { continue };
+            let Ok(rect) = rect_of(&doc, d) else { continue };
             let state = d
                 .get(b"AS")
                 .ok()

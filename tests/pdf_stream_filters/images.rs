@@ -123,6 +123,46 @@ fn check_bilevel(stream: Stream, black: &[bool], width: usize, invert: bool) {
     assert_eq!(decoded(bytes, width as u32, height as u32, true), packed);
 }
 
+#[test]
+fn packed_scans_match_expanded_gray_for_padding_inversion_and_short_rows() {
+    let render = |stream| {
+        mypdf_milestone0::viewer::render_page(&pdf(stream), 0, 1.)
+            .unwrap()
+            .1
+    };
+    for width in [7u32, 8, 9, 17, 263] {
+        let stride = width.div_ceil(8);
+        for missing in [0, 1] {
+            let data: Vec<_> = (0..3 * stride - missing)
+                .map(|i| (i * 37 + 91) as u8)
+                .collect();
+            for (range, values) in [
+                ([0., 1.], [0, 255]),
+                ([1., 0.], [255, 0]),
+                ([0.25, 0.75], [64, 191]),
+            ] {
+                let mut scan = image(width, 3, 1, data.clone());
+                scan.dict
+                    .set("Decode", vec![range[0].into(), range[1].into()]);
+                let mut gray = Vec::new();
+                for y in 0..3 {
+                    for x in 0..width {
+                        let byte = data
+                            .get((y * stride + x / 8) as usize)
+                            .copied()
+                            .unwrap_or(0);
+                        gray.push(values[((byte >> (7 - x % 8)) & 1) as usize]);
+                    }
+                }
+                assert!(
+                    render(scan) == render(image(width, 3, 8, gray)),
+                    "width={width}, missing={missing}, range={range:?}"
+                );
+            }
+        }
+    }
+}
+
 fn check_fax(width: usize, pixels: &[bool], invert: bool) {
     let w = width as u32;
     let h = (pixels.len() / width) as u32;

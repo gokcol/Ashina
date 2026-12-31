@@ -71,7 +71,7 @@ pub fn has_signatures(doc: &Document) -> bool {
         .is_some()
 }
 
-fn shown_bytes(op: &Operation) -> Result<Option<Vec<u8>>> {
+pub(crate) fn shown_bytes(op: &Operation) -> Result<Option<Vec<u8>>> {
     Ok(match op.operator.as_str() {
         "Tj" | "'" => Some(
             op.operands
@@ -181,6 +181,19 @@ fn unicode_codes_mapped(name: &[u8], text: &str) -> bool {
                 .lookup_cid_code(c as u32, 2)
                 .is_some_and(|cid| cid != 0)
     })
+}
+
+/// These CMaps never represent a space with a single byte, so Tw cannot
+/// affect their advances. UTF-16 CMaps can also contain four-byte codes.
+fn multibyte_cmap(name: &[u8]) -> bool {
+    let Some(base) = name
+        .strip_suffix(b"-H")
+        .or_else(|| name.strip_suffix(b"-V"))
+    else {
+        return false;
+    };
+    base == b"Identity"
+        || base.starts_with(b"Uni") && (base.ends_with(b"-UCS2") || base.ends_with(b"-UTF16"))
 }
 
 fn positioned_span(parts: &[Object]) -> (usize, usize) {
@@ -367,6 +380,29 @@ pub fn replace_text_object_reporting(
     expected: &str,
     replacement: &str,
 ) -> Result<(Vec<u8>, Vec<String>)> {
+    replace_text_object_inner(bytes, page, index, expected, replacement, true)
+}
+
+/// Let the line editor keep its own reflow and fallback path if the
+/// original PDF font cannot represent this correction.
+pub fn replace_in_original_font(
+    bytes: &[u8],
+    page: u32,
+    index: usize,
+    expected: &str,
+    replacement: &str,
+) -> Result<Vec<u8>> {
+    replace_text_object_inner(bytes, page, index, expected, replacement, false).map(|(b, _)| b)
+}
+
+fn replace_text_object_inner(
+    bytes: &[u8],
+    page: u32,
+    index: usize,
+    expected: &str,
+    replacement: &str,
+    allow_substitution: bool,
+) -> Result<(Vec<u8>, Vec<String>)> {
     ensure!(
         replacement.len() <= 32_768 && !replacement.contains(['\n', '\r']),
         "Use a single text run of at most 32 KB; paragraph reflow is not supported"
@@ -391,13 +427,18 @@ pub fn replace_text_object_reporting(
             && !crate::text_order::unsafe_to_edit(replacement),
         "This text contains unsupported or unmapped characters. The original text is unchanged."
     );
+    if expected == replacement {
+        // Re-encoding may choose a different glyph for the same Unicode
+        // value. Keep the original codes, positioning and ActualText intact.
+        return Ok((bytes.to_vec(), Vec::new()));
+    }
     clear_replaced_text(&mut content.operations, &[index].into_iter().collect())?;
     let seen: std::collections::HashSet<char> = runs
         .iter()
         .filter(|r| r.font == selected.font)
         .flat_map(|r| r.text.chars())
         .collect();
-    let (own, fixed_width) = {
+    let (own, fixed_width, space_is_word_code) = {
         let fonts = doc.get_page_fonts(page_id)?;
         let font = fonts
             .get(selected.font.as_bytes())
@@ -431,28 +472,56 @@ pub fn replace_text_object_reporting(
             !vertical || reuse,
             "Cannot replace vertical text without its original font."
         );
-        let width = if vertical {
+        ensure!(
+            allow_substitution || reuse,
+            "The original font cannot display this replacement."
+        );
+        // Identity uses two-byte CIDs. The supported Unicode CMaps
+        // also use two bytes for the BMP characters checked above.
+        let width = if multibyte_cmap(name)
+            && (!name.starts_with(b"Uni") || expected.chars().all(|c| c.len_utf16() == 1))
+        {
             Some(2)
         } else if matches!(
             encoding,
             lopdf::Encoding::OneByteEncoding(_)
+                | lopdf::Encoding::Differences(_)
                 | lopdf::Encoding::SimpleEncoding(b"WinAnsiEncoding")
+        ) || matches!(
+            font.get_deref(b"Subtype", &doc).and_then(Object::as_name),
+            Ok(b"Type1" | b"TrueType" | b"MMType1" | b"Type3")
         ) {
             Some(1)
         } else {
             None
         };
-        (reuse.then_some(encoded), width)
+        // A Differences encoding can map the space glyph to a code other
+        // than 0x20, or assign the 0x20 code to a different glyph.
+        let space_is_word_code = !reuse
+            && width == Some(1)
+            && encoding.string_to_bytes(" ") == b" "
+            && encoding.bytes_to_string(b" ").is_ok_and(|s| s == " ");
+        (reuse.then_some(encoded), width, space_is_word_code)
     };
     let first = selected.operator_index;
     let next = dependent_show(&content.operations, first);
     let mut rise = 0.;
     let mut mode = 0;
+    let mut word_spacing = 0.;
     let mut saved = Vec::new();
-    for op in &content.operations[..first] {
+    for op in &content.operations[..=first] {
         match op.operator.as_str() {
-            "q" => saved.push((rise, mode)),
-            "Q" => (rise, mode) = saved.pop().context("Unbalanced graphics state")?,
+            "q" => saved.push((rise, mode, word_spacing)),
+            "Q" => (rise, mode, word_spacing) = saved.pop().context("Unbalanced graphics state")?,
+            // The double-quote operator sets word spacing before showing
+            // its own string. Its setting persists for subsequent runs.
+            "Tw" | "\"" => {
+                word_spacing = op
+                    .operands
+                    .first()
+                    .context("Missing word spacing")?
+                    .as_float()?
+            }
             "Ts" => {
                 rise = op
                     .operands
@@ -540,7 +609,14 @@ pub fn replace_text_object_reporting(
                 ],
                 _ => vec![],
             };
-            let mut shaped = writer.operations(&line, &names, selected.size, 0., rise)?;
+            // Tw applies only to the single-byte space code. The fallback
+            // font uses two-byte CIDs, so carry the original gap via TJ.
+            let gap = if space_is_word_code && selected.size != 0. {
+                word_spacing
+            } else {
+                0.
+            };
+            let mut shaped = writer.operations(&line, &names, selected.size, gap, rise)?;
             if op.operator == "TJ" {
                 let parts = op.operands[0].as_array()?;
                 let (start, end) = positioned_span(parts);

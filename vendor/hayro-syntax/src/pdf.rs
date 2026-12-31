@@ -101,6 +101,12 @@ impl Pdf {
         self.pages.get()
     }
 
+    /// Discard decoded page content, returning the number of buffered bytes
+    /// released. The next access decodes only the requested page again.
+    pub fn release_page_streams(&mut self) -> usize {
+        self.pages.release_page_streams()
+    }
+
     /// Return the xref of the PDF file.
     pub fn xref(&self) -> &XRef {
         &self.xref

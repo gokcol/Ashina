@@ -1,6 +1,7 @@
 //! Image-only PDFs with distinct full-page streams, separate from the
 //! shared-image desktop benchmark. No real customer or scanner data.
 use flate2::{Compression, write::ZlibEncoder};
+use hayro::{ImageCache, PixmapSettings, RenderCache, RenderSettings, hayro_syntax::Pdf};
 use lopdf::{Document, Object, Stream, dictionary};
 use mypdf_milestone0::viewer::{self, Event, Worker};
 use std::{
@@ -230,6 +231,84 @@ fn thousand_distinct_scans() {
 #[test]
 fn jpeg_scans_keep_color_and_page_identity_across_zoom_changes() {
     exercise(5, 480, 10, true);
+}
+
+fn paint_scan(pdf: &Pdf, images: &ImageCache, scale: f32, interpolate: bool) -> Vec<u8> {
+    hayro::render(
+        &pdf.pages()[0],
+        &RenderCache::with_images(images),
+        &mypdf_milestone0::render_fonts::settings(),
+        &RenderSettings {
+            force_image_interpolation: interpolate,
+        },
+        &PixmapSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+        },
+    )
+    .take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied)
+}
+
+#[test]
+fn zoom_reuses_full_resolution_samples_only_after_a_thumbnail_and_page() {
+    for color in [false, true] {
+        let pdf = Pdf::new(scans(1, 480, color)).unwrap();
+        let cache = ImageCache::default();
+        for (i, scale) in [0.17, 0.66, 0.72, 1.17, 0.4, 0.4, 0.4]
+            .into_iter()
+            .enumerate()
+        {
+            let interpolate = i == 3;
+            let pixels = paint_scan(&pdf, &cache, scale, interpolate);
+            let reference = paint_scan(&pdf, &ImageCache::default(), scale, interpolate);
+            assert!(pixels == reference, "scale={scale}, color={color}");
+            let (bytes, hits) = cache.usage();
+            assert_eq!(hits, i.saturating_sub(2));
+            if i < 2 {
+                assert_eq!(bytes, 0);
+            } else {
+                let samples = 480 * 640 * if color { 3 } else { 1 };
+                assert!(bytes >= samples && bytes <= 8 * 1024 * 1024);
+                if i >= 5 {
+                    // Repeated exact sizes also keep the prepared pixmap.
+                    assert!(bytes > samples);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn oversized_rgb_samples_stay_out_of_the_cache_at_every_zoom() {
+    // 1120 × 1493 × 3 bytes exceeds the 4 MiB source allowance, even
+    // though all of the requested outputs would fit in the cache.
+    let pdf = Pdf::new(scans(1, 1120, true)).unwrap();
+    let cache = ImageCache::default();
+    for scale in [0.18, 0.3, 0.52, 0.68] {
+        let pixels = paint_scan(&pdf, &cache, scale, false);
+        assert!(pixels == paint_scan(&pdf, &ImageCache::default(), scale, false));
+        assert_eq!(cache.usage(), (0, 0));
+    }
+}
+
+#[test]
+#[ignore = "time 12 distinct zooms of an RGB scan, use --release --nocapture"]
+fn rgb_zoom_workload() {
+    let pdf = Pdf::new(scans(1, 960, true)).unwrap();
+    for pass in 0..8 {
+        let cache = ImageCache::default();
+        let now = Instant::now();
+        for i in 0..12 {
+            let pixels = paint_scan(&pdf, &cache, 0.32 + i as f32 * 0.1, false);
+            assert!(pixels[pixels.len() / 2 + 2] > 170);
+        }
+        let (bytes, hits) = cache.usage();
+        println!(
+            "pass={pass} us={} bytes={bytes} hits={hits}",
+            now.elapsed().as_micros()
+        );
+    }
 }
 
 #[test]

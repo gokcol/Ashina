@@ -1102,7 +1102,7 @@ fn run_worker(
             ),
         }
     };
-    let pdf = open_render_pdf(rendering, || {
+    let mut pdf = open_render_pdf(rendering, || {
         if recovered {
             // Repair replaced the source, including its cross-reference table.
             Pdf::new(Arc::new(bytes.clone()))
@@ -1205,7 +1205,14 @@ fn run_worker(
                 RenderCommand::Page(key) => (key, None),
                 RenderCommand::Layer(key, reply) => (key, Some(reply)),
                 RenderCommand::ReleaseCache => {
+                    // Text extraction decodes every page. Those buffers live
+                    // on the PDF itself, beyond the lifetime of either cache.
+                    drop(render_cache);
+                    drop(text_cache);
+                    pdf.release_page_streams();
                     render_cache = hayro::RenderCache::new();
+                    text_cache =
+                        (!index_finished && allow_copy).then(interpret::InterpreterCache::new);
                     continue;
                 }
             };

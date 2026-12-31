@@ -1,0 +1,771 @@
+{
+  "platform": "macOS 27.3 arm64",
+  "baseline": "4.0.6 (346)",
+  "candidate": "4.0.7 (347) local",
+  "rust": "1.93.1",
+  "method": "Synthetic PDFs, four processes per version in interleaved order. Discard the first of eight passes in each process. Timings in microseconds exclude display compositing and disk I/O. The worker measurement uses five pairs in milliseconds.",
+  "readers": {
+    "fixture": "120 pages with a shared scan. Parse and render at 800 x 1000. Each pair is elapsed time to page one and all 120 pages.",
+    "samples_us": {
+      "4.0.6": [
+        [
+          4375,
+          98872
+        ],
+        [
+          4884,
+          97110
+        ],
+        [
+          3036,
+          84928
+        ],
+        [
+          5209,
+          92888
+        ],
+        [
+          2671,
+          84935
+        ],
+        [
+          2499,
+          77144
+        ],
+        [
+          2610,
+          79394
+        ],
+        [
+          2992,
+          72057
+        ],
+        [
+          2597,
+          71864
+        ],
+        [
+          3542,
+          78000
+        ],
+        [
+          2756,
+          76269
+        ],
+        [
+          2224,
+          69521
+        ],
+        [
+          2192,
+          68603
+        ],
+        [
+          2282,
+          71584
+        ],
+        [
+          2140,
+          64247
+        ],
+        [
+          2572,
+          64214
+        ],
+        [
+          2061,
+          60665
+        ],
+        [
+          2074,
+          61402
+        ],
+        [
+          2159,
+          62235
+        ],
+        [
+          2239,
+          65049
+        ],
+        [
+          2263,
+          63473
+        ],
+        [
+          2191,
+          72529
+        ],
+        [
+          2724,
+          66594
+        ],
+        [
+          2522,
+          72143
+        ],
+        [
+          2531,
+          68789
+        ],
+        [
+          2329,
+          72602
+        ],
+        [
+          2140,
+          74565
+        ],
+        [
+          2364,
+          74063
+        ]
+      ],
+      "4.0.7": [
+        [
+          2471,
+          81328
+        ],
+        [
+          3173,
+          81178
+        ],
+        [
+          2762,
+          76462
+        ],
+        [
+          2726,
+          79504
+        ],
+        [
+          3101,
+          81895
+        ],
+        [
+          2653,
+          81933
+        ],
+        [
+          2431,
+          82009
+        ],
+        [
+          2336,
+          72870
+        ],
+        [
+          2841,
+          75505
+        ],
+        [
+          2653,
+          72405
+        ],
+        [
+          2329,
+          70687
+        ],
+        [
+          2150,
+          70589
+        ],
+        [
+          2279,
+          72118
+        ],
+        [
+          2435,
+          75753
+        ],
+        [
+          2404,
+          74449
+        ],
+        [
+          2167,
+          67125
+        ],
+        [
+          2070,
+          66392
+        ],
+        [
+          2376,
+          65375
+        ],
+        [
+          2069,
+          62247
+        ],
+        [
+          2229,
+          65393
+        ],
+        [
+          3075,
+          65463
+        ],
+        [
+          1908,
+          66790
+        ],
+        [
+          1818,
+          59500
+        ],
+        [
+          2033,
+          61961
+        ],
+        [
+          2255,
+          62137
+        ],
+        [
+          2097,
+          68407
+        ],
+        [
+          2175,
+          59617
+        ],
+        [
+          2096,
+          62124
+        ]
+      ],
+      "PDFKit": [
+        [
+          4266,
+          59840
+        ],
+        [
+          4071,
+          65131
+        ],
+        [
+          4726,
+          66034
+        ],
+        [
+          4149,
+          64903
+        ],
+        [
+          4063,
+          66226
+        ],
+        [
+          4294,
+          71245
+        ],
+        [
+          4277,
+          64151
+        ],
+        [
+          6280,
+          87510
+        ],
+        [
+          5466,
+          92262
+        ],
+        [
+          4501,
+          68198
+        ],
+        [
+          5030,
+          75724
+        ],
+        [
+          5850,
+          85667
+        ],
+        [
+          6043,
+          72135
+        ],
+        [
+          5145,
+          68985
+        ],
+        [
+          4532,
+          57080
+        ],
+        [
+          3845,
+          54950
+        ],
+        [
+          3823,
+          58685
+        ],
+        [
+          4030,
+          57824
+        ],
+        [
+          3779,
+          59169
+        ],
+        [
+          3471,
+          53189
+        ],
+        [
+          4007,
+          54864
+        ],
+        [
+          3902,
+          51726
+        ],
+        [
+          3778,
+          54583
+        ],
+        [
+          3448,
+          51819
+        ],
+        [
+          3596,
+          55551
+        ],
+        [
+          4135,
+          56051
+        ],
+        [
+          3721,
+          48597
+        ],
+        [
+          3828,
+          50081
+        ]
+      ]
+    },
+    "medians_us": {
+      "4.0.6": [
+        2510.5,
+        72100.0
+      ],
+      "4.0.7": [
+        2332.5,
+        70638.0
+      ],
+      "PDFKit": [
+        4103.0,
+        59504.5
+      ]
+    }
+  },
+  "scan": {
+    "fixture": "One 960 x 1280 RGB JPEG at 12 zoom levels starting at 0.4x with 0.125x steps.",
+    "sampled_rgba_sum_per_pass": 13881692,
+    "medians_us": {
+      "4.0.6": 117606.5,
+      "4.0.7": 55151.5
+    },
+    "samples_us": {
+      "4.0.6": [
+        92030,
+        97202,
+        96528,
+        103077,
+        113064,
+        107414,
+        111361,
+        120535,
+        116251,
+        125125,
+        128002,
+        120684,
+        108806,
+        109865,
+        126551,
+        113254,
+        121609,
+        114670,
+        112739,
+        114829,
+        118962,
+        133791,
+        139918,
+        141259,
+        140706,
+        134846,
+        133799,
+        138649
+      ],
+      "4.0.7": [
+        50431,
+        49317,
+        49625,
+        48669,
+        56828,
+        54957,
+        51254,
+        52044,
+        48856,
+        52522,
+        49246,
+        53838,
+        49339,
+        51561,
+        64036,
+        60342,
+        55346,
+        56203,
+        59274,
+        62068,
+        53752,
+        62724,
+        61988,
+        61900,
+        61864,
+        63942,
+        61987,
+        59188
+      ]
+    }
+  },
+  "mono": {
+    "fixture": "Ten separate 2400 x 3200 one-bit pages at 0.65x.",
+    "sampled_rgba_sum_per_pass": 8104243,
+    "medians_us": {
+      "4.0.6": 229990.0,
+      "4.0.7": 22560.0
+    },
+    "samples_us": {
+      "4.0.6": [
+        407971,
+        435215,
+        466197,
+        446834,
+        425394,
+        423968,
+        350607,
+        234040,
+        250604,
+        293115,
+        267857,
+        238729,
+        242362,
+        245319,
+        217360,
+        225940,
+        203743,
+        204670,
+        211830,
+        209919,
+        212162,
+        219919,
+        214639,
+        206843,
+        208404,
+        204161,
+        207790,
+        204832
+      ],
+      "4.0.7": [
+        28072,
+        26282,
+        26996,
+        26165,
+        27637,
+        27241,
+        27429,
+        26246,
+        25397,
+        26367,
+        25929,
+        25988,
+        25797,
+        25427,
+        19225,
+        19050,
+        19296,
+        18298,
+        18653,
+        18779,
+        19336,
+        18913,
+        19181,
+        18782,
+        19723,
+        18640,
+        18240,
+        18835
+      ]
+    }
+  },
+  "worker": {
+    "schema": 1,
+    "workload": "thousand_distinct_scans",
+    "host": {
+      "os": "Darwin",
+      "arch": "arm64"
+    },
+    "revisions": {
+      "base": "4.0.6",
+      "candidate": "4.0.7"
+    },
+    "samples": [
+      {
+        "base": {
+          "loaded_ms": 54,
+          "first_raster_ms": 81,
+          "closed_ms": 1214
+        },
+        "candidate": {
+          "loaded_ms": 59,
+          "first_raster_ms": 64,
+          "closed_ms": 153
+        }
+      },
+      {
+        "candidate": {
+          "loaded_ms": 62,
+          "first_raster_ms": 66,
+          "closed_ms": 165
+        },
+        "base": {
+          "loaded_ms": 55,
+          "first_raster_ms": 80,
+          "closed_ms": 960
+        }
+      },
+      {
+        "base": {
+          "loaded_ms": 56,
+          "first_raster_ms": 81,
+          "closed_ms": 974
+        },
+        "candidate": {
+          "loaded_ms": 56,
+          "first_raster_ms": 60,
+          "closed_ms": 140
+        }
+      },
+      {
+        "candidate": {
+          "loaded_ms": 58,
+          "first_raster_ms": 62,
+          "closed_ms": 154
+        },
+        "base": {
+          "loaded_ms": 55,
+          "first_raster_ms": 78,
+          "closed_ms": 914
+        }
+      },
+      {
+        "base": {
+          "loaded_ms": 64,
+          "first_raster_ms": 90,
+          "closed_ms": 966
+        },
+        "candidate": {
+          "loaded_ms": 55,
+          "first_raster_ms": 59,
+          "closed_ms": 143
+        }
+      }
+    ],
+    "summary": {
+      "closed_ms": {
+        "base": 966,
+        "candidate": 153,
+        "change_pct": -84.16,
+        "slower_pairs": 0,
+        "status": "ok"
+      },
+      "first_raster_ms": {
+        "base": 81,
+        "candidate": 62,
+        "change_pct": -23.46,
+        "slower_pairs": 0,
+        "status": "ok"
+      },
+      "loaded_ms": {
+        "base": 55,
+        "candidate": 58,
+        "change_pct": 5.45,
+        "slower_pairs": 1,
+        "status": "ok"
+      }
+    }
+  },
+  "mixed_session": {
+    "fixture": "4.0.7 only. One test process, 15 disk-backed 40-page documents. Switch timing ends when the correct full-page texture is in the draw list. Includes session setup in peak RSS.",
+    "first_page_us": 40450,
+    "switch_to_full_page": {
+      "samples": 29,
+      "p50_us": 84,
+      "p95_us": 4405,
+      "max_us": 4488,
+      "over_50ms": 0
+    },
+    "peak_rss_bytes": 212893696
+  },
+  "memory": {
+    "method": "Maximum resident set size from macOS time -l. Each sample includes test process startup, PDF creation, rendering and close. Four separate processes for each version and workload, alternating order. The JPEG and monochrome cases correspond to scan and mono. Worker covers 1,000 pages with 40 views. Readers covers the shared 120-page report.",
+    "samples_bytes": {
+      "jpeg": {
+        "4.0.6": [
+          33226752,
+          33210368,
+          33210368,
+          33832960
+        ],
+        "4.0.7": [
+          45629440,
+          46022656,
+          46071808,
+          46022656
+        ]
+      },
+      "mono": {
+        "4.0.6": [
+          18350080,
+          18497536,
+          19447808,
+          18415616
+        ],
+        "4.0.7": [
+          18464768,
+          18481152,
+          18513920,
+          18448384
+        ]
+      },
+      "worker": {
+        "4.0.6": [
+          109068288,
+          110641152,
+          107970560,
+          110444544
+        ],
+        "4.0.7": [
+          133382144,
+          133496832,
+          133283840,
+          133349376
+        ]
+      },
+      "readers": {
+        "4.0.6": [
+          33816576,
+          33882112,
+          33734656,
+          33832960
+        ],
+        "4.0.7": [
+          33964032,
+          33914880,
+          32768000,
+          33964032
+        ]
+      }
+    },
+    "medians_mib": {
+      "jpeg": {
+        "4.0.6": 31.68,
+        "4.0.7": 43.89
+      },
+      "mono": {
+        "4.0.6": 17.6,
+        "4.0.7": 17.62
+      },
+      "worker": {
+        "4.0.6": 104.67,
+        "4.0.7": 127.19
+      },
+      "readers": {
+        "4.0.6": 32.26,
+        "4.0.7": 32.37
+      }
+    },
+    "rust_live_bytes": {
+      "method": "Instrumented release test with a counting Rust global allocator over the system allocator, recording requested live bytes at start, peak and 60 ms after return. Three runs per process. These are separate from timing and RSS runs. The 4.0.6 renderer and its decoding libraries were rebuilt with separate build fingerprints from the archived release source.",
+      "zoom": {
+        "4.0.6": [
+          {
+            "start": 616,
+            "peak": 8548108,
+            "after_close": 1704
+          },
+          {
+            "start": 1704,
+            "peak": 8549196,
+            "after_close": 1704
+          },
+          {
+            "start": 1704,
+            "peak": 8549196,
+            "after_close": 1704
+          }
+        ],
+        "4.0.7": [
+          {
+            "start": 616,
+            "peak": 12235284,
+            "after_close": 1704
+          },
+          {
+            "start": 1704,
+            "peak": 12236372,
+            "after_close": 1704
+          },
+          {
+            "start": 1704,
+            "peak": 12236372,
+            "after_close": 1704
+          }
+        ]
+      },
+      "worker": {
+        "4.0.6": [
+          {
+            "start": 618,
+            "peak": 89728757,
+            "after_close": 8193562
+          },
+          {
+            "start": 8193562,
+            "peak": 97921701,
+            "after_close": 8193562
+          },
+          {
+            "start": 8193562,
+            "peak": 97921701,
+            "after_close": 8193562
+          }
+        ],
+        "4.0.7": [
+          {
+            "start": 618,
+            "peak": 89728757,
+            "after_close": 8195610
+          },
+          {
+            "start": 8195610,
+            "peak": 97923749,
+            "after_close": 8195610
+          },
+          {
+            "start": 8195610,
+            "peak": 97923749,
+            "after_close": 8195610
+          }
+        ]
+      }
+    }
+  }
+}

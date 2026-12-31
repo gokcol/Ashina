@@ -13,6 +13,94 @@ use underskrift::{
 // PKCS#7 detached, rsaEncryption with SHA-384. Includes a synthetic issuer.
 const NESTED: &[u8] = include_bytes!("signature_verification/nested-rsa.pdf");
 
+#[tokio::test]
+async fn command_line_signing_reuses_the_named_request_and_its_position() -> anyhow::Result<()> {
+    use mypdf_milestone0::{
+        content, convert,
+        form_design::{self, FieldType, Properties},
+        forms, identity, pages,
+    };
+    let name = "Reviewer";
+    let rect = [134., 390., 482., 460.];
+    let blank = pages::apply(
+        &convert::blank(595., 842.)?,
+        &pages::Operation::InsertBlank {
+            at: 1,
+            width: 595.,
+            height: 842.,
+        },
+    )?;
+    let (source, id) = form_design::add(
+        &blank,
+        1,
+        rect,
+        FieldType::Signature,
+        &Properties::new(FieldType::Signature, name),
+    )?;
+    let identity = identity::create("Review QA", "signature-test-only", true)?;
+    let signer = identity::FileSigner::load(&identity.pkcs12, "signature-test-only", None)?;
+    for visible in [true, false] {
+        let mut doc = lopdf::Document::load_mem(&source)?;
+        let bounds = doc.get_dictionary(id)?.get(b"Rect")?.clone();
+        let indirect_bounds = doc.add_object(bounds);
+        doc.get_dictionary_mut(id)?.set("Rect", indirect_bounds);
+        if !visible {
+            let indirect = doc.add_object(lopdf::Object::string_literal(name));
+            doc.get_dictionary_mut(id)?.set("T", indirect);
+        }
+        let input = content::serialize(&mut doc)?;
+        let signed = signing::sign(&input, &signer, name, visible).await?;
+        assert!(signed.starts_with(&input));
+        let fields = forms::fields(&signed)?;
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].widgets[0].page, 1);
+        assert_eq!(fields[0].widgets[0].rect, rect);
+        assert_eq!(
+            signature_edit::signature_fields(&signed)?[0].rect,
+            Some(rect)
+        );
+        let report = signing::verify(&signed, Some(&identity.certificate_der))?;
+        assert_eq!(report.len(), 1);
+        let sig = &report[0];
+        assert_eq!(sig.field_id, id);
+        assert_eq!(sig.field, name);
+        assert!(sig.crypto_valid && sig.digest_matches && sig.byte_range_valid);
+        assert!(sig.covers_current_file && sig.trusted);
+        assert!(
+            signing::sign(&signed, &signer, name, visible)
+                .await
+                .is_err()
+        );
+        let cleared = signature_edit::remove_signature(&signed, name)?;
+        assert!(cleared.starts_with(&signed));
+        assert!(signing::verify(&cleared, None)?.is_empty());
+        assert_eq!(signing::empty_signature_field(&cleared, name), Some(id));
+    }
+    let mut locked = lopdf::Document::load_mem(&source)?;
+    locked.get_dictionary_mut(id)?.set("Ff", 1);
+    let locked = content::serialize(&mut locked)?;
+    assert!(signing::empty_signature_field(&locked, name).is_none());
+    assert!(signing::sign(&locked, &signer, name, true).await.is_err());
+    let (conflicting, second) = form_design::add(
+        &source,
+        0,
+        rect,
+        FieldType::Signature,
+        &Properties::new(FieldType::Signature, "Other"),
+    )?;
+    let mut doc = lopdf::Document::load_mem(&conflicting)?;
+    doc.get_dictionary_mut(second)?
+        .set("T", lopdf::Object::string_literal(name));
+    let ambiguous = content::serialize(&mut doc)?;
+    assert!(signing::empty_signature_field(&ambiguous, name).is_none());
+    assert!(
+        signing::sign(&ambiguous, &signer, name, true)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 #[test]
 fn rsa_digest_and_exact_leaf_trust_are_independent_of_issuer_trust() {
     let report = SignatureVerifier::new(&TrustStoreSet::new())

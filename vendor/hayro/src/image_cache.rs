@@ -1,7 +1,8 @@
-//! Document-local reuse of finished raster images, before page compositing.
+//! Document-local reuse of decoded samples and finished raster images.
 //! No compressed source, page bitmap, clip, blend or page position is retained.
 
 use crate::hayro_syntax::object::ObjectIdentifier;
+use hayro_interpret::ImageData;
 use kurbo::Affine;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +27,10 @@ pub(crate) struct Key {
 }
 
 impl Key {
+    fn same_source(&self, other: &Self) -> bool {
+        self.document == other.document && self.id == other.id
+    }
+
     pub(crate) fn new(
         document: usize,
         id: ObjectIdentifier,
@@ -50,9 +55,14 @@ pub(crate) struct Prepared {
     pub(crate) decode: Affine,
 }
 
+enum Pixels {
+    Prepared(Prepared),
+    Samples(Arc<ImageData>),
+}
+
 struct Entry {
     key: Key,
-    image: Prepared,
+    pixels: Pixels,
     bytes: usize,
 }
 
@@ -70,6 +80,20 @@ struct State {
     hits: usize,
 }
 
+impl State {
+    fn hit(&mut self, select: impl Fn(&Entry) -> Option<Lookup>) -> Option<Lookup> {
+        let (i, result) = self
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(i, entry)| select(entry).map(|value| (i, value)))?;
+        let entry = self.entries.remove(i).unwrap();
+        self.entries.push_back(entry);
+        self.hits += 1;
+        Some(result)
+    }
+}
+
 /// A bounded cache for one immutable PDF. Never share between documents or revisions.
 /// Clones share a single allocation. Dropping the last handle releases the pixels.
 #[derive(Clone, Default)]
@@ -78,6 +102,11 @@ pub struct ImageCache(Arc<Mutex<State>>);
 pub(crate) enum Lookup {
     Miss,
     Admit,
+    AdmitSamples,
+    Resample {
+        samples: Arc<ImageData>,
+        admit: bool,
+    },
     Hit(Prepared),
 }
 
@@ -90,31 +119,74 @@ impl ImageCache {
 
     pub(crate) fn lookup(&self, key: Key) -> Lookup {
         let mut state = self.0.lock().unwrap();
-        if let Some(i) = state.entries.iter().position(|e| e.key == key) {
-            let entry = state.entries.remove(i).unwrap();
-            let image = entry.image.clone();
-            state.entries.push_back(entry);
-            state.hits += 1;
-            return Lookup::Hit(image);
+        if let Some(hit) = state.hit(|e| match &e.pixels {
+            Pixels::Prepared(image) if e.key == key => Some(Lookup::Hit(image.clone())),
+            _ => None,
+        }) {
+            return hit;
         }
-        // A sequential scan of unrelated pages should retain zero pixels.
-        if state.recent.contains(&key) {
-            return Lookup::Admit;
+        let admit = state.recent.contains(&key);
+        // A thumbnail and one full page are normal during a sequential read.
+        // Wait for a third distinct transform before retaining decoded samples.
+        let zooming = !admit
+            && state
+                .recent
+                .iter()
+                .filter(|k| k.same_source(&key))
+                .nth(1)
+                .is_some();
+        if !admit {
+            if state.recent.len() == HISTORY {
+                state.recent.pop_front();
+            }
+            state.recent.push_back(key);
         }
-        if state.recent.len() == HISTORY {
-            state.recent.pop_front();
+        // A new size needs the original samples, never a scaled preview.
+        // Promote a repeated size to a prepared image just as on a cold draw.
+        if let Some(hit) = state.hit(|e| match &e.pixels {
+            Pixels::Samples(samples) if e.key.same_source(&key) => Some(Lookup::Resample {
+                samples: samples.clone(),
+                admit,
+            }),
+            _ => None,
+        }) {
+            return hit;
         }
-        state.recent.push_back(key);
-        Lookup::Miss
+        if admit {
+            Lookup::Admit
+        } else if zooming {
+            Lookup::AdmitSamples
+        } else {
+            // A sequential scan of unrelated pages retains zero pixels.
+            Lookup::Miss
+        }
     }
 
     pub(crate) fn insert(&self, key: Key, image: Prepared) {
         let bytes = image.pixels.capacity().saturating_mul(4);
+        self.retain(key, Pixels::Prepared(image), bytes);
+    }
+
+    pub(crate) fn insert_samples(&self, key: Key, image: ImageData) -> Arc<ImageData> {
+        let bytes = match &image {
+            ImageData::Rgb(rgb) => rgb.data.capacity(),
+            ImageData::Luma(gray) => gray.data.capacity(),
+        };
+        let samples = Arc::new(image);
+        self.retain(key, Pixels::Samples(samples.clone()), bytes);
+        samples
+    }
+
+    fn retain(&self, key: Key, pixels: Pixels, bytes: usize) {
         if bytes == 0 || bytes > PER_IMAGE {
             return;
         }
         let mut state = self.0.lock().unwrap();
-        if state.entries.iter().any(|e| e.key == key) {
+        if state.entries.iter().any(|e| match (&e.pixels, &pixels) {
+            (Pixels::Prepared(_), Pixels::Prepared(_)) => e.key == key,
+            (Pixels::Samples(_), Pixels::Samples(_)) => e.key.same_source(&key),
+            _ => false,
+        }) {
             return;
         }
         while state.bytes + bytes > PER_DOCUMENT || state.entries.len() == MAX_ENTRIES {
@@ -128,7 +200,7 @@ impl ImageCache {
             })
             .is_ok()
         {
-            state.entries.push_back(Entry { key, image, bytes });
+            state.entries.push_back(Entry { key, pixels, bytes });
             state.bytes += bytes;
         }
     }

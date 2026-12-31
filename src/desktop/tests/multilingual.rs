@@ -356,6 +356,11 @@ fn unicode_cid_maps_preserve_their_orientation() -> Result<()> {
                 let output =
                     document::replace_run(&bytes, 1, old, new).with_context(|| cmap.clone())?;
                 inspect(&output, new).with_context(|| cmap.clone())?;
+                let after = text_geometry::runs(&output, 1)?.remove(0);
+                let before = run.layout.unwrap();
+                let after = after.layout.unwrap();
+                assert_eq!(after.origin, before.origin, "{cmap}");
+                assert_eq!(after.end, before.end, "lost TJ spacing in {cmap}");
             }
         }
     }
@@ -384,6 +389,12 @@ fn existing_text_input_commits_then_undo_and_redo_restore_exact_bytes() -> Resul
         (printed("שלום עולם")?, "שלום עולם", "שלום חבר"),
         #[cfg(target_os = "macos")]
         (printed("東京支店")?, "東京支店", "大阪支店"),
+        #[cfg(target_os = "macos")]
+        (
+            cid_page("HeiseiMin-W3", "Japan1", "UniJIS-UCS2-H", "東京支店")?,
+            "東京支店",
+            "大阪支店",
+        ),
         (
             cid_page("HeiseiMin-W3", "Japan1", "UniJIS-UCS2-V", "東京支店")?,
             "東京支店",
@@ -405,6 +416,15 @@ fn existing_text_input_commits_then_undo_and_redo_restore_exact_bytes() -> Resul
             app.tabs[0].session.as_ref().unwrap().revision(),
             0,
         );
+        let original_runs = text_geometry::runs(&source, 1)?;
+        app.content.inspection = Some(Inspection {
+            key: draft.key,
+            text: Ok(original_runs.clone()),
+            images: Ok(vec![]),
+            fields: Ok(vec![]),
+            designed: Ok(vec![]),
+            guides: Default::default(),
+        });
         app.content.existing = Some(draft);
         let frame = |app: &mut Viewer, events| {
             ctx.run(
@@ -461,6 +481,14 @@ fn existing_text_input_commits_then_undo_and_redo_restore_exact_bytes() -> Resul
         ensure!(app.content.existing.is_none(), "{:?}", app.status);
         let saved = app.tabs[0].session.as_ref().unwrap().source.clone();
         inspect(&saved, new)?;
+        if original_runs[0].font == "CJK" {
+            let after = text_geometry::runs(&saved, 1)?;
+            assert_eq!(after.len(), 1, "the original operator should be reused");
+            assert_eq!(after[0].font, original_runs[0].font);
+            let a = original_runs[0].layout.as_ref().unwrap();
+            let b = after[0].layout.as_ref().unwrap();
+            assert_eq!((a.origin, a.end), (b.origin, b.end));
+        }
         app.editor_undo(false);
         assert_eq!(
             app.tabs[0].session.as_ref().unwrap().source.as_ref(),

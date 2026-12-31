@@ -6,6 +6,7 @@ on:
       - 'packaging/windows/msix/**'
       - 'packaging/branding/**'
       - 'scripts/*msix*'
+      - 'scripts/test-windows-architecture.ps1'
       - 'scripts/*ocr*'
       - 'packaging/windows/ocr/**'
       - 'src/ocr.rs'
@@ -25,6 +26,7 @@ on:
       - 'packaging/windows/msix/**'
       - 'packaging/branding/**'
       - 'scripts/*msix*'
+      - 'scripts/test-windows-architecture.ps1'
       - 'scripts/*ocr*'
       - 'packaging/windows/ocr/**'
       - 'src/ocr.rs'
@@ -49,6 +51,11 @@ on:
         type: choice
         options: [test, store]
         default: test
+      architecture:
+        description: Native Store package architecture
+        type: choice
+        options: [x64, arm64, both]
+        default: x64
       package_version:
         description: Optional Store version override (at least version.txt; last part 0)
         default: ''
@@ -56,9 +63,15 @@ permissions:
   contents: read
 jobs:
   package:
-    # Native translation uses the Visual Studio 17 2022 generator.
-    runs-on: windows-2022
-    timeout-minutes: 60
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.architecture == 'both' && '["x64","arm64"]' || inputs.architecture == 'arm64' && '["arm64"]' || '["x64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 75
+    env:
+      MYPDF_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -66,36 +79,54 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
-          toolchain: 1.93.1
+          toolchain: ${{ matrix.arch == 'arm64' && '1.93.1-aarch64-pc-windows-msvc' || '1.93.1-x86_64-pc-windows-msvc' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: windows-${{ matrix.arch }}
+          cache-on-failure: true
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.arch == 'x64'
         with:
           python-version: '3.12'
+          architecture: x64
       - name: Install pinned native build tooling
+        if: matrix.arch == 'x64'
         run: python -m pip install cmake==3.31.6
+      - name: Verify native build host
+        shell: pwsh
+        run: |
+          $expected = if ($env:MYPDF_ARCH -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+          if ((rustc -vV) -notcontains "host: $expected") { throw "Expected native Rust host $expected" }
+          if ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ine $env:MYPDF_ARCH) { throw 'PowerShell must run natively for DLL tests.' }
+          cmake --version
       - name: Cache offline OCR bundle
         id: ocr-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: dist/ocr/windows-x64
-          key: windows-ocr-${{ hashFiles('scripts/build-ocr-windows.ps1', 'packaging/windows/ocr/**') }}
+          path: dist/ocr/windows-${{ matrix.arch }}
+          key: windows-ocr-${{ matrix.arch == 'arm64' && 'arm64-' || '' }}${{ hashFiles('scripts/build-ocr-windows.ps1', 'packaging/windows/ocr/**') }}
       - name: Build offline OCR runtime and language models
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         shell: pwsh
-        run: '& ./scripts/build-ocr-windows.ps1'
+        run: '& ./scripts/build-ocr-windows.ps1 -Architecture $env:MYPDF_ARCH'
       - name: Build and verify offline translation runtime
         shell: pwsh
         run: |
-          & ./scripts/build-translation-windows.ps1
-          & ./scripts/test-translation-runtime.ps1
-          & ./scripts/test-translation-packaging.ps1
+          $options = @{ Architecture = $env:MYPDF_ARCH }
+          if ($env:MYPDF_ARCH -eq 'arm64') {
+            $options.Generator = 'auto'
+            $options.Toolset = 'ClangCL'
+          }
+          & ./scripts/build-translation-windows.ps1 @options
+          & ./scripts/test-translation-runtime.ps1 -Architecture $env:MYPDF_ARCH
+          & ./scripts/test-translation-packaging.ps1 -Architecture $env:MYPDF_ARCH
       - name: Build desktop app and Store artwork
         run: cargo build --locked --release --bin ashina --example msix_assets --example ocr_smoke
       - name: Verify real offline OCR on a scanned PDF
         shell: pwsh
         run: |
           # Exercise Unicode/spaces in the installed location as well as recognition.
-          & ./scripts/copy-ocr-runtime.ps1 -DestinationDirectory "$pwd/artifacts/OCR Türkçe review"
+          & ./scripts/copy-ocr-runtime.ps1 -Architecture $env:MYPDF_ARCH -DestinationDirectory "$pwd/artifacts/OCR Türkçe review"
           $env:MYPDF_OCR_RUNTIME_DIR = "$pwd/artifacts/OCR Türkçe review/ocr"
           & ./target/release/examples/ocr_smoke.exe
           if ($LASTEXITCODE -ne 0) { throw 'Real OCR smoke test failed.' }
@@ -109,7 +140,7 @@ jobs:
           STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
           STORE_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
         run: |
-          $packageArgs = @{ SkipBuild = $true; OutputDirectory = 'dist/msix' }
+          $packageArgs = @{ Architecture = $env:MYPDF_ARCH; SkipBuild = $true; OutputDirectory = 'dist/msix' }
           if ($env:PACKAGE_VERSION) { $packageArgs.PackageVersion = $env:PACKAGE_VERSION }
           if ($env:MODE -eq 'store') {
             $packageArgs.IdentityName = $env:STORE_IDENTITY_NAME
@@ -122,14 +153,14 @@ jobs:
           & ./scripts/package-msix.ps1 @packageArgs
       - name: Validate packaging boundaries
         shell: pwsh
-        run: '& ./scripts/test-msix.ps1'
+        run: '& ./scripts/test-msix.ps1 -Architecture $env:MYPDF_ARCH'
       - name: Install and uninstall the test package
         if: ${{ inputs.mode != 'store' }}
         shell: powershell
-        run: '& ./scripts/test-msix-install.ps1'
+        run: '& ./scripts/test-msix-install.ps1 -Architecture $env:MYPDF_ARCH'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Ashina-msix-${{ inputs.mode || 'test' }}-x64
+          name: Ashina-msix-${{ inputs.mode || 'test' }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
             dist/msix/*.msix

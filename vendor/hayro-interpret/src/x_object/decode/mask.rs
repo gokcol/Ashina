@@ -65,8 +65,10 @@ fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>
             || ctx.decode_arr.as_slice() == inverted_default.as_slice());
 
     let mut data = if bilevel_fast_path {
-        decode_bilevel_mask_data(
-            &ctx,
+        expand_bilevel(
+            &ctx.decoded.data,
+            ctx.width as usize,
+            ctx.height as usize,
             invert ^ (ctx.decode_arr.as_slice() == inverted_default.as_slice()),
         )
     } else if fast_path {
@@ -115,11 +117,13 @@ fn decode_mask_data(mut ctx: DecodeContext<'_>, invert: bool) -> Option<(Vec<u8>
     Some((data, ctx.height))
 }
 
-fn decode_bilevel_mask_data(ctx: &DecodeContext<'_>, should_invert: bool) -> Vec<u8> {
-    let width = ctx.width as usize;
-    let height = ctx.height as usize;
+pub(super) fn expand_bilevel(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    should_invert: bool,
+) -> Vec<u8> {
     let row_bytes = width.div_ceil(8);
-    let data = ctx.decoded.data.as_ref();
 
     let xor_mask = if should_invert { u64::MAX } else { 0 };
     let full_bytes = width / 8;

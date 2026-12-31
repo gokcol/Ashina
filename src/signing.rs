@@ -168,16 +168,15 @@ pub async fn sign(
     field: &str,
     visible: bool,
 ) -> Result<Vec<u8>> {
-    let before = checked_input(bytes, signer, field)?;
+    let (before, existing) = checked_input(bytes, signer, field)?;
     let now = signing_time_now();
+    let page = existing.as_ref().map_or(0, |target| target.page);
+    let [llx, lly, urx, ury] = existing
+        .as_ref()
+        .map_or([72., 140., 420., 210.], |target| target.rect);
     let config = visible.then(|| VisibleSignatureConfig {
-        page: 0,
-        rect: SignatureRect::Absolute {
-            llx: 72.0,
-            lly: 140.0,
-            urx: 420.0,
-            ury: 210.0,
-        },
+        page,
+        rect: SignatureRect::Absolute { llx, lly, urx, ury },
         layout: SignatureLayout::TextOnly(TextConfig {
             lines: vec![
                 TextLine::new("Ashina certificate signature"),
@@ -193,6 +192,8 @@ pub async fn sign(
     let output = PdfSigner::new()
         .options(SigningOptions {
             pdf_signing_time: Some(now),
+            existing_field: existing.map(|target| target.id),
+            page,
             field_name: field.into(),
             digest_algorithm: signer.digest_algorithm(),
             visible_signature: config,
@@ -208,7 +209,7 @@ pub async fn sign(
     );
     let after = verify(&output, None)?;
     ensure!(
-        after.len() == before.len() + 1
+        after.len() == before + 1
             && after.iter().all(|s| s.crypto_valid
                 && s.digest_matches
                 && s.byte_range_valid
@@ -220,21 +221,53 @@ pub async fn sign(
 
 /// The form's empty signature field with this name, if there is one to sign into.
 pub fn empty_signature_field(bytes: &[u8], name: &str) -> Option<lopdf::ObjectId> {
-    crate::forms::fields(bytes)
+    let fields = crate::forms::fields(bytes).ok()?;
+    signature_widget(&fields, name)
         .ok()?
-        .into_iter()
-        .find(|f| f.name == name && f.signable_widget().is_some())
-        .map(|f| f.id)
+        .map(|widget| widget.id)
+}
+
+fn signature_widget<'a>(
+    fields: &'a [crate::forms::Field],
+    name: &str,
+) -> Result<Option<&'a crate::forms::Widget>> {
+    let mut matches = fields.iter().filter(|f| f.name == name);
+    let Some(field) = matches.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        matches.next().is_none(),
+        "Several form fields share that name"
+    );
+    let widget = field
+        .signable_widget()
+        .context("This field cannot accept a signature")?;
+    Ok(Some(widget))
+}
+
+struct SignatureTarget {
+    id: lopdf::ObjectId,
+    page: u32,
+    // The signing writer expects PDF coordinates, not displayed coordinates.
+    rect: [f32; 4],
 }
 
 fn checked_input(
     bytes: &[u8],
     signer: &dyn CryptoSigner,
     field: &str,
-) -> Result<Vec<SignatureEvidence>> {
-    if empty_signature_field(bytes, field).is_some() {
+) -> Result<(usize, Option<SignatureTarget>)> {
+    let doc = lopdf::Document::load_mem(bytes)?;
+    if let Ok(fields) = crate::forms::fields_in(&doc, bytes)
+        && let Some(widget) = signature_widget(&fields, field)?
+    {
         crate::identity::check_certificate(signer.certificate_der())?;
-        return checked_document(bytes, field);
+        let target = SignatureTarget {
+            id: widget.id,
+            page: widget.page as u32,
+            rect: crate::form_design::rect_of(&doc, doc.get_dictionary(widget.id)?)?,
+        };
+        return Ok((checked_document(bytes, field, &doc)?, Some(target)));
     }
     ensure!(
         !field.is_empty()
@@ -245,10 +278,9 @@ fn checked_input(
         "use a signature field name of 1–100 ASCII letters, digits, underscores or hyphens"
     );
     crate::identity::check_certificate(signer.certificate_der())?;
-    let doc = lopdf::Document::load_mem(bytes)?;
     for value in doc.objects.values() {
         if let Ok(dict) = value.as_dict()
-            && let Ok(name) = dict.get(b"T").and_then(lopdf::Object::as_str)
+            && let Ok(name) = dict.get_deref(b"T", &doc).and_then(lopdf::Object::as_str)
         {
             let decoded = if name.starts_with(&[0xfe, 0xff]) {
                 String::from_utf16_lossy(
@@ -266,13 +298,12 @@ fn checked_input(
             );
         }
     }
-    checked_document(bytes, field)
+    Ok((checked_document(bytes, field, &doc)?, None))
 }
 /// Whether the document can take another signature.
-fn checked_document(bytes: &[u8], field: &str) -> Result<Vec<SignatureEvidence>> {
-    let doc = lopdf::Document::load_mem(bytes)?;
+fn checked_document(bytes: &[u8], field: &str, doc: &lopdf::Document) -> Result<usize> {
     ensure!(
-        !crate::forms::xfa::present(&doc),
+        !crate::forms::xfa::present(doc),
         crate::forms::xfa::READ_ONLY
     );
     ensure!(
@@ -304,7 +335,7 @@ fn checked_document(bytes: &[u8], field: &str) -> Result<Vec<SignatureEvidence>>
             .all(|s| s.crypto_valid && s.digest_matches && s.byte_range_valid),
         "existing signature failed integrity checks"
     );
-    Ok(before)
+    Ok(before.len())
 }
 
 /// How a visible signature box is composed.
@@ -1060,7 +1091,7 @@ pub async fn sign_custom(
     request: &DesktopSigningRequest,
 ) -> Result<Vec<u8>> {
     use hayro::hayro_interpret::TransformExt;
-    let before = checked_input(bytes, signer, &request.field)?;
+    let (before, existing) = checked_input(bytes, signer, &request.field)?;
     let now = signing_time_now();
     ensure!(
         request.name.len() <= 200 && request.reason.len() <= 1000 && request.location.len() <= 300,
@@ -1113,7 +1144,7 @@ pub async fn sign_custom(
     let output = PdfSigner::new()
         .options(SigningOptions {
             pdf_signing_time: Some(now),
-            existing_field: empty_signature_field(bytes, &request.field),
+            existing_field: existing.map(|target| target.id),
             field_name: request.field.clone(),
             page: request.page as u32,
             digest_algorithm: signer.digest_algorithm(),
@@ -1131,7 +1162,7 @@ pub async fn sign_custom(
     );
     let after = verify(&output, None)?;
     ensure!(
-        after.len() == before.len() + 1
+        after.len() == before + 1
             && after.iter().all(|s| s.crypto_valid
                 && s.digest_matches
                 && s.byte_range_valid

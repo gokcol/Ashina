@@ -9,6 +9,7 @@ param(
     [string]$DisplayName = 'Ashina',
     [string]$PackageVersion,
     [string]$OutputDirectory = 'dist/msix',
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,7 @@ Set-StrictMode -Version Latest
 $repo = Split-Path $PSScriptRoot -Parent
 Push-Location $repo
 try {
+    $Architecture = $Architecture.ToLowerInvariant()
     if ($TestIdentity) {
         if ($IdentityName -or $Publisher -or $PublisherDisplayName) {
             throw 'Do not combine -TestIdentity with Store identity values.'
@@ -63,8 +65,13 @@ try {
     $makeappx = Join-Path $sdk.FullName 'x64/makeappx.exe'
     $makepri = Join-Path $sdk.FullName 'x64/makepri.exe'
     if (-not $SkipBuild) {
-        & (Join-Path $PSScriptRoot 'build-translation-windows.ps1')
-        & (Join-Path $PSScriptRoot 'build-ocr-windows.ps1')
+        $options = @{ Architecture = $Architecture }
+        if ($Architecture -eq 'arm64') {
+            $options.Generator = 'auto'
+            $options.Toolset = 'ClangCL'
+        }
+        & (Join-Path $PSScriptRoot 'build-translation-windows.ps1') @options
+        & (Join-Path $PSScriptRoot 'build-ocr-windows.ps1') -Architecture $Architecture
         & cargo build --locked --release --bin ashina --example msix_assets
         if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed.' }
     }
@@ -76,18 +83,14 @@ try {
         $versionInfo.FileDescription -cne 'Ashina' -or $versionInfo.ProductName -cne 'Ashina') {
         throw 'The Windows executable must carry Ashina file and process metadata.'
     }
-    $reader = [System.IO.BinaryReader]::new([System.IO.File]::OpenRead($exe))
-    try {
-        if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Not a Windows executable.' }
-        $reader.BaseStream.Position = 0x3c
-        $peOffset = $reader.ReadUInt32()
-        $reader.BaseStream.Position = $peOffset
-        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'The MSIX requires an x64 Windows executable.' }
-    } finally { $reader.Dispose() }
+    & (Join-Path $PSScriptRoot 'test-windows-architecture.ps1') -Path $exe -Architecture $Architecture
+    if ($versionInfo.ProductVersion -cne $crateVersion) {
+        throw "The executable version must match the Ashina source version $crateVersion."
+    }
     $out = [System.IO.Path]::GetFullPath($OutputDirectory)
     $null = New-Item -ItemType Directory -Path $out -Force
     $flavor = if ($TestIdentity) { 'TEST-ONLY' } else { 'store' }
-    $name = "Ashina-$PackageVersion-$flavor-x64.msix"
+    $name = "Ashina-$PackageVersion-$flavor-$Architecture.msix"
     $package = Join-Path $out $name
     if (Test-Path $package) { throw "Output already exists: $package. Choose a new folder or version." }
     $work = Join-Path $out ('.work-' + [guid]::NewGuid().ToString('N'))
@@ -96,11 +99,12 @@ try {
     try {
         Copy-Item $exe (Join-Path $layout 'Ashina.exe')
         Copy-Item -Path @('README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md') -Destination $layout
-        & (Join-Path $PSScriptRoot 'copy-translation-runtime.ps1') -DestinationDirectory $layout
-        & (Join-Path $PSScriptRoot 'copy-ocr-runtime.ps1') -DestinationDirectory $layout
+        & (Join-Path $PSScriptRoot 'copy-translation-runtime.ps1') -Architecture $Architecture -DestinationDirectory $layout
+        & (Join-Path $PSScriptRoot 'copy-ocr-runtime.ps1') -Architecture $Architecture -DestinationDirectory $layout
         & $assetsTool (Join-Path $layout 'Assets')
         if ($LASTEXITCODE -ne 0) { throw 'MSIX artwork generation failed.' }
         [xml]$manifest = Get-Content packaging/windows/msix/AppxManifest.xml -Raw
+        $manifest.Package.Identity.SetAttribute('ProcessorArchitecture', $Architecture)
         $manifest.Package.Identity.SetAttribute('Name', $IdentityName)
         $manifest.Package.Identity.SetAttribute('Publisher', $Publisher)
         $manifest.Package.Identity.SetAttribute('Version', $PackageVersion)
@@ -135,7 +139,8 @@ try {
         if ($roundTrip.Package.Applications.Application.Executable -cne 'Ashina.exe') {
             throw 'The package must launch Ashina.exe.'
         }
-        if ($roundTrip.Package.Identity.Name -ne $IdentityName -or $roundTrip.Package.Identity.Publisher -ne $Publisher -or
+        if ($roundTrip.Package.Identity.ProcessorArchitecture -cne $Architecture -or
+            $roundTrip.Package.Identity.Name -ne $IdentityName -or $roundTrip.Package.Identity.Publisher -ne $Publisher -or
             $roundTrip.Package.Identity.Version -ne $PackageVersion) { throw 'Packaged identity does not match the requested identity.' }
         $roundTripVisual = $roundTrip.GetElementsByTagName('VisualElements', 'http://schemas.microsoft.com/appx/manifest/uap/windows10')[0]
         if ($roundTrip.Package.Properties.DisplayName -cne $DisplayName -or
@@ -159,7 +164,7 @@ try {
         [ordered]@{
             identityMode = $(if ($TestIdentity) { 'test-only' } else { 'store' })
             name = $IdentityName; publisher = $Publisher; publisherDisplayName = $PublisherDisplayName
-            displayName = $DisplayName; appVersion = $crateVersion; version = $PackageVersion; architecture = 'x64'
+            displayName = $DisplayName; appVersion = $crateVersion; version = $PackageVersion; architecture = $Architecture
             minimumWindowsVersion = '10.0.19041.0'; sdkVersion = $sdk.Name
             sourceCommit = $commit; sha256 = $digest; signed = $false
             offlineTranslation = 'CTranslate2 CPU'; languageModelsBundled = $false

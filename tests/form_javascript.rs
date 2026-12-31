@@ -77,6 +77,92 @@ fn appearance(bytes: &[u8], id: ObjectId) -> Vec<u8> {
 }
 
 #[test]
+fn invoice_keeps_rate_codes_and_labels_through_restyling_and_recalculation() -> anyhow::Result<()> {
+    // Some PDF producers store field names, option pairs and even the two
+    // strings in a pair in separate indirect objects. The human-readable
+    // label belongs on the widget, the numeric export code in the formula.
+    let (mut doc, ids) = fields(&["Hours", "Rate", "Total"]);
+    let [hours, rate, total] = ids[..] else {
+        unreachable!()
+    };
+    let name = doc.add_object(Object::string_literal("Rate"));
+    let code = doc.add_object(Object::string_literal("125"));
+    let label = doc.add_object(Object::string_literal("Weekend"));
+    let weekend = doc.add_object(Object::Array(vec![code.into(), label.into()]));
+    let choices = doc.add_object(Object::Array(vec![
+        Object::Array(vec![
+            Object::string_literal("75"),
+            Object::string_literal("Weekday"),
+        ]),
+        weekend.into(),
+    ]));
+    let r = doc.get_dictionary_mut(rate)?;
+    r.set("T", name);
+    r.set("FT", "Ch");
+    r.set("Ff", 1 << 17);
+    r.set("Opt", choices);
+    r.set("DV", Object::string_literal("75"));
+    r.set("V", Object::string_literal("75"));
+    r.set(
+        "AA",
+        dictionary! {"F"=>action("event.value = event.value + ' rate';")},
+    );
+    doc.get_dictionary_mut(total)?.set(
+        "AA",
+        dictionary! {
+            "C"=>action("AFSimple_Calculate('PRD', new Array('Hours', 'Rate'));"),
+            "F"=>action("AFNumber_Format(2,0,0,0,'$',true);")
+        },
+    );
+    let original = content::serialize(&mut doc)?;
+    let (filled, report) =
+        form_data::import(&original, b"Rate,Hours\nWeekend,8\n", DataFormat::Csv)?;
+    assert_eq!(report.filled, 2, "{report:?}");
+    assert_eq!(value(&filled, "Rate"), "125");
+    assert_eq!(value(&filled, "Total"), "1000");
+    let mut style = form_design::describe(&filled)?
+        .into_iter()
+        .find(|f| f.id == rate)
+        .unwrap()
+        .properties;
+    assert_eq!(style.options, ["Weekday", "Weekend"]);
+    assert_eq!(style.default_value, "Weekday");
+    style.tooltip = "Applicable hourly rate".into();
+    let restyled = form_design::update(&filled, rate, rate, &style)?;
+    assert_eq!(appearance(&restyled, rate), appearance(&filled, rate));
+    let reopened = Document::load_mem(&restyled)?;
+    assert_eq!(
+        reopened.get_dictionary(rate)?.get(b"Opt")?.as_reference()?,
+        choices
+    );
+
+    style.options.swap(0, 1);
+    let reordered = form_design::update(&restyled, rate, rate, &style)?;
+    let edited = forms::fill(&reordered, hours, "6")?;
+    assert_eq!(value(&edited, "Rate"), "125");
+    assert_eq!(value(&edited, "Total"), "750");
+    let reopened = Document::load_mem(&edited)?;
+    let selected = reopened.get_dictionary(rate)?.get(b"I")?.as_array()?;
+    assert_eq!(selected, &[Object::Integer(0)]);
+    let (flat, _) = form_design::flatten(&edited)?;
+    let pdf = hayro::hayro_syntax::Pdf::new(flat).unwrap();
+    let text = viewer::extract_page(
+        &pdf.pages()[0],
+        &hayro::hayro_interpret::InterpreterCache::new(),
+    )
+    .text;
+    assert!(
+        text.contains("Weekend rate") && text.contains("$750.00"),
+        "{text}"
+    );
+    let (cleared, _) = form_design::clear(&edited)?;
+    assert_eq!(value(&cleared, "Rate"), "75");
+    assert_eq!(value(&cleared, "Total"), "0");
+    assert_eq!(value(&forms::fill(&cleared, hours, "4")?, "Total"), "300");
+    Ok(())
+}
+
+#[test]
 fn ordered_invoice_keeps_raw_values_and_formats_widget_appearances() {
     // Object order is deliberately different from the calculation order.
     let (mut doc, ids) = fields(&["Quantity", "Cost", "Grand", "Tax", "Subtotal"]);

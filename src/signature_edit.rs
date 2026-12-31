@@ -188,8 +188,8 @@ pub struct SignatureField {
 }
 
 /// The field's own name, decoded as the signature verifier reports it.
-fn field_name(dict: &Dictionary) -> String {
-    dict.get(b"T")
+fn field_name(doc: &Document, dict: &Dictionary) -> String {
+    dict.get_deref(b"T", doc)
         .ok()
         .and_then(|t| lopdf::decode_text_string(t).ok())
         .unwrap_or_default()
@@ -279,23 +279,14 @@ pub fn signature_fields(bytes: &[u8]) -> Result<Vec<SignatureField>> {
                             })
                     })
                 });
-            let rect = widget
-                .get(b"Rect")
-                .and_then(Object::as_array)
+            let rect = crate::form_design::rect_of(&doc, widget)
                 .ok()
-                .map(|r| {
-                    r.iter()
-                        .filter_map(|v| v.as_float().ok())
-                        .collect::<Vec<_>>()
-                })
-                .filter(|r| r.len() == 4 && (r[2] - r[0]).abs() > 0.5 && (r[3] - r[1]).abs() > 0.5)
+                .filter(|r| r[2] - r[0] > 0.5 && r[3] - r[1] > 0.5)
                 .zip(page.and_then(|p| geometry.get(p)))
-                .map(|(r, (_, transform))| {
-                    crate::content::displayed_rect([r[0], r[1], r[2], r[3]], *transform)
-                });
+                .map(|(r, (_, transform))| crate::content::displayed_rect(r, *transform));
             SignatureField {
                 id,
-                name: field_name(&field),
+                name: field_name(&doc, &field),
                 caption: crate::form_design::widget_caption(&doc, widget),
                 page,
                 rect,
@@ -311,7 +302,7 @@ fn signature_dictionary<'a>(
 ) -> Result<(ObjectId, Option<ObjectId>, &'a Dictionary)> {
     let mut matches = signature_widgets(doc)
         .into_iter()
-        .filter(|(_, f, _)| field_name(f) == name);
+        .filter(|(_, f, _)| field_name(doc, f) == name);
     let (field_id, _, _) = matches
         .next()
         .with_context(|| format!("Signature field “{name}” not found"))?;
@@ -349,7 +340,7 @@ pub fn signed_revision(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
 /// A signature placed by Ashina owns its widget. Earlier versions can be
 /// recognized by their generated name and by allocating the widget after the
 /// signature object. Signing an existing form uses its earlier widget ID.
-fn placed_widget(field: &Dictionary, field_id: ObjectId, sig_id: ObjectId) -> bool {
+fn placed_widget(doc: &Document, field: &Dictionary, field_id: ObjectId, sig_id: ObjectId) -> bool {
     if field.has(b"Parent") || field.has(b"Kids") {
         return false;
     }
@@ -358,7 +349,7 @@ fn placed_widget(field: &Dictionary, field_id: ObjectId, sig_id: ObjectId) -> bo
         .and_then(Object::as_bool)
         .is_ok_and(|placed| placed)
         || (field_id.0 > sig_id.0
-            && field_name(field)
+            && field_name(doc, field)
                 .strip_prefix("MyPDF_")
                 .is_some_and(|suffix| {
                     suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
@@ -382,7 +373,7 @@ pub fn remove_signature(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
         .map(|(_, _, w)| w)
         .unwrap_or_default();
     let mut next = doc.clone();
-    if placed_widget(doc.get_dictionary(field_id)?, field_id, sig_id) {
+    if placed_widget(&doc, doc.get_dictionary(field_id)?, field_id, sig_id) {
         crate::form_design::detach_field(&mut next, field_id, &widgets)?;
         next.set_object(field_id, Object::Null);
     } else {
@@ -399,18 +390,8 @@ pub fn remove_signature(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
                     .set("AP", dictionary! { "N" => appearance });
                 continue;
             }
-            let size = next
-                .get_dictionary(widget)?
-                .get(b"Rect")
-                .and_then(Object::as_array)
-                .ok()
-                .map(|r| {
-                    r.iter()
-                        .filter_map(|v| v.as_float().ok())
-                        .collect::<Vec<_>>()
-                })
-                .filter(|r| r.len() == 4)
-                .map(|r| ((r[2] - r[0]).abs(), (r[3] - r[1]).abs()))
+            let size = crate::form_design::rect_of(&next, next.get_dictionary(widget)?)
+                .map(|r| (r[2] - r[0], r[3] - r[1]))
                 .unwrap_or((0., 0.));
             let appearance = next.add_object(Stream::new(
                 dictionary! {
@@ -444,7 +425,7 @@ pub fn remove_signature(bytes: &[u8], field: &str) -> Result<Vec<u8>> {
     ensure!(
         signature_widgets(&next)
             .iter()
-            .all(|(_, f, _)| !f.has(b"V") || field_name(f) != field),
+            .all(|(_, f, _)| !f.has(b"V") || field_name(&next, f) != field),
         "The signature is still present"
     );
     append_changes(bytes, &doc, &next)

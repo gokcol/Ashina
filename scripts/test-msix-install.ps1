@@ -1,16 +1,19 @@
 # Disposable Windows runner only. Signs a COPY with a one-day test identity,
 # installs/uninstalls it, and removes the certificate. Never uploads that copy.
 # Run in elevated Windows PowerShell 5.1 (the Appx module's native host).
-param([string]$PackageDirectory = 'dist/msix')
+param(
+    [string]$PackageDirectory = 'dist/msix',
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64'
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $identity = 'MyPDF.PackagingTest'
 if (Get-AppxPackage -Name $identity) { throw 'A packaging-test app already exists; refusing to change it.' }
-$packages = @(Get-ChildItem $PackageDirectory -Filter '*-TEST-ONLY-x64.msix')
+$packages = @(Get-ChildItem $PackageDirectory -Filter "*-TEST-ONLY-$Architecture.msix")
 if ($packages.Count -ne 1) { throw 'Expected exactly one TEST-ONLY MSIX.' }
 $package = $packages[0]
 $info = Get-Content ($package.FullName + '.json') -Raw -Encoding utf8 | ConvertFrom-Json
-if ($info.identityMode -ne 'test-only' -or $info.name -ne $identity -or $info.publisher -ne 'CN=MyPDF Packaging Test') {
+if ($info.architecture -ne $Architecture -or $info.identityMode -ne 'test-only' -or $info.name -ne $identity -or $info.publisher -ne 'CN=MyPDF Packaging Test') {
     throw 'Only the isolated packaging-test identity may be installed by this script.'
 }
 $originalHash = (Get-FileHash $package.FullName -Algorithm SHA256).Hash
@@ -45,6 +48,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Test-copy signature verification failed.' }
     Add-AppxPackage -Path $signed
     $installed = Get-AppxPackage -Name $identity
+    if ($installed -and $installed.Architecture.ToString() -ine $Architecture) {
+        throw 'Installed package has the wrong architecture.'
+    }
     if (-not $installed -or $installed.Version -ne $info.version) { throw 'Installed package/version not found.' }
     $manifest = Get-AppxPackageManifest -Package $installed.PackageFullName
     $app = $manifest.Package.Applications.Application

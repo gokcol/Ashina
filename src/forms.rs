@@ -65,6 +65,7 @@ impl Field {
         match self.widgets.as_slice() {
             [widget]
                 if widget.id == self.id
+                    && self.reason.is_none()
                     && matches!(self.kind, FieldKind::Signature { signed: false }) =>
             {
                 Some(widget)
@@ -82,16 +83,6 @@ fn string(o: &Object) -> String {
             .map(|v| String::from_utf8_lossy(v).into_owned())
             .unwrap_or_default()
     })
-}
-fn rect(d: &lopdf::Dictionary) -> Result<[f32; 4]> {
-    let a = d.get(b"Rect")?.as_array()?;
-    ensure!(a.len() == 4, "Invalid field rectangle");
-    Ok([
-        a[0].as_float()?,
-        a[1].as_float()?,
-        a[2].as_float()?,
-        a[3].as_float()?,
-    ])
 }
 fn normal_states(doc: &Document, id: ObjectId) -> Result<Vec<String>> {
     let d = doc.get_dictionary(id)?;
@@ -144,7 +135,7 @@ pub(crate) fn fields_with_geometry(
             "Form tree is cyclic or exceeds 4096 objects"
         );
         let d = doc.get_dictionary(id)?;
-        let local = d.get(b"T").map(string).unwrap_or_default();
+        let local = d.get_deref(b"T", doc).map(string).unwrap_or_default();
         let name = if prefix.is_empty() {
             local
         } else if local.is_empty() {
@@ -196,20 +187,14 @@ pub(crate) fn fields_with_geometry(
         for &wid in &widget_ids {
             let wd = doc.get_dictionary(wid)?;
             if let Some(&page) = pages.get(&wid) {
-                let r = rect(wd)?;
+                let r = form_design::rect_of(doc, wd)?;
                 // Invisible signatures use a zero-area widget. Keep the field
                 // and its signed state, but never offer a hit target for it.
-                if field_type == Some(b"Sig")
-                    && r.iter().all(|v| v.is_finite())
-                    && r[0] == r[2]
-                    && r[1] == r[3]
-                {
+                if field_type == Some(b"Sig") && r[0] == r[2] && r[1] == r[3] {
                     continue;
                 }
                 ensure!(
-                    r.iter().all(|v| v.is_finite())
-                        && (r[2] - r[0]).abs() >= 1.
-                        && (r[3] - r[1]).abs() >= 1.,
+                    r[2] - r[0] >= 1. && r[3] - r[1] >= 1.,
                     "Invalid field dimensions"
                 );
                 let mk = wd
@@ -268,24 +253,8 @@ pub(crate) fn fields_with_geometry(
                 if flags & (1 << 21) != 0 {
                     reason = Some("Multiple-selection choice fields are read-only".into());
                 }
-                let options = inherited(doc, id, b"Opt")
-                    .and_then(|o| o.as_array().ok().cloned())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|o| {
-                        if let Ok(a) = o.as_array() {
-                            (
-                                a.first().map(string).unwrap_or_default(),
-                                a.get(1).map(string).unwrap_or_default(),
-                            )
-                        } else {
-                            let v = string(o);
-                            (v.clone(), v)
-                        }
-                    })
-                    .collect();
                 FieldKind::Choice {
-                    options,
+                    options: form_design::options_of(doc, id),
                     editable: flags & (1 << 18) != 0,
                 }
             }

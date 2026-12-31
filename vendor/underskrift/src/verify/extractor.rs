@@ -133,7 +133,7 @@ pub fn extract_signatures_from_doc(doc: &Document) -> Result<Vec<ExtractedSignat
         // Get the field name
         // MyPDF patch: names may be UTF-16 text strings.
         let field_name = field
-            .get(b"T")
+            .get_deref(b"T", doc)
             .ok()
             .and_then(|t| lopdf::decode_text_string(t).ok())
             .unwrap_or_default();

@@ -244,10 +244,7 @@ fn formatted_value(f: &Field, values: &Fields<'_>, budget: &mut Budget) -> Resul
         .get(f.name.as_str())
         .context("Formatted field is unavailable")?;
     let display = if let FieldKind::Choice { options, .. } = &f.kind {
-        options
-            .iter()
-            .find(|(key, _)| key == raw)
-            .map_or(raw, |(_, label)| label)
+        crate::form_design::choice_label(options, raw)
     } else {
         raw
     };
