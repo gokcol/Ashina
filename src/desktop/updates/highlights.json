@@ -1,5 +1,13 @@
 [
   {
+    "version": "4.0.8",
+    "changes": [
+      { "section": "New", "text": "Choose Help → Video tutorials to see lessons for the tool you’re using. In Draw, for example, you’ll go straight to drawing tutorials." },
+      { "section": "New", "text": "Open Video tutorials from Home to browse the full library and download practice PDFs. You can also search for Video tutorials in Find a Tool." },
+      { "section": "Improved", "text": "Watch a lesson in your browser while your PDF stays on the same page with your edits intact. Ashina shares only the tutorial topic." }
+    ]
+  },
+  {
     "version": "4.0.7",
     "changes": [
       { "section": "Improved", "text": "Zooming in on scanned pages reuses more image data. Inactive tabs release more memory when they go to sleep." },

@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 4.0.4** · macOS (Apple Silicon, build 344) and Windows (x64 and ARM64) · Microsoft Store (x64, 4.0.4.0)
+**Release 4.0.8** · macOS (Apple silicon, build 350) · Microsoft Store (x64, 4.0.8.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 

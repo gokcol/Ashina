@@ -17,13 +17,11 @@ Read, edit, annotate and sign PDFs on macOS and Windows. Ashina runs on your com
 These notes follow the source on this branch. Check the [latest published release](https://github.com/gokcol/Ashina/releases/latest) for available downloads. Store updates appear after certification.
 
 <!-- desktop-notes:start -->
-### Ashina 4.0.7
+### Ashina 4.0.8
 
-- Zooming in on scanned pages reuses more image data. Inactive tabs release more memory when they go to sleep.
-- Editing existing text preserves more of the original font and spacing, including in rotated text.
-- If another app replaces a temporary file during a save, Ashina leaves that replacement intact.
-- Changing a dropdown’s appearance keeps its selection and the value used in form calculations.
-- Signing an existing request reuses the original signature field and avoids duplicate fields.
+- Choose Help → Video tutorials to see lessons for the tool you’re using. In Draw, for example, you’ll go straight to drawing tutorials.
+- Open Video tutorials from Home to browse the full library and download practice PDFs. You can also search for Video tutorials in Find a Tool.
+- Watch a lesson in your browser while your PDF stays on the same page with your edits intact. Ashina shares only the tutorial topic.
 <!-- desktop-notes:end -->
 
 [Full changelog](changelog.json) · [Release history](https://github.com/gokcol/Ashina/releases) · [Update settings](#app-updates-and-release-notes)
