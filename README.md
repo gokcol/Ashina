@@ -558,7 +558,7 @@ When preparing a desktop version, add its entry to the top of `changelog.json` a
 
 On Mac, open **Help → Help & tutorials** while reading or editing a PDF. The **Ashina** menu contains **About Ashina**, **What’s New**, **Check for Updates…** and **Settings…** (⌘,). The Mac App Store edition offers **Open Mac App Store** for updates. On Windows, find help, release notes, updates and About together under **☰ → Help**.
 
-Choose **Video tutorials** in the Help menu to open the [video library and practice PDFs](https://ashina.gokcol.online/#tutorials) in your browser. You can also press ⌘K on Mac or Ctrl+K on Windows and search for **Video tutorials**. The written guide works offline.
+Choose **Help → Video tutorials** to open lessons for your current task in your browser. In Draw, for example, you’ll see the [drawing tutorials](https://ashina.gokcol.online/#drawing). From Home, the [video library](https://ashina.gokcol.online/#tutorials) opens at Getting started. You can also press ⌘K on Mac or Ctrl+K on Windows and search for **Video tutorials**. The written guide works offline.
 
 Open **What’s New** to read this version’s highlights or expand earlier releases offline. **About Ashina** lets you copy the version and build for support. Where available, **Star on GitHub** or **Rate on Microsoft Store** opens the project or review page. Giving feedback is optional.
 

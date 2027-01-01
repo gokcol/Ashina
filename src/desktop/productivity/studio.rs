@@ -360,6 +360,20 @@ fn export_file(flow: &Flow, kind: ExportKind) -> anyhow::Result<bool> {
 }
 
 impl State {
+    pub(in crate::desktop) fn automation_tutorial(&self) -> Option<&'static str> {
+        if matches!(self.panel, Some(Panel::Automations)) {
+            Some(
+                if self.studio.screen == Screen::Batch || self.studio.batch_log {
+                    "batch"
+                } else {
+                    "automations"
+                },
+            )
+        } else {
+            self.recording().then_some("automations")
+        }
+    }
+
     pub(in crate::desktop) fn shortcuts(&self) -> &[Shortcut] {
         &self.studio.library.catalog.shortcuts
     }

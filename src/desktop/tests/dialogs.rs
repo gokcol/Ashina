@@ -387,12 +387,108 @@ fn footer_cancel() {
     exercise(Dismiss::Cancel);
 }
 
-fn assert_video_link(output: &egui::FullOutput) {
-    assert!(matches!(
-        &output.platform_output.commands[..],
-        [egui::OutputCommand::OpenUrl(url)]
-            if url.new_tab && url.url == "https://ashina.gokcol.online/#tutorials"
-    ));
+fn assert_video_link(output: &egui::FullOutput, topic: &str) {
+    let [egui::OutputCommand::OpenUrl(url)] = &output.platform_output.commands[..] else {
+        panic!("Expected exactly one browser link for {topic}");
+    };
+    assert!(url.new_tab);
+    assert_eq!(url.url, format!("https://ashina.gokcol.online/#{topic}"));
+}
+
+fn check_video_command(app: &mut Viewer, ctx: &egui::Context, topic: &str) {
+    let output = ctx.run(Default::default(), |ctx| app.action("video_tutorials", ctx));
+    assert_video_link(&output, topic);
+    assert!(!app.updates.is_open());
+}
+
+#[test]
+fn video_tutorials_follow_the_current_mode_and_visible_tool() {
+    use editing::{Mode, Tool};
+    let ctx = egui::Context::default();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    app.new_blank(&ctx);
+    until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+    for (mode, topic) in [
+        (Mode::Read, "reading"),
+        (Mode::Edit, "editing"),
+        (Mode::Draw, "drawing"),
+        (Mode::Forms, "forms"),
+        (Mode::Sign, "signatures"),
+        (Mode::Pages, "reading"),
+        (Mode::Convert, "export-share"),
+        (Mode::Annotate, "annotations"),
+    ] {
+        app.editor.mode = mode;
+        check_video_command(&mut app, &ctx, topic);
+        assert!(app.editor.mode == mode);
+    }
+    app.inspector = true;
+    app.editor.library_open = true;
+    check_video_command(&mut app, &ctx, "stamps");
+    assert!(app.editor.library_open);
+    app.inspector = false;
+    check_video_command(&mut app, &ctx, "annotations");
+    app.inspector = true;
+    app.editor.library_open = false;
+    app.editor.tool = Tool::Asset;
+    check_video_command(&mut app, &ctx, "stamps");
+    app.editor.mode = Mode::Draw;
+    app.translation.open = true;
+    check_video_command(&mut app, &ctx, "translate-zen");
+    app.inspector = false;
+    check_video_command(&mut app, &ctx, "drawing");
+    app.translation.open = false;
+    app.ocr_confirm = true;
+    check_video_command(&mut app, &ctx, "pdf-tools");
+    assert!(app.ocr_confirm);
+    app.ocr_confirm = false;
+    app.toggle_zen(&ctx);
+    check_video_command(&mut app, &ctx, "translate-zen");
+    assert!(app.zen.is_some());
+    app.toggle_zen(&ctx);
+    app.home.visible = true;
+    check_video_command(&mut app, &ctx, "tutorials");
+}
+
+#[test]
+fn video_tutorials_for_comparison_and_sharing_preserve_the_active_view() {
+    for sharing in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+        if sharing {
+            app.request_sharing();
+            assert!(app.sharing.is_open());
+            check_video_command(&mut app, &ctx, "export-share");
+            assert!(app.sharing.is_open());
+        } else {
+            app.new_blank(&ctx);
+            until(&mut app, &ctx, |a| a.tabs[1].session.is_some());
+            app.start_compare(
+                comparison::Pick::Tab(app.tabs[0].id),
+                comparison::Pick::Tab(app.tabs[1].id),
+                &ctx,
+            );
+            check_video_command(&mut app, &ctx, "pdf-tools");
+            assert!(app.comparison.is_some());
+        }
+    }
+}
+
+#[test]
+fn video_tutorials_leave_automation_and_batch_dialogs_in_place() {
+    for (command, topic) in [("automations", "automations"), ("batch", "batch")] {
+        let ctx = egui::Context::default();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.action(command, &ctx);
+        settle(&mut app, &ctx, small_screen());
+        assert!(app.productivity.owns_input());
+        check_video_command(&mut app, &ctx, topic);
+        assert!(app.productivity.owns_input());
+        app.action("help", &ctx);
+        assert!(!app.updates.is_open());
+    }
 }
 
 #[test]
@@ -446,9 +542,7 @@ fn information_views_return_to_the_same_page_and_unsaved_selection() {
         assert_eq!(session.annotations.as_slice(), std::slice::from_ref(&note));
     };
     check_document(&app);
-    let output = ctx.run(Default::default(), |ctx| app.action("video_tutorials", ctx));
-    assert_video_link(&output);
-    assert!(!app.updates.is_open());
+    check_video_command(&mut app, &ctx, "annotations");
     check_document(&app);
     for action in ["help", "about", "whats_new"] {
         for native_close in [true, false] {
@@ -483,6 +577,8 @@ fn information_commands_leave_active_tasks_and_microphone_permission_alone() {
     app.new_blank(&ctx);
     until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
     let assert_blocked = |app: &mut Viewer| {
+        let output = ctx.run(Default::default(), |ctx| app.action("video_tutorials", ctx));
+        assert!(output.platform_output.commands.is_empty());
         for action in ["help", "about", "whats_new", "check_updates"] {
             app.action(action, &ctx);
             assert!(!app.updates.is_open(), "{action}");
@@ -529,7 +625,7 @@ fn video_tutorials_open_from_home_by_keyboard() {
         screen,
         key(egui::Key::Enter, egui::Modifiers::NONE),
     );
-    assert_video_link(&output);
+    assert_video_link(&output, "tutorials");
     assert!(app.home.visible && !app.updates.is_open());
     assert!(!app.workbench_owns_shortcuts());
 }
@@ -541,6 +637,7 @@ fn find_a_tool_can_hand_off_keyboard_focus_to_help() {
     let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
     app.new_blank(&ctx);
     until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
+    app.editor.mode = editing::Mode::Draw;
     app.action("tool_search", &ctx);
     let screen = small_screen();
     settle(&mut app, &ctx, screen);
@@ -566,7 +663,10 @@ fn find_a_tool_can_hand_off_keyboard_focus_to_help() {
     let help = settle(&mut app, &ctx, screen);
     let at = button(&help, command::VIDEOS_LABEL).unwrap().center();
     render(&mut app, &ctx, screen, click_event(at, true));
-    assert_video_link(&render(&mut app, &ctx, screen, click_event(at, false)));
+    assert_video_link(
+        &render(&mut app, &ctx, screen, click_event(at, false)),
+        "drawing",
+    );
     assert!(
         app.updates.is_open(),
         "Keep offline Help open behind the browser"

@@ -1085,7 +1085,11 @@ impl Viewer {
             || self.workflow_owns_input()
                 && !matches!(
                     action,
-                    "workflow_settings" | "templates" | "batch" | "sharing_copy"
+                    "workflow_settings"
+                        | "templates"
+                        | "batch"
+                        | "sharing_copy"
+                        | "video_tutorials"
                 )
         {
             match action {

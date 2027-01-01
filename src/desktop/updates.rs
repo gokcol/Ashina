@@ -4,10 +4,11 @@ use mypdf_milestone0::updates::{self as release, Channel, Edition, Report};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-fn open_video_tutorials(ctx: &egui::Context) {
-    ctx.open_url(egui::OpenUrl::new_tab(
-        "https://ashina.gokcol.online/#tutorials",
-    ));
+// Only fixed website fragments leave the app, never PDF paths, selections or script names.
+fn open_video_tutorials(ctx: &egui::Context, topic: &'static str) {
+    ctx.open_url(egui::OpenUrl::new_tab(format!(
+        "https://ashina.gokcol.online/#{topic}"
+    )));
 }
 
 #[cfg(windows)]
@@ -346,13 +347,71 @@ impl State {
 }
 
 impl Viewer {
-    fn information_blocked(&self, ctx: &egui::Context) -> bool {
-        self.workbench_owns_shortcuts()
-            || self.productivity.recording()
+    // A workflow can cover the document entirely, even when launched from Home.
+    // Its native Help menu may open a browser without dismissing the workflow.
+    fn workflow_tutorial(&self) -> Option<&'static str> {
+        if self.sharing.is_open() {
+            Some("export-share")
+        } else if self.editor.collections.is_open() {
+            Some("stamps")
+        } else if self.shrink.is_some()
+            || self.ocr_confirm
+            || self.ocr_result.is_some()
+            || self.compare_chooser.is_some()
+        {
+            Some("pdf-tools")
+        } else {
+            self.productivity.automation_tutorial()
+        }
+    }
+
+    fn video_topic(&self, ctx: &egui::Context) -> &'static str {
+        use editing::{Mode, Tool};
+        if let Some(topic) = self.workflow_tutorial() {
+            return topic;
+        }
+        if self.home.visible || !self.active_document_ready() {
+            return "tutorials";
+        }
+        if self.comparison.is_some() {
+            return "pdf-tools";
+        }
+        if self.zen.is_some() || (self.inspector && self.translation.open && !self.digital_docked())
+        {
+            return "translate-zen";
+        }
+        if self.inspector && self.signature_panel_open() {
+            return "signatures";
+        }
+        match self.editor.mode {
+            Mode::Read | Mode::Pages => "reading",
+            Mode::Edit => "editing",
+            Mode::Annotate => {
+                let stamp_selected = if self.editor.library_open {
+                    self.inspector && !self.touch_settings_active(ctx)
+                } else {
+                    matches!(self.mark_inspector_content(), Some((Icon::Stamp, _)))
+                };
+                if self.editor.tool == Tool::Asset || stamp_selected {
+                    "stamps"
+                } else {
+                    "annotations"
+                }
+            }
+            Mode::Draw => "drawing",
+            Mode::Forms => "forms",
+            Mode::Sign => "signatures",
+            Mode::Convert => "export-share",
+        }
+    }
+
+    fn information_blocked(&self, ctx: &egui::Context, video: bool) -> bool {
+        let workflow_video = video && self.workflow_tutorial().is_some();
+        (!workflow_video && (self.workbench_owns_shortcuts() || self.productivity.recording()))
             || self.editor.voice.recorder.is_some()
             || self.editor.voice.pending_permission
             || self.editor.signature_open
-            || self.editor.library_open
+            || (!video && self.editor.library_open)
             || self.editor.selection_dialog_open()
             || self.digital.busy
             || self.digital.open && !self.digital_docked()
@@ -366,7 +425,7 @@ impl Viewer {
             || self.organizer.busy
             // The palette removes itself before dispatching a result. egui retains
             // its layer until the end of the frame, unlike its visibility flag.
-            || ctx.memory(|m| m.top_modal_layer().is_some_and(|l| l.id != workbench::palette_id()))
+            || (!workflow_video && ctx.memory(|m| m.top_modal_layer().is_some_and(|l| l.id != workbench::palette_id())))
     }
 
     pub(super) fn update_action(&mut self, action: &str, ctx: &egui::Context) -> bool {
@@ -382,13 +441,13 @@ impl Viewer {
             // Do not let a native menu accelerator modify an obscured PDF.
             return open;
         }
-        if !open && self.information_blocked(ctx) {
+        if !open && self.information_blocked(ctx, action == "video_tutorials") {
             return true;
         }
         match action {
             "about" => self.updates.show(View::About),
             "help" => self.updates.show(View::Help),
-            "video_tutorials" => open_video_tutorials(ctx),
+            "video_tutorials" => open_video_tutorials(ctx, self.video_topic(ctx)),
             "whats_new" => self.updates.show(View::Notes),
             _ => self.updates.check(ctx),
         }
@@ -402,7 +461,7 @@ impl Viewer {
             self.request_close(None, ctx);
         }
         let idle = !self.updates.is_open()
-            && !self.information_blocked(ctx)
+            && !self.information_blocked(ctx, false)
             && !self.editor.text_editing
             && self.content.pending_text().is_none()
             && !egui::Popup::is_any_open(ctx)
@@ -423,8 +482,9 @@ impl Viewer {
                     .any(|t| self.document_needs_save(t) || self.table.has_editor(t.id))
                     || self.content.busy
                     || self.organizer.busy);
+            let topic = self.video_topic(ctx);
             self.updates
-                .window_with_store(ctx, unsaved, open_microsoft_store);
+                .window_with_store(ctx, unsaved, topic, open_microsoft_store);
         }
     }
 }

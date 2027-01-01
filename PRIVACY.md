@@ -127,7 +127,7 @@ may receive connection details such as your IP address under their own policies.
 ## External services and information you choose to share
 
 Choosing **Video tutorials** opens the Ashina website in your browser. The link
-contains no document content, file name or file path.
+uses a fixed topic such as Drawing. It contains no document content, file name or file path.
 
 Ashina can open a document's web or email link in your browser or mail application
 after confirmation. That destination's policies then apply. Copying content uses

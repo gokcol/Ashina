@@ -99,6 +99,7 @@ impl State {
         &mut self,
         ctx: &egui::Context,
         unsaved: bool,
+        video_topic: &'static str,
         open_store: impl FnOnce(Option<isize>, &str) -> Result<(), String>,
     ) {
         let Some(view) = self.view else { return };
@@ -116,7 +117,7 @@ impl State {
                 ui::dialog_scroll(ui, "info_body", 460., reserve, |ui| {
                     action = match view {
                         View::About => self.about(ui),
-                        View::Help => help(ui),
+                        View::Help => help(ui, video_topic),
                         View::Notes => {
                             highlights::show(ui, self.edition);
                             self.review(ui)
@@ -527,16 +528,16 @@ fn row(
         .clicked()
 }
 
-fn help(ui: &mut egui::Ui) -> Option<Action> {
+fn help(ui: &mut egui::Ui, video_topic: &'static str) -> Option<Action> {
     if row(
         ui,
         Icon::Play,
         theme::accent(),
         command::VIDEOS_LABEL,
-        "Watch short lessons and download practice PDFs in your browser.",
+        "Open lessons for your current task and download practice PDFs.",
         true,
     ) {
-        open_video_tutorials(ui.ctx());
+        open_video_tutorials(ui.ctx(), video_topic);
     }
     ui.separator();
     let modifier = if cfg!(target_os = "macos") {

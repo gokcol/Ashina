@@ -34,7 +34,7 @@ fn windows_update_buttons_use_the_installed_channel() {
                     ..Default::default()
                 },
                 |ctx| {
-                    state.window_with_store(ctx, false, |owner, uri| {
+                    state.window_with_store(ctx, false, "tutorials", |owner, uri| {
                         assert_eq!(uri, release::STORE_URL);
                         assert_eq!(owner, Some(123));
                         calls += 1;
@@ -89,7 +89,7 @@ fn close_button_dismisses_and_marks_notes_seen() {
                 events,
                 ..Default::default()
             },
-            |ctx| state.window_with_store(ctx, false, open_microsoft_store),
+            |ctx| state.window_with_store(ctx, false, "tutorials", open_microsoft_store),
         )
     };
     for notes in [
@@ -280,7 +280,7 @@ fn notes_and_store_update_controls_work_without_a_document() {
                 screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 900.))),
                 ..Default::default()
             },
-            |ctx| state.window_with_store(ctx, dirty, open_microsoft_store),
+            |ctx| state.window_with_store(ctx, dirty, "tutorials", open_microsoft_store),
         );
         output.platform_output.accesskit_update.unwrap().nodes
     };
@@ -333,7 +333,7 @@ fn card_frame(
             ..Default::default()
         },
         |ctx| {
-            state.window_with_store(ctx, false, |_, uri| {
+            state.window_with_store(ctx, false, "tutorials", |_, uri| {
                 stores.push(uri.to_owned());
                 Ok(())
             });
