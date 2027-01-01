@@ -340,6 +340,7 @@ pub(super) enum Icon {
     Form,
     Shapes,
     Read,
+    Play,
     Translate,
     Pen,
     Sign,
@@ -1129,6 +1130,14 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[[0.5, 0.33], [0.74, 0.33]]);
             box_at([0.26, 0.6], [0.4, 0.74], 0.03);
             line(&[[0.5, 0.67], [0.74, 0.67]]);
+        }
+        Icon::Play => {
+            painter.circle_stroke(rect.center(), rect.width() * 0.43, stroke);
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(0.40, 0.27), p(0.75, 0.50), p(0.40, 0.73)],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Read => {
             line(&[

@@ -454,12 +454,10 @@ pub fn install(ctx: egui::Context) -> (Option<NativeMenu>, mpsc::Receiver<String
         let help = Submenu::with_items(
             "Help",
             true,
-            &[&MenuItem::with_id(
-                "help",
-                command::HELP_LABEL.replace('&', "&&"),
-                true,
-                None,
-            )],
+            &[
+                &MenuItem::with_id("help", command::HELP_LABEL.replace('&', "&&"), true, None),
+                &MenuItem::with_id("video_tutorials", command::VIDEOS_LABEL, true, None),
+            ],
         )?;
         menu.append_items(&[
             &app?, &file?, &edit, &edit_pdf?, &tools, &view?, &sign?, &window?, &help,
@@ -656,6 +654,7 @@ fn native_symbol(id: &str, label: &str) -> &'static str {
         "guides" => "ruler",
         "history" => "clock.arrow.circlepath",
         "help" => "questionmark.circle",
+        "video_tutorials" => "play.circle",
         "whats_new" => "sparkles",
         "about" => "info.circle",
         "check_updates" => "arrow.clockwise",
@@ -727,6 +726,10 @@ mod tests {
             "questionmark.circle"
         );
         assert_eq!(native_symbol("about", "About Ashina"), "info.circle");
+        assert_eq!(
+            native_symbol("video_tutorials", "Video tutorials"),
+            "play.circle"
+        );
         assert_eq!(native_symbol("whats_new", "What’s New"), "sparkles");
         assert_eq!(
             native_symbol("check_updates", "Open Mac App Store"),

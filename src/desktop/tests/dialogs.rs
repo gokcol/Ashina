@@ -387,6 +387,14 @@ fn footer_cancel() {
     exercise(Dismiss::Cancel);
 }
 
+fn assert_video_link(output: &egui::FullOutput) {
+    assert!(matches!(
+        &output.platform_output.commands[..],
+        [egui::OutputCommand::OpenUrl(url)]
+            if url.new_tab && url.url == "https://ashina.gokcol.online/#tutorials"
+    ));
+}
+
 #[test]
 fn information_views_return_to_the_same_page_and_unsaved_selection() {
     use mypdf_milestone0::{
@@ -437,6 +445,10 @@ fn information_views_return_to_the_same_page_and_unsaved_selection() {
         assert_eq!(session.source.as_ref(), bytes.as_slice());
         assert_eq!(session.annotations.as_slice(), std::slice::from_ref(&note));
     };
+    check_document(&app);
+    let output = ctx.run(Default::default(), |ctx| app.action("video_tutorials", ctx));
+    assert_video_link(&output);
+    assert!(!app.updates.is_open());
     check_document(&app);
     for action in ["help", "about", "whats_new"] {
         for native_close in [true, false] {
@@ -490,6 +502,39 @@ fn information_commands_leave_active_tasks_and_microphone_permission_alone() {
 }
 
 #[test]
+fn video_tutorials_open_from_home_by_keyboard() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+    let screen = small_screen();
+    settle(&mut app, &ctx, screen);
+    render(
+        &mut app,
+        &ctx,
+        screen,
+        key(egui::Key::K, egui::Modifiers::COMMAND),
+    );
+    settle(&mut app, &ctx, screen);
+    render(
+        &mut app,
+        &ctx,
+        screen,
+        vec![egui::Event::Text("video tutorials".into())],
+    );
+    let results = settle(&mut app, &ctx, screen);
+    assert!(button(&results, command::VIDEOS_LABEL).is_some());
+    let output = render(
+        &mut app,
+        &ctx,
+        screen,
+        key(egui::Key::Enter, egui::Modifiers::NONE),
+    );
+    assert_video_link(&output);
+    assert!(app.home.visible && !app.updates.is_open());
+    assert!(!app.workbench_owns_shortcuts());
+}
+
+#[test]
 fn find_a_tool_can_hand_off_keyboard_focus_to_help() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
@@ -517,6 +562,14 @@ fn find_a_tool_can_hand_off_keyboard_focus_to_help() {
     assert!(
         app.updates.is_open(),
         "Enter in Find a Tool should open Help"
+    );
+    let help = settle(&mut app, &ctx, screen);
+    let at = button(&help, command::VIDEOS_LABEL).unwrap().center();
+    render(&mut app, &ctx, screen, click_event(at, true));
+    assert_video_link(&render(&mut app, &ctx, screen, click_event(at, false)));
+    assert!(
+        app.updates.is_open(),
+        "Keep offline Help open behind the browser"
     );
     render(
         &mut app,

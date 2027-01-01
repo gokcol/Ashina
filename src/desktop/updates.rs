@@ -4,6 +4,12 @@ use mypdf_milestone0::updates::{self as release, Channel, Edition, Report};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+fn open_video_tutorials(ctx: &egui::Context) {
+    ctx.open_url(egui::OpenUrl::new_tab(
+        "https://ashina.gokcol.online/#tutorials",
+    ));
+}
+
 #[cfg(windows)]
 fn open_microsoft_store(owner: Option<isize>, destination: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
@@ -365,7 +371,10 @@ impl Viewer {
 
     pub(super) fn update_action(&mut self, action: &str, ctx: &egui::Context) -> bool {
         let open = self.updates.is_open();
-        if !matches!(action, "about" | "help" | "whats_new" | "check_updates") {
+        if !matches!(
+            action,
+            "about" | "help" | "video_tutorials" | "whats_new" | "check_updates"
+        ) {
             if open && matches!(action, "close" | "quit" | "settings") {
                 self.updates.view = None;
                 return action == "close";
@@ -379,6 +388,7 @@ impl Viewer {
         match action {
             "about" => self.updates.show(View::About),
             "help" => self.updates.show(View::Help),
+            "video_tutorials" => open_video_tutorials(ctx),
             "whats_new" => self.updates.show(View::Notes),
             _ => self.updates.check(ctx),
         }

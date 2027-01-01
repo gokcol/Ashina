@@ -528,6 +528,17 @@ fn row(
 }
 
 fn help(ui: &mut egui::Ui) -> Option<Action> {
+    if row(
+        ui,
+        Icon::Play,
+        theme::accent(),
+        command::VIDEOS_LABEL,
+        "Watch short lessons and download practice PDFs in your browser.",
+        true,
+    ) {
+        open_video_tutorials(ui.ctx());
+    }
+    ui.separator();
     let modifier = if cfg!(target_os = "macos") {
         "⌘"
     } else {

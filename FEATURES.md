@@ -206,7 +206,8 @@ Open **Tools → Automations** and choose a script by name to preview a copy of 
 - Distinct selected modes and tools, contextual settings icons and configurable interface density.
 - Reusable text/artwork styles, keyboard shortcuts and Find a Tool.
 - Save, Save As, Undo, Redo and document history where supported. Ashina verifies temporary output before replacing files and checks each autosave before replacing the previous recovery copy.
-- Open **Help & tutorials** while working on a PDF. Read **What’s New** offline and copy version and build details from **About**.
+- Choose **Help → Video tutorials** to open the [video library and practice PDFs](https://ashina.gokcol.online/#tutorials) in your browser. **Help & tutorials** keeps the written guide available offline.
+- Read **What’s New** offline and copy version and build details from **About**.
 - Optional automatic checks run at most once a day. A dismissible badge indicates a new update. Direct downloads use GitHub, and Store copies use their own Store. You choose when to start an update in Ashina.
 - Local document processing and libraries. Optional translation features and external conversion have their own platform/service requirements.
 

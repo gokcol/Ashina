@@ -60,6 +60,7 @@ pub(super) fn allows_command(action: &str) -> bool {
         action,
         "about"
             | "help"
+            | "video_tutorials"
             | "whats_new"
             | "check_updates"
             | "settings"

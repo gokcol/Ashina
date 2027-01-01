@@ -195,6 +195,7 @@ const MENUS: &[(&str, &[Entry])] = &[
         "Help",
         &[
             C("help", command::HELP_LABEL),
+            C("video_tutorials", command::VIDEOS_LABEL),
             C("whats_new", command::WHATS_NEW_LABEL),
             C("check_updates", command::UPDATE_LABEL),
             S,
@@ -241,6 +242,7 @@ fn enabled(id: &str, document: bool, saving: bool) -> bool {
                 | "workspace"
                 | "settings"
                 | "help"
+                | "video_tutorials"
                 | "whats_new"
                 | "check_updates"
                 | "quit"
@@ -527,6 +529,7 @@ mod tests {
             help,
             [
                 C("help", "Help & tutorials"),
+                C("video_tutorials", "Video tutorials"),
                 C("whats_new", "What’s New"),
                 C("check_updates", command::UPDATE_LABEL),
                 S,
@@ -556,6 +559,11 @@ mod tests {
 
     #[test]
     fn alt_h_reaches_tutorials_from_the_compact_menu_with_a_document_open() {
+        check_help_item(command::HELP_LABEL, "help");
+        check_help_item(command::VIDEOS_LABEL, "video_tutorials");
+    }
+
+    fn check_help_item(label: &str, expected: &str) {
         use super::super::tests::{click_event, test_button_center};
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -584,11 +592,11 @@ mod tests {
             modifiers: egui::Modifiers::ALT,
         }]);
         frame(vec![]);
-        let at = test_button_center(&frame(vec![]).0, command::HELP_LABEL);
+        let at = test_button_center(&frame(vec![]).0, label);
         frame(click_event(at, true));
         assert!(matches!(
             frame(click_event(at, false)).1,
-            Some(recent_menu::Action::Command("help"))
+            Some(recent_menu::Action::Command(id)) if id == expected
         ));
     }
 

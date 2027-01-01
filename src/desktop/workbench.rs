@@ -482,6 +482,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("Zen mode", "zen", "fullscreen reading"),
     (command::HELP_LABEL, "help", "guide support how to"),
     (
+        command::VIDEOS_LABEL,
+        "video_tutorials",
+        "watch videos movies lessons online help",
+    ),
+    (
         command::WHATS_NEW_LABEL,
         "whats_new",
         "what's new whats new release notes changelog",
@@ -1472,8 +1477,8 @@ impl Viewer {
         match command {
             "new" | "open" | "insert_files" | "guides" | "recovery" | "workspace"
             | "reopen_closed" | "settings" | "workflow_settings" | "batch" | "templates"
-            | "automations" | "scripts" | "script_editor" | "help" | "whats_new"
-            | "check_updates" | "about" => true,
+            | "automations" | "scripts" | "script_editor" | "help" | "video_tutorials"
+            | "whats_new" | "check_updates" | "about" => true,
             "record_workflow" if self.productivity.recording() => true,
             "sign_manage" => !self.digital.busy,
             "save_all" => {
@@ -2426,6 +2431,8 @@ mod tests {
             ("merge", "merge_files"),
             ("help", "help"),
             ("tutorials", "help"),
+            ("video tutorials", "video_tutorials"),
+            ("movies", "video_tutorials"),
             ("what's new", "whats_new"),
             ("whats new", "whats_new"),
             ("check for updates", "check_updates"),
@@ -2490,7 +2497,14 @@ mod tests {
         ] {
             assert!(!app.palette_enabled(command));
         }
-        for command in ["open", "help", "whats_new", "check_updates", "about"] {
+        for command in [
+            "open",
+            "help",
+            "video_tutorials",
+            "whats_new",
+            "check_updates",
+            "about",
+        ] {
             assert!(app.palette_enabled(command));
         }
         search_and_press_return(&mut app, &ctx, "review comments");

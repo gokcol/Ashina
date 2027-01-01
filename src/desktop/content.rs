@@ -10471,6 +10471,9 @@ mod tests {
         for _ in 0..4 {
             render(&mut app, vec![]);
         }
+        app.action("video_tutorials", &ctx);
+        render(&mut app, vec![]);
+        assert!(!app.updates.is_open());
         for action in ["help", "about", "whats_new"] {
             app.action(action, &ctx);
             for _ in 0..4 {

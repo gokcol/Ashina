@@ -4,6 +4,7 @@ use eframe::egui;
 use mypdf_milestone0::updates::Edition;
 
 pub(super) const HELP_LABEL: &str = "Help & tutorials";
+pub(super) const VIDEOS_LABEL: &str = "Video tutorials";
 pub(super) const WHATS_NEW_LABEL: &str = "What’s New";
 pub(super) const ABOUT_LABEL: &str = "About Ashina";
 // Menus and the command palette use static labels. Only the Mac App Store
@@ -130,6 +131,7 @@ pub(super) fn icon(id: &str) -> Icon {
         "close" | "quit" => Icon::Close,
         "document_health" => Icon::Check,
         "help" => Icon::Read,
+        "video_tutorials" => Icon::Play,
         "whats_new" => Icon::Sparkle,
         "about" | "document_properties" => Icon::Info,
         "check_updates" => Icon::Reload,
