@@ -5,18 +5,21 @@ use std::time::{Duration, Instant};
 pub(in crate::desktop) mod load_pdf;
 
 fn timings(label: &str, mut sample: impl FnMut(usize)) {
-    let mut times = Vec::new();
-    for i in 0..200 {
+    // Five complete 200-event cycles. Keep every observation, including
+    // stalls, so one short scheduling burst has less leverage on the p95.
+    const EVENTS: usize = 1_000;
+    let mut times = Vec::with_capacity(EVENTS);
+    for i in 0..EVENTS {
         let start = Instant::now();
         sample(i);
         times.push(start.elapsed().as_micros());
     }
     times.sort_unstable();
     println!(
-        "{label} samples=200 p50_us={} p95_us={} max_us={} over_100ms={}",
-        times[99],
-        times[189],
-        times[199],
+        "{label} samples={EVENTS} p50_us={} p95_us={} max_us={} over_100ms={}",
+        times[EVENTS / 2 - 1],
+        times[EVENTS * 95 / 100 - 1],
+        times[EVENTS - 1],
         times.iter().filter(|&&us| us > 100_000).count()
     );
 }
@@ -63,6 +66,24 @@ fn editor_responsiveness() {
         std::env::consts::ARCH,
         start.elapsed().as_millis()
     );
+    // Session readiness remains a cold measurement. Finish the font scan
+    // and drain the bounded worker queues before timing warm interactions.
+    mypdf_milestone0::render_fonts::warm_up();
+    while app.tabs.iter().any(|tab| !tab.index_done) {
+        app.events(&ctx);
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "{:?}",
+            app.status
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        app.tabs
+            .iter()
+            .all(|tab| tab.indexed == 120 && !tab.search_limited)
+    );
+    println!("editor_indexed_ms={}", start.elapsed().as_millis());
     let page = Rect::from_min_size(pos2(20., 20.), vec2(400., 500.));
     let frame = |app: &mut Viewer, events| {
         let output = ctx.run(
@@ -87,7 +108,7 @@ fn editor_responsiveness() {
                 });
             },
         );
-        let _ = ctx.tessellate(output.shapes, output.pixels_per_point);
+        std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
         app.trim_cache();
     };
     let click = |pos, pressed| egui::Event::PointerButton {
@@ -268,6 +289,7 @@ fn desktop_navigation() {
             .contains("1000")
     );
     println!("indexed_ms={}", start.elapsed().as_millis());
+    mypdf_milestone0::render_fonts::warm_up();
     for i in (0..8).rev() {
         app.active = i;
         app.tabs[i].set_zoom(Zoom::Scale(1.));
@@ -276,15 +298,31 @@ fn desktop_navigation() {
         assert!(!app.tabs[i].rasters.is_empty());
     }
     let layout = app.tabs[0].document_layout.clone().unwrap();
-    let begin = Instant::now();
-    let mut sum = 0usize;
-    for i in 0..10_000 {
-        let page = (i * 137) % 1000;
-        let view = std::hint::black_box(layout.rects[page]);
-        sum += layout.visible_page(view, 0, reading::PageLayout::Continuous);
+    // A single batch can take just 30 microseconds. Check every batch,
+    // including the warm-up, then use the median to limit preemption noise.
+    let lookups = || {
+        let begin = Instant::now();
+        let mut sum = 0usize;
+        for i in 0..10_000 {
+            let page = (i * 137) % 1000;
+            let view = std::hint::black_box(layout.rects[page]);
+            sum += layout.visible_page(view, 0, reading::PageLayout::Continuous);
+        }
+        let elapsed = begin.elapsed();
+        assert_eq!(sum, 4_995_000);
+        elapsed
+    };
+    lookups();
+    let mut batches = [Duration::ZERO; 31];
+    for time in &mut batches {
+        *time = lookups();
     }
-    assert_eq!(sum, 4_995_000);
-    println!("viewport_10k_us={}", begin.elapsed().as_micros());
+    batches.sort_unstable();
+    println!(
+        "viewport_10k_us={} batches={}",
+        batches[batches.len() / 2].as_micros(),
+        batches.len()
+    );
     timings("warm_scroll", |i| {
         app.tabs[0].jump = Some((500, Some((i % 40) as f32)));
         frame(&mut app);

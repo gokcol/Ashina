@@ -173,15 +173,29 @@ class BenchmarkTests(unittest.TestCase):
                     perf.window_pairs(programs, 1, graphics="combined")
 
     def test_parse_full_sample_only(self):
-        output = ("indexed_ms=209\nviewport_10k_us=117\n"
-                  "warm_scroll samples=200 p50_us=28 p95_us=86 max_us=119\n"
-                  "switch_tab samples=200 p50_us=30 p95_us=64 max_us=170\n" + OK)
+        output = ("indexed_ms=209\nviewport_10k_us=117 batches=31\n"
+                  "warm_scroll samples=1000 p50_us=28 p95_us=86 max_us=119\n"
+                  "switch_tab samples=1000 p50_us=30 p95_us=64 max_us=170\n" + OK)
         self.assertEqual(perf.parse("desktop_navigation", output), dict(
             indexed_ms=209, viewport_10k_us=117, scroll_p95_us=86, switch_p95_us=64))
-        for bad in (output.replace(OK, ""), output.replace("samples=200", "samples=20"),
+        for bad in (output.replace(OK, ""), output.replace("samples=1000", "samples=200"),
+                    output.replace(" batches=31", ""), output.replace("batches=31", "batches=310"),
                     output + output, output + "\nindexed_ms=123"):
             with self.assertRaises(ValueError):
                 perf.parse("desktop_navigation", bad)
+
+    def test_cold_open_and_warm_edit_timings_are_distinct(self):
+        output = ("documents=8 pages_per_doc=120 ready_ms=20\neditor_indexed_ms=71\n"
+                  "type/backspace samples=1000 p50_us=15 p95_us=21 max_us=47\n"
+                  "drag samples=1000 p50_us=9 p95_us=13 max_us=76\ncommit_ms=6\n" + OK)
+        self.assertEqual(perf.parse("editor_responsiveness", output), dict(
+            ready_ms=20, editor_indexed_ms=71, typing_p95_us=21, drag_p95_us=13, commit_ms=6))
+        for bad in (output.replace("editor_indexed_ms=71", ""),
+                    output.replace("indexed_ms=71", "indexed_ms=14"),
+                    output.replace("drag samples=1000", "drag samples=200"),
+                    output.replace("type/backspace samples=1000", "type/backspace samples=999")):
+            with self.assertRaises(ValueError):
+                perf.parse("editor_responsiveness", bad)
 
     def test_automation_uses_five_complete_runs(self):
         rows = [f"pages=300 input=4321 output=6789 elapsed_ms={v}\n"
@@ -210,6 +224,13 @@ class BenchmarkTests(unittest.TestCase):
                                ([111, 111, 111, 100, 100], "review"),
                                ([111, 111, 111, 111, 100], "regression")):
             self.assertEqual(perf.compare(pairs(values))["drag_p95_us"]["status"], status)
+        for slow, verdict in ((11, "review"), (12, "regression")):
+            data = pairs([111] * slow + [100] * (15 - slow))
+            for pair in data:
+                pair["candidate"]["editor_indexed_ms"] = pair["candidate"]["drag_p95_us"]
+            summary = perf.compare(data)
+            for metric in ("drag_p95_us", "editor_indexed_ms"):
+                self.assertEqual(summary[metric]["status"], verdict)
 
     def test_bad_or_unpaired_samples_fail(self):
         incomplete = pairs([100] * 5)
@@ -224,6 +245,13 @@ class BenchmarkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
             path = Path(tmp) / "result.json"
             data = pairs([120] * 7)
+            legacy = pairs([120] * 7)
+            for pair in legacy:
+                for metrics in pair.values():
+                    del metrics["editor_indexed_ms"]
+            self.assertEqual(perf.compare(legacy)["drag_p95_us"]["status"], "regression")
+            with self.assertRaises(ValueError):
+                perf.report(path, {}, {}, legacy)
             self.assertEqual(perf.report(path, {}, {}, data), 1)
             with self.assertRaises(FileExistsError):
                 perf.report(path, {}, {}, pairs([99] * 7))

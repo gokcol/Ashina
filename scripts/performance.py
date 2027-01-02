@@ -17,15 +17,16 @@ from pathlib import Path
 CASES = {
     "editor_responsiveness": {
         "ready_ms": r"documents=8 pages_per_doc=120 ready_ms=(\d+)",
-        "typing_p95_us": r"type/backspace samples=200 p50_us=\d+ p95_us=(\d+)",
-        "drag_p95_us": r"drag samples=200 p50_us=\d+ p95_us=(\d+)",
+        "editor_indexed_ms": r"editor_indexed_ms=(\d+)",
+        "typing_p95_us": r"type/backspace samples=1000 p50_us=\d+ p95_us=(\d+)",
+        "drag_p95_us": r"drag samples=1000 p50_us=\d+ p95_us=(\d+)",
         "commit_ms": r"commit_ms=(\d+)",
     },
     "desktop_navigation": {
         "indexed_ms": r"indexed_ms=(\d+)",
-        "viewport_10k_us": r"viewport_10k_us=(\d+)",
-        "scroll_p95_us": r"warm_scroll samples=200 p50_us=\d+ p95_us=(\d+)",
-        "switch_p95_us": r"switch_tab samples=200 p50_us=\d+ p95_us=(\d+)",
+        "viewport_10k_us": r"viewport_10k_us=(\d+) batches=31\b",
+        "scroll_p95_us": r"warm_scroll samples=1000 p50_us=\d+ p95_us=(\d+)",
+        "switch_p95_us": r"switch_tab samples=1000 p50_us=\d+ p95_us=(\d+)",
     },
     "large_automation_report": {"automation_ms": r"pages=300 .*?elapsed_ms=(\d+)"},
 }
@@ -44,6 +45,8 @@ def parse(case, output):
         if len(values) != (5 if name == "automation_ms" else 1):
             raise ValueError(f"Missing or unexpected samples for {name}")
         metrics[name] = statistics.median(values)
+    if case == "editor_responsiveness" and metrics["editor_indexed_ms"] < metrics["ready_ms"]:
+        raise ValueError("Editor indexing completed before the sessions were ready")
     return metrics
 
 
@@ -227,6 +230,9 @@ def compare(pairs, *, workload="cpu"):
         expected = SCAN_FIELDS
     elif workload == "cpu":
         expected = {key for group in CASES.values() for key in group}
+        # Historical JSON predates the separate editor indexing timer.
+        # parse() requires it on every new run. Compare all fields present.
+        expected.discard("editor_indexed_ms")
     else:
         raise ValueError(f"Unknown workload {workload}")
     if not expected <= fields or any(d.keys() != fields for pair in pairs for d in pair.values()):
@@ -250,6 +256,8 @@ def compare(pairs, *, workload="cpu"):
 
 def report(output, host, revisions, pairs, *, workload="cpu"):
     summary = compare(pairs, workload=workload)
+    if workload == "cpu" and "editor_indexed_ms" not in summary:
+        raise ValueError("New CPU reports require editor indexing times")
     with output.open("x", encoding="utf-8") as f:
         json.dump(dict(schema=1, workload=workload,
                        host=host, revisions=revisions, samples=pairs,

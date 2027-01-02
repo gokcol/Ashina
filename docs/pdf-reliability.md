@@ -72,10 +72,12 @@ cargo run --release --locked --example history_memory_stress -- --cycles 18 --ho
 ```
 
 - **Automations** runs five passes over a 300-page report with a shared 4096 × 4096 grayscale scan. Each pass numbers the pages, applies a watermark, sets the author and rotates two pages. Elapsed time excludes fixture generation and output validation.
-- **Editor** opens eight 120-page documents with separate 2048 × 2048 scans. Time to readiness includes generating those documents. Each run measures 200 alternating text insertions and backspaces, then 200 drag events. The test checks the edited text and final coordinates after commit. The per-frame times include input handling, layout, tessellation and cache trimming. They exclude native event delivery, GPU presentation and the VM display.
-- **Navigation** indexes a 1,000-page PDF and seven smaller documents. It measures view lookup separately from scrolling and switching between warm tabs.
+- **Editor** opens eight 120-page documents with separate 2048 × 2048 scans. Both timers start before document generation. `ready_ms` ends when all sessions are available. `editor_indexed_ms` also includes waiting for the font catalogue and all 960 pages to finish indexing. The test then measures 1,000 alternating insertions and backspaces followed by 1,000 drag events and checks the committed text and final coordinates. The per-frame times include input handling, layout, tessellation and cache trimming. They exclude native event delivery, GPU presentation and the VM display.
+- **Navigation** indexes a 1,000-page PDF and seven smaller documents. Each run warms up page lookup, then reports the median time for 31 batches of 10,000 lookups, checking the result of each batch. Scrolling and switching between warm tabs each use 1,000 events.
 - **Session lifetime** opens, edits and closes 200 PDFs in groups of eight and waits for the workers to release all tracked source buffers.
 - **History** cycles image updates and checks the retained history budget, undo, redo and release of the source buffer after closing.
+
+The [GitHub comparison](../.github/workflows/performance.yml) uses the same benchmark code on both revisions. After one warm-up pair it alternates the order for 15 measured pairs. A median slowdown above 10% triggers review and fails the job if at least 12 of the 15 pairs also exceed 10%. Inspect the raw pairs before attributing a change to the application. Reproduce with `python3 -B scripts/performance.py previous . results.json --pairs 15` after [matching the test sources](reliability-3.6.4.md#reproduce-locally).
 
 For Mac process memory, run `/usr/bin/time -l` on the compiled test executable with the same filter and test arguments. Running it on Cargo would include compilation. Use the same target, fixture, number of passes and profile when comparing revisions. Report medians from repeated alternating runs and separate native and emulated Windows results.
 

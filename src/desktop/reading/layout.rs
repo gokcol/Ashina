@@ -217,7 +217,9 @@ impl Layout {
 
     /// Narrow a long strip by its monotone leading edges. Facing pages share
     /// a top but not necessarily a height, so retain the entire preceding row.
-    #[inline]
+    // Keep the iterator in its caller. An out-of-line return spills its
+    // state to the stack even for a single visible page on Apple silicon.
+    #[inline(always)]
     pub(in crate::desktop) fn intersecting(
         &self,
         view: Rect,
