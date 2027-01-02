@@ -341,6 +341,103 @@ fn touch_tools_preview() {
 }
 
 #[test]
+fn manage_form_menu_respects_permissions_and_confirms_changes() {
+    use super::tests::{click_event, tap, test_button_center};
+    for (size, touch) in [(vec2(1024., 720.), false), (vec2(720., 520.), true)] {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        if touch {
+            touch_tools::preview(&ctx);
+        }
+        app.new_blank(&ctx);
+        app.editor.mode = editing::Mode::Forms;
+        let mut preview = Preview {
+            size: Some(size),
+            ..Default::default()
+        };
+        let wait = |preview: &mut Preview, app: &mut Viewer| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while app.fresh_inspection().is_none() {
+                preview.capture(app, &ctx);
+                assert!(std::time::Instant::now() < deadline, "{:?}", app.status);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            preview.settle(app, &ctx);
+        };
+        let check = |output: &egui::FullOutput, name: &str, enabled: bool| {
+            let nodes = &output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes;
+            let (_, node) = nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(name))
+                .unwrap_or_else(|| panic!("Missing {name}"));
+            assert_eq!(!node.is_disabled(), enabled, "{name}");
+            let r = node.bounds().unwrap();
+            assert!(
+                r.x0 >= 0. && r.x1 <= size.x as f64 && r.y0 >= 0. && r.y1 <= size.y as f64,
+                "{name} clipped at {size:?}: {r:?}"
+            );
+        };
+        let choose = |preview: &mut Preview, app: &mut Viewer, name: &str| {
+            let at = test_button_center(&preview.capture(app, &ctx), name);
+            if touch {
+                tap(at, |events| {
+                    preview.capture_with(app, &ctx, events);
+                });
+            } else {
+                for pressed in [true, false] {
+                    preview.capture_with(app, &ctx, click_event(at, pressed));
+                }
+            }
+            preview.settle(app, &ctx);
+        };
+        wait(&mut preview, &mut app);
+        check(&preview.capture(&mut app, &ctx), "Manage form", false);
+        app.preview_form();
+        wait(&mut preview, &mut app);
+        let revision = app.tabs[0].session.as_ref().unwrap().revision();
+        for editable in [true, false] {
+            app.tabs[0].session.as_mut().unwrap().editable = editable;
+            preview.settle(&mut app, &ctx);
+            choose(&mut preview, &mut app, "Manage form");
+            let output = preview.capture(&mut app, &ctx);
+            check(&output, "Export data…", true);
+            for label in [
+                "Tab order by rows",
+                "Tab order by columns",
+                "Show tab order numbers",
+                "Import data…",
+                "Clear form…",
+                "Flatten fields…",
+            ] {
+                check(&output, label, editable);
+            }
+            if editable {
+                if let Some(dir) = std::env::var_os("ASHINA_FORM_PREVIEW_DIR") {
+                    let file = PathBuf::from(dir).join(format!("manage-{}.png", size.x));
+                    preview.save(&ctx, output, &file);
+                }
+                choose(&mut preview, &mut app, "Show tab order numbers");
+                assert!(app.forms.show_order);
+                for (action, confirm) in [("Clear form…", "Clear"), ("Flatten fields…", "Flatten")]
+                {
+                    choose(&mut preview, &mut app, "Manage form");
+                    choose(&mut preview, &mut app, action);
+                    check(&preview.capture(&mut app, &ctx), confirm, true);
+                    choose(&mut preview, &mut app, "Cancel");
+                    assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), revision);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn settings_title_close_stays_clickable_in_the_full_app() {
     use super::tests::{click_event, tap};
     for (size, touch, panel) in [

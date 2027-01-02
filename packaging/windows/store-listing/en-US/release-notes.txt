@@ -1,5 +1,7 @@
-Ashina 4.0.8
+Ashina 4.0.9
 
-• Choose Help → Video tutorials to see lessons for the tool you’re using. In Draw, for example, you’ll go straight to drawing tutorials.
-• Open Video tutorials from Home to browse the full library and download practice PDFs. You can also search for Video tutorials in Find a Tool.
-• Watch a lesson in your browser while your PDF stays on the same page with your edits intact. Ashina shares only the tutorial topic.
+• Choose Edit → Insert → Link, then click a word or drag across an area to link it to a website, an email address or another page in the PDF.
+• The Edit toolbar now groups Text, Table, Image, Link, Header & Footer and Watermark under Insert. Redact stays beside it.
+• Open Forms → Fields to add a text field, check box, radio button, dropdown, list box or button. Image, date and signature fields stay on the toolbar.
+• Use Forms → Manage form to set the tab order, import or export form data, clear values or flatten fields. Each group of actions has its own section.
+• Restored missing tooltips for Edit → Insert → Text, Annotate → Highlight and Annotate → Pen.

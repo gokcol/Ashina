@@ -2,7 +2,7 @@
 
 The Microsoft Store edition uses the name **Ashina PDF Editor**. Earlier names include **MyPDF** and **SkyPDF**. Existing documents, settings and review exchange files remain compatible.
 
-**Release 4.0.8** · macOS (Apple silicon, build 350) · Microsoft Store (x64, 4.0.8.0)
+**Release 4.0.9** · macOS (Apple silicon, build 352) · Microsoft Store (x64, 4.0.9.0)
 
 Ashina is a native desktop PDF editor for local documents. Its main workspaces are **Read, Annotate, Edit, Draw, Forms, Sign, Pages and Export**. Contextual controls appear in the right panel; tool variations share compact menus that open on hover, click or tap.
 
@@ -134,12 +134,13 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 - Choose **Forms → Fields** for text fields, check boxes, radio buttons, dropdowns, list boxes and buttons. Add image, date and signature fields directly from the toolbar.
 - Move, resize and style fields; configure names, tooltips, requirements, choices and defaults.
-- Fill forms, clear values and flatten supported form fields.
+- Fill forms and use **Forms → Manage form** for tab order, data exchange and changes to the whole form.
+  - Arrange tab order by rows or columns and show field-order numbers.
+  - Import or export form values as FDF, XFDF or CSV.
+  - Choose **Clear** to restore default values or **Flatten** to make values part of the page. Both ask for confirmation.
 - Apply [sandboxed JavaScript field rules](docs/form-javascript.md) for calculations, validation and number, currency, percentage, date and standard US digit formatting. Undo an input and its calculated results together.
 - Detect likely fields in paper-style forms.
 - Reusable layouts for tables, labeled fields, checklists, choice groups and signature blocks.
-- Arrange tab order by rows or columns and show field-order numbers.
-- Import/export form values as FDF, XFDF or CSV.
 - Store personal details locally and review suggested field matches before filling.
 
 ## Sign and protect

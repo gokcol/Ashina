@@ -17,11 +17,13 @@ Read, edit, annotate and sign PDFs on macOS and Windows. Ashina runs on your com
 These notes follow the source on this branch. Check the [latest published release](https://github.com/gokcol/Ashina/releases/latest) for available downloads. Store updates appear after certification.
 
 <!-- desktop-notes:start -->
-### Ashina 4.0.8
+### Ashina 4.0.9
 
-- Choose Help → Video tutorials to see lessons for the tool you’re using. In Draw, for example, you’ll go straight to drawing tutorials.
-- Open Video tutorials from Home to browse the full library and download practice PDFs. You can also search for Video tutorials in Find a Tool.
-- Watch a lesson in your browser while your PDF stays on the same page with your edits intact. Ashina shares only the tutorial topic.
+- Choose Edit → Insert → Link, then click a word or drag across an area to link it to a website, an email address or another page in the PDF.
+- The Edit toolbar now groups Text, Table, Image, Link, Header & Footer and Watermark under Insert. Redact stays beside it.
+- Open Forms → Fields to add a text field, check box, radio button, dropdown, list box or button. Image, date and signature fields stay on the toolbar.
+- Use Forms → Manage form to set the tab order, import or export form data, clear values or flatten fields. Each group of actions has its own section.
+- Restored missing tooltips for Edit → Insert → Text, Annotate → Highlight and Annotate → Pen.
 <!-- desktop-notes:end -->
 
 [Full changelog](changelog.json) · [Release history](https://github.com/gokcol/Ashina/releases) · [Update settings](#app-updates-and-release-notes)
@@ -409,10 +411,11 @@ In **Edit**, drag inside a text box to move it, or hold **Shift** while dragging
 - **Properties:** name, tooltip, required and read-only; for text, several lines, a character limit and default text; for dates, the format (*dd.mm.yyyy*, *mm/dd/yyyy*, *yyyy-mm-dd*, *d mmmm yyyy*, …); for check boxes and radio buttons, the export value, default state and mark (check, cross, circle or square); for dropdowns and list boxes, the choices, their order, a default and whether people may type their own value; for buttons, the caption and what clicking does (clear the form, print, or open a web page). Text size, alignment, text, border and fill colors complete the look. **Apply changes** applies them together.
 - **Layouts** places whole structures at once: choose one, adjust it in a small dialog with a live picture, then drag its area on the page (or click for the standard size). A **Table** has columns with a title, a kind (text, number, check box, date, or dropdown with its choices) and a relative width, any number of rows, an optional header row and grid lines; each cell is a field named after its column and row (*Item 1*, *Quantity 1*, …). **Labeled fields** puts a label and a field on each line (a label with *date* gets a date field, *signature* a signature field). **Checklist** puts a check box before each item, **Choice group** a question with radio-button answers side by side or one below another, and **Signature block** a name, date and signature field for each signer. Lines and labels become part of the page; the fields work like any other, and one Undo removes the whole layout.
 - **Detect fields** finds where a paper-style form expects answers: blanks of underscores or dots, lines to write on, empty boxes and text areas, and box characters such as ☐. Each field is named after its label, and labels such as *Date*, *Tarih* or *Signature*, *İmza* make date and signature fields.
-- **Tab order** sorts each page's fields by rows or by columns. **Show tab order numbers** labels each field with its position.
-- **Form data:** **Export data…** saves the values as FDF (Acrobat's format), XFDF or CSV (field names in the first row; spreadsheets open it directly). **Import data…** fills the form from any of them, matching fields by name, accepting choice labels and *yes/true/1* for check boxes, and reports names the form doesn't have and values a field refused.
+- **Forms → Manage form** groups actions that affect the whole form.
+  - Choose **Order by rows** or **Order by columns** to set the tab order on each page. **Show tab order numbers** labels each field with its position.
+  - **Export data…** saves values as FDF, XFDF or CSV. CSV puts field names in the first row for spreadsheets. **Import data…** matches fields by name, accepts choice labels and *yes/true/1* for check boxes, and reports unknown fields and rejected values.
+  - **Clear** restores default values. **Flatten** makes values part of the page and keeps empty signature fields available for signing. Both ask for confirmation.
 - **My details** keeps your name, email, phone, company, job title, address, country and website, entered once and stored on this computer only (`my_details.json` in the data folder). **Fill with my details…** finds the empty fields that ask for them, by field name or tooltip in English or Turkish (*Name*, *Adı Soyadı*, *E-posta*, *Cep Telefonu*, *Şirket*, …), plus date fields called *Date* or *Tarih*, which get today's date. It shows what goes where, with a tick to leave any out, then fills them as one Undo step. Fields about someone else (*Father's name*, *Anne Adı*, *Emergency contact*) and other dates (*Date of birth*, *Start date*) are left alone. First and last names come from the full name when not given separately. The first time, it asks for your details.
-- **Clear** returns every field to its default; **Flatten** draws the fields into the page and removes them, keeping empty signature fields so the PDF can still be signed there. Both ask first.
 
 **Interactive forms.** Choose a field in **Forms**, edit its **Value** and select **Apply value**. Ashina checks the input, recalculates dependent fields in the PDF's calculation order and redraws the formatted amounts. One Undo restores the previous values. If validation fails, you can correct the draft. Only a [restricted subset of field JavaScript](docs/form-javascript.md) runs. Opening a document never runs its scripts.
 

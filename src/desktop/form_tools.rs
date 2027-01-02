@@ -887,6 +887,110 @@ impl Viewer {
         }
     }
 
+    /// Whole-form actions share a menu, but only export is available in a read-only PDF.
+    fn manage_form_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        trigger: ActionButton<'_>,
+        has_fields: bool,
+        editable: bool,
+    ) -> Option<&'static str> {
+        let button = ui.add_enabled(has_fields, trigger.without_tooltip());
+        if !has_fields {
+            button.on_disabled_hover_text("Manage form · Add or detect fields first");
+            return None;
+        }
+        let mut command = None;
+        let menu = egui::Popup::menu(&button).show(|ui| {
+            ui::menu_spacing(ui);
+            let order = [
+                (
+                    "form_tab_rows",
+                    "Tab order by rows",
+                    "Move across each row before moving down",
+                ),
+                (
+                    "form_tab_columns",
+                    "Tab order by columns",
+                    "Move down each column before moving across",
+                ),
+            ];
+            let data = [
+                (
+                    "form_import",
+                    "Import data…",
+                    "Fill this form from FDF, XFDF or CSV",
+                ),
+                (
+                    "form_export",
+                    "Export data…",
+                    "Save the values as FDF, XFDF or CSV",
+                ),
+            ];
+            let changes = [
+                (
+                    "form_clear",
+                    "Clear form…",
+                    "Reset every field to its default value",
+                ),
+                (
+                    "form_flatten",
+                    "Flatten fields…",
+                    "Make values part of the page and keep signature fields",
+                ),
+            ];
+            let numbers = "Show tab order numbers";
+            let width = ui::menu_width(
+                ui,
+                order
+                    .iter()
+                    .chain(&data)
+                    .chain(&changes)
+                    .map(|&(_, label, _)| (label, None))
+                    .chain([(numbers, None)]),
+            );
+            let mut group = |ui: &mut egui::Ui, items: &[(&'static str, &str, &str)]| {
+                for &(key, label, tip) in items {
+                    let item = ui::MenuItem::new(command::icon(key), label)
+                        .width(width)
+                        .tooltip(tip);
+                    if ui
+                        .add_enabled(editable || key == "form_export", item)
+                        .clicked()
+                    {
+                        command = Some(key);
+                        ui.close();
+                    }
+                }
+            };
+            group(ui, &order);
+            let indicator = if self.forms.show_order {
+                Icon::Check
+            } else {
+                Icon::FieldList
+            };
+            let toggle = ui::MenuItem::new(indicator, numbers)
+                .width(width)
+                .selected(self.forms.show_order);
+            if ui.add_enabled(editable, toggle).clicked() {
+                self.forms.show_order = !self.forms.show_order;
+                ui.close();
+            }
+            ui.separator();
+            group(ui, &data);
+            ui.separator();
+            group(ui, &changes);
+        });
+        if menu.is_none() {
+            button.on_hover_text(if editable {
+                "Manage form · Tab order, import, export, clear and flatten"
+            } else {
+                "Manage form · Export form data"
+            });
+        }
+        command
+    }
+
     /// Group the six standard controls and keep Image, Date and Signature one click away.
     pub(super) fn form_ribbon(&mut self, ctx: &egui::Context) {
         if self.editor.mode != editing::Mode::Forms {
@@ -916,22 +1020,20 @@ impl Viewer {
                 // Keep Fields visible, then preserve labels from left to right as space allows.
                 // Measure once before drawing so switching modes doesn't shift the row.
                 let fixed = fields.width(ui) + direct.len() as f32 * ui::target_size(32.) + 6.;
-                let mut remaining = available - fixed - gap * (direct.len() + 8) as f32;
                 let mut tools = [
                     ActionButton::new(Icon::Form, "Layouts").dropdown(),
                     ActionButton::new(Icon::Person, "My details").dropdown(),
                     ActionButton::new(Icon::Sparkle, "Detect fields"),
-                    ActionButton::new(Icon::TabOrder, "Tab order").dropdown(),
-                    ActionButton::new(Icon::Export, "Form data").dropdown(),
-                    ActionButton::new(Icon::Close, "Clear"),
-                    ActionButton::new(Icon::Flatten, "Flatten"),
+                    ActionButton::new(Icon::ManageCollection, "Manage form").dropdown(),
                 ];
-                remaining -= tools.iter().map(|button| button.width(ui)).sum::<f32>();
+                let gaps = direct.len() + tools.len() + 1; // Fields and the separator
+                let mut remaining = available - fixed - gap * gaps as f32
+                    - tools.iter().map(|button| button.width(ui)).sum::<f32>();
                 for button in tools.iter_mut().rev() {
                     if remaining >= 0. { break; }
                     remaining += button.compact_label(ui);
                 }
-                let [layouts, mine, detect, order, data, clear, flatten] = tools;
+                let [layouts, mine, detect, manage] = tools;
                 egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(|ui| {
                     ui.add_space((remaining / 2.).max(0.));
                     self.add_field_menu(ui, editable, grouped, fields);
@@ -1006,52 +1108,8 @@ impl Viewer {
                     {
                         command = Some("form_detect");
                     }
-                    let order = ui.add_enabled(editable && has_fields, order);
-                    egui::Popup::menu(&order).show(|ui| {
-                        ui.set_min_width(220.);
-                        for (label, key) in [
-                            ("Order by rows", "form_tab_rows"),
-                            ("Order by columns", "form_tab_columns"),
-                        ] {
-                            if ui.add(ActionButton::new(Icon::TabOrder, label)).clicked() {
-                                command = Some(key);
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        ui.checkbox(&mut self.forms.show_order, "Show tab order numbers");
-                    });
-                    let data = ui.add_enabled(has_fields, data);
-                    egui::Popup::menu(&data).show(|ui| {
-                        ui.set_min_width(200.);
-                        if ui
-                            .add_enabled(editable, ActionButton::new(Icon::Import, "Import data…"))
-                            .on_hover_text("Fill this form from FDF, XFDF or CSV")
-                            .clicked()
-                        {
-                            command = Some("form_import");
-                            ui.close();
-                        }
-                        if ui
-                            .add(ActionButton::new(Icon::Export, "Export data…"))
-                            .on_hover_text("Save the values as FDF, XFDF or CSV")
-                            .clicked()
-                        {
-                            command = Some("form_export");
-                            ui.close();
-                        }
-                    });
-                    if ui
-                        .add_enabled(editable && has_fields, clear.tooltip("Clear · Reset every field to its default value"))
-                        .clicked()
-                    {
-                        command = Some("form_clear");
-                    }
-                    if ui
-                        .add_enabled(editable && has_fields, flatten.tooltip("Flatten · Make fields part of the page so they can no longer change"))
-                        .clicked()
-                    {
-                        command = Some("form_flatten");
+                    if let Some(key) = self.manage_form_menu(ui, manage, has_fields, editable) {
+                        command = Some(key);
                     }
                 }));
             });

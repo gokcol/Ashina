@@ -9161,7 +9161,10 @@ mod tests {
                     .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
                     .filter_map(|(_, node)| node.bounds())
                     .collect();
-                assert_eq!(buttons.len(), 11);
+                assert_eq!(buttons.len(), 8);
+                for name in ["Fields", "Manage form"] {
+                    assert!(nodes.iter().any(|(_, node)| node.label() == Some(name)));
+                }
                 for rect in &buttons {
                     assert!(
                         rect.x0 >= 0. && rect.x1 <= f64::from(width),

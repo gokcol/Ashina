@@ -463,6 +463,7 @@ pub(super) enum Icon {
     Table,
     FieldDate,
     TabOrder,
+    TabOrderColumns,
     Flatten,
     Print,
     Watermark,
@@ -730,11 +731,15 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 painter.circle_filled(p(x, y), width * 0.75, color);
             }
         }
-        Icon::TabOrder => {
-            line(&[[0.12, 0.3], [0.84, 0.3]]);
-            line(&[[0.72, 0.2], [0.84, 0.3], [0.72, 0.4]]);
-            line(&[[0.12, 0.7], [0.84, 0.7]]);
-            line(&[[0.72, 0.6], [0.84, 0.7], [0.72, 0.8]]);
+        Icon::TabOrder | Icon::TabOrderColumns => {
+            let point = |x, y| match icon {
+                Icon::TabOrderColumns => [y, x],
+                _ => [x, y],
+            };
+            for y in [0.3, 0.7] {
+                line(&[point(0.12, y), point(0.84, y)]);
+                line(&[point(0.70, y - 0.12), point(0.84, y), point(0.70, y + 0.12)]);
+            }
         }
         Icon::Watermark => {
             box_at([0.14, 0.08], [0.86, 0.92], 0.08);
