@@ -360,6 +360,16 @@ fn run_tab_stress(count: usize) {
             }
         }
     };
+    let paint = |app: &mut Viewer, time| {
+        ctx.run(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 760.))),
+                ..Default::default()
+            },
+            |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
+        )
+    };
     for minute in 0..=120 {
         app.active = minute % app.tabs.len();
         let tab = &mut app.tabs[app.active];
@@ -382,24 +392,39 @@ fn run_tab_stress(count: usize) {
         assert_eq!(session.annotations, [mark]);
         session.undo();
         assert!(session.annotations.is_empty());
-        let frame = ctx.run(
-            egui::RawInput {
-                time: Some((minute * 60) as f64),
-                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1280., 760.))),
-                ..Default::default()
-            },
-            |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
-        );
+        let frame = paint(&mut app, (minute * 60) as f64);
         freed.extend(frame.textures_delta.free);
         observe(&app.tabs);
         assert!(Instant::now() < deadline, "navigation timeout");
     }
-    while app.tabs.iter().any(|t| !t.pending.is_empty()) {
-        app.events(&ctx);
-        observe(&app.tabs);
-        assert!(Instant::now() < deadline, "render timeout");
-        std::thread::sleep(Duration::from_millis(1));
+    // If both render slots held earlier work on the last jump, want_raster
+    // defers that page until the worker wakes the UI. events() alone cannot
+    // submit it. Allow just that repaint, never a retry of an evicted page.
+    let last_tab = app.active;
+    let active = &app.tabs[last_tab];
+    let page = active.page;
+    let target = |k: &RasterKey| !k.thumbnail && k.page == page;
+    let deferred = active.pending.len() == 2
+        && !active.pending.iter().any(target)
+        && !active.rasters.keys().any(target);
+    let mut drain = |app: &mut Viewer| {
+        while app.tabs.iter().any(|t| !t.pending.is_empty()) {
+            app.events(&ctx);
+            observe(&app.tabs);
+            assert!(Instant::now() < deadline, "render timeout");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    drain(&mut app);
+    if deferred {
+        assert!(ctx.has_requested_repaint(), "worker did not wake the UI");
+        let frame = paint(&mut app, 120. * 60. + 1. / 60.);
+        freed.extend(frame.textures_delta.free);
+        assert_eq!(app.active, last_tab);
+        assert_eq!(app.tabs[last_tab].page, page);
+        drain(&mut app);
     }
+    observe(&app.tabs);
     for (i, seen) in rendered.into_iter().enumerate() {
         assert!(seen, "tab {i} of {count} never rendered a page");
     }
@@ -417,12 +442,8 @@ fn run_tab_stress(count: usize) {
     );
     let active = &app.tabs[app.active];
     assert!(
-        active
-            .rasters
-            .keys()
-            .any(|k| !k.thumbnail && k.page == active.page),
-        "active page {} was not retained for {count} tabs",
-        active.page
+        active.rasters.keys().any(target),
+        "active page {page} was not retained for {count} tabs (deferred={deferred})"
     );
     while !app.tabs.is_empty() {
         app.close(app.active);
