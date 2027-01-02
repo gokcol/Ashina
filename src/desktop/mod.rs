@@ -2709,6 +2709,21 @@ impl Viewer {
                         if tab.page_layout==reading::PageLayout::Book {
                             reading::book::binding(ui.painter(),page_rect,page_rect.center().x>canvas.center().x);
                         }
+                        if let Some(link) = &mut self.content.link {
+                            // Keep existing artwork visible, but give the link tool exclusive
+                            // ownership of the gesture, even over text, images and tables.
+                            if let Some(session) = &tab.session {
+                                for a in session.annotations.iter().filter(|a| a.page == page && !a.object.hidden) {
+                                    editing::paint_annotation(&mut self.editor,ctx,ui.painter(),page_rect,scale,a);
+                                }
+                            }
+                            if touch.navigating {
+                                link.cancel_drag();
+                            } else {
+                                link.overlay(tab, ui, page, page_rect, scale);
+                            }
+                            continue;
+                        }
                         if touch.navigating {
                             // Panning must not trigger page links, selection,
                             // annotation handles or other overlaid tools.
@@ -3062,6 +3077,7 @@ impl eframe::App for Viewer {
             self.workbench_bar(ctx);
         }
         self.table_handoff(ctx);
+        self.check_link_tool(ctx);
         self.sync_signature_panel();
         self.sync_status_context();
         self.recorder_bar(ctx);
@@ -3159,6 +3175,7 @@ impl eframe::App for Viewer {
         self.shrink_dialog(ctx);
         self.sharing_dialog(ctx);
         self.link_dialog(ctx);
+        self.link_window(ctx);
         self.watermark_dialog(ctx);
         self.nup_dialog(ctx);
         #[cfg(target_os = "windows")]
@@ -3397,6 +3414,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn frame(app: &mut Viewer, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let _ = desktop_output(app, ctx, events);
+    }
+    fn desktop_output(
+        app: &mut Viewer,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let modifiers = events
             .iter()
             .find_map(|event| {
@@ -3413,9 +3437,22 @@ mod tests {
             modifiers,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        ctx.run(input, |ctx| {
             app.update(ctx, &mut eframe::Frame::_new_kittest())
-        });
+        })
+    }
+    pub(super) fn open_edit_insert(app: &mut Viewer, ctx: &egui::Context) -> egui::FullOutput {
+        for _ in 0..3 {
+            frame(app, ctx, vec![]);
+        }
+        let insert = test_button_center(&desktop_output(app, ctx, vec![]), "Insert");
+        for pressed in [true, false] {
+            frame(app, ctx, click_event(insert, pressed));
+        }
+        for _ in 0..3 {
+            frame(app, ctx, vec![]);
+        }
+        desktop_output(app, ctx, vec![])
     }
     pub(super) fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
         vec![
@@ -3873,40 +3910,11 @@ mod tests {
         app.new_blank(&ctx);
         until(&mut app, &ctx, |a| a.tabs[0].session.is_some());
         app.editor.mode = editing::Mode::Edit;
-        for _ in 0..3 {
-            frame(&mut app, &ctx, vec![]);
-        }
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
-                ..Default::default()
-            },
-            |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
-        );
-        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        let r = nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some("Text"))
-            .unwrap()
-            .1
-            .bounds()
-            .unwrap();
-        let button = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
+        let menu = open_edit_insert(&mut app, &ctx);
+        let button = test_button_center(&menu, "Text");
         let click = |app: &mut Viewer, p| {
             for pressed in [true, false] {
-                frame(
-                    app,
-                    &ctx,
-                    vec![
-                        egui::Event::PointerMoved(p),
-                        egui::Event::PointerButton {
-                            pos: p,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
+                frame(app, &ctx, click_event(p, pressed));
             }
         };
         click(&mut app, button);
@@ -4017,29 +4025,26 @@ mod tests {
             for _ in 0..3 {
                 frame(&mut app, &ctx, vec![]);
             }
+            let page_y = |app: &Viewer| {
+                let tab = &app.tabs[0];
+                let (view, offset, _) = tab.document_view.unwrap();
+                view.top() + tab.document_layout.as_ref().unwrap().rects[0].top() - offset.y
+            };
+            let start = page_y(&app);
+            let scale = app.tabs[0].scale;
             let point = if let Some(label) = button {
-                let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
-                    ..Default::default()
+                let output = if mode == editing::Mode::Edit {
+                    let menu = open_edit_insert(&mut app, &ctx);
+                    assert!(
+                        (page_y(&app) - start).abs() < 1.,
+                        "Opening Insert moved the page"
+                    );
+                    assert_eq!(app.tabs[0].scale, scale);
+                    menu
+                } else {
+                    desktop_output(&mut app, &ctx, vec![])
                 };
-                let output = ctx.run(input, |ctx| {
-                    app.update(ctx, &mut eframe::Frame::_new_kittest())
-                });
-                let bounds = output
-                    .platform_output
-                    .accesskit_update
-                    .unwrap()
-                    .nodes
-                    .into_iter()
-                    .find(|(_, node)| node.label() == Some(label))
-                    .unwrap()
-                    .1
-                    .bounds()
-                    .unwrap();
-                pos2(
-                    ((bounds.x0 + bounds.x1) / 2.) as f32,
-                    ((bounds.y0 + bounds.y1) / 2.) as f32,
-                )
+                test_button_center(&output, label)
             } else {
                 ctx.read_response(egui::Id::new((
                     app.tabs[0].id,
@@ -4051,27 +4056,8 @@ mod tests {
                 .rect
                 .center()
             };
-            let page_y = |app: &Viewer| {
-                let tab = &app.tabs[0];
-                let (view, offset, _) = tab.document_view.unwrap();
-                view.top() + tab.document_layout.as_ref().unwrap().rects[0].top() - offset.y
-            };
-            let start = page_y(&app);
-            let scale = app.tabs[0].scale;
             for pressed in [true, false] {
-                frame(
-                    &mut app,
-                    &ctx,
-                    vec![
-                        egui::Event::PointerMoved(point),
-                        egui::Event::PointerButton {
-                            pos: point,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
+                frame(&mut app, &ctx, click_event(point, pressed));
             }
             for _ in 0..4 {
                 frame(&mut app, &ctx, vec![]);
@@ -4869,6 +4855,83 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn edit_insert_shows_one_text_hint_and_opens_the_header_footer_submenu() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = Viewer::new(&eframe::CreationContext::_new_kittest(ctx.clone()), vec![]);
+        app.new_blank(&ctx);
+        until(&mut app, &ctx, Viewer::active_document_ready);
+        app.editor.mode = editing::Mode::Edit;
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+        let mut ribbon = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
+                    // egui suppresses tooltips for pointer movement within 100 ms of a click.
+                    predicted_dt: 0.15,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.content_tools(ctx),
+            )
+        };
+        for expected in [
+            "Click blank space to add text or click existing text to edit it",
+            "Finish adding text",
+        ] {
+            ribbon(vec![egui::Event::PointerMoved(pos2(10., 300.))]);
+            let insert = test_button_center(&ribbon(vec![]), "Insert");
+            ribbon(click_event(insert, true));
+            ribbon(click_event(insert, false));
+            ribbon(vec![egui::Event::PointerMoved(pos2(10., 300.))]);
+            let menu = ribbon(vec![]);
+            let baseline = preview::rendered_text(&menu);
+            let point = test_button_center(&menu, "Text");
+            ribbon(vec![egui::Event::PointerMoved(point)]);
+            for _ in 0..4 {
+                ribbon(vec![]);
+            }
+            let mut hints = preview::rendered_text(&ribbon(vec![]));
+            hints.retain(|text| !baseline.contains(text));
+            assert_eq!(hints, [expected]);
+            ribbon(click_event(point, true));
+            ribbon(click_event(point, false));
+        }
+        let insert = test_button_center(&ribbon(vec![]), "Insert");
+        ribbon(click_event(insert, true));
+        ribbon(click_event(insert, false));
+        ribbon(vec![]);
+        let header = test_button_center(&ribbon(vec![]), "Header & Footer");
+        ribbon(vec![egui::Event::PointerMoved(header)]);
+        for _ in 0..4 {
+            ribbon(vec![]);
+        }
+        let menu = preview::rendered_text(&ribbon(vec![]));
+        for label in ["Add Page Numbers…", "Add Bates Numbers…", "Add Text…"] {
+            assert!(menu.iter().any(|text| text == label), "{label}");
+        }
+        ribbon(key(egui::Key::Escape, egui::Modifiers::NONE));
+        let closed = preview::rendered_text(&ribbon(vec![]));
+        assert!(
+            !closed
+                .iter()
+                .any(|text| text == "Add Page Numbers…" || text == "Header & Footer")
+        );
+        // Touch has no persistent hover. A tap must keep the child menu reachable.
+        for label in ["Insert", "Header & Footer", "Add Page Numbers…"] {
+            ribbon(vec![]);
+            let at = test_button_center(&ribbon(vec![]), label);
+            tap(at, |events| {
+                ribbon(events);
+            });
+        }
+        let closed = preview::rendered_text(&ribbon(vec![]));
+        assert!(!closed.iter().any(|text| text == "Header & Footer"));
+        assert!(app.content.add_target.is_none());
+        assert_eq!(app.tabs[0].session.as_ref().unwrap().revision(), 0);
+    }
+
     #[test]
     fn windows_toolbar_icons_show_one_hint_and_keep_their_accessible_names() {
         let ctx = egui::Context::default();

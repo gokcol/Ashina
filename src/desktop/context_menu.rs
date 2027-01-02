@@ -763,7 +763,7 @@ fn corrected_copy_ranges(
         .collect()
 }
 
-fn indexed_copy_range(
+pub(super) fn indexed_copy_range(
     page: &mypdf_milestone0::viewer::PageText,
     text: &str,
     rect: [f32; 4],

@@ -36,7 +36,8 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 
 ## Edit document content
 
-- Edit supported text in place or add text to a page. Edits retain line indentation and keep words together across style changes.
+- In **Edit**, click supported text or an image to edit it in place. Text edits retain line indentation and keep words together across style changes.
+- Choose **Edit → Insert → Text**, click a blank spot and type. Select **Done** to apply the text and return to regular editing. Choose **Insert → Text** again for another block.
 - Preview multiline Arabic, Hebrew and East Asian text with the PDF writer’s wrapping and alignment where supported. Missing fonts and complex layouts can affect the result.
 - Font family and face, size, color, paragraph alignment and selected-character formatting.
 - Move text by dragging inside its box; Shift-drag selects characters.
@@ -45,10 +46,11 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Edit rotated and mirrored text in place; adjust rotation in the properties panel, including ±15° and Reset.
 - First click outside finishes the current text edit; another click starts the next action.
 - Match nearby text styling and save reusable styles.
-- In **Edit → Image**, select a supported image on the page or in the list to replace, move, resize, rotate or delete it. The image follows its outline as you drag.
+- Finish pending text changes, then choose **Edit → Insert → Link**. Click a word or drag a rectangle. You can also Shift-drag to select text on a single line before choosing **Insert → Link**. Choose **Web**, **Email** or **Page**, enter the destination and confirm with **Add link**. The page artwork stays unchanged. Test the link in **Read** or use Undo to remove it.
+- Use **Edit → Insert → Image** to place a new image. To replace, move, resize, rotate or delete an existing image, select it on the page or in the image list in **Edit**. The image follows its outline as you drag.
 - Reapply opacity, blur and border settings from the original image until you save. At 0% opacity, select the invisible image in the list to bring it back before saving. After Save or Save As, the saved appearance becomes the starting point for new edits. Use Redact for sensitive material.
-- Insert images with proportional page fitting; use opacity, image borders, blur and local background removal where supported.
-- In **Edit → Table**, create a table or select a detected bordered table. **Place** and **Cancel** stay in position while Ashina checks the page. Edit cells, resize rows and columns, merge cells, apply templates or paste from a spreadsheet.
+- Fit inserted images to the page proportionally. Adjust opacity, borders and blur or remove the background locally where supported.
+- In **Edit → Insert → Table**, create a table or select a detected bordered table. **Place** and **Cancel** stay in position while Ashina checks the page. Edit cells, resize rows and columns, merge cells, apply templates or paste from a spreadsheet.
 - Inspect and change PDF title, author, subject, keywords, creator and producer; synchronize supported Info/XMP metadata.
 
 **Mode separation:** Edit works on document content. Annotation text boxes, comments, stamps and drawings remain annotation objects; Edit does not modify them. Text created in Edit is not an annotation text box in Annotate.
@@ -125,12 +127,12 @@ Ashina is a native desktop PDF editor for local documents. Its main workspaces a
 - Insert supported files by drag-and-drop or Insert, including into an empty document.
 - Supported import families: PDF; PNG/JPEG, TIFF, HEIC/HEIF, WebP, GIF and other supported raster images; SVG; TXT, Markdown, DOCX and RTF.
 - DOCX/RTF layout conversion requires a supported installed converter such as Microsoft Word or LibreOffice; Ashina explains the requirement if none is available.
-- Page numbers, headers, footers, Bates-style numbering and text/image watermarks, with page-range and appearance controls. Preview a watermark in front of or behind the page content.
+- Choose **Edit → Insert → Header & Footer** for page numbers, Bates numbers or custom text. Choose **Edit → Insert → Watermark** for a text or image watermark. Set the page range and appearance, and preview a watermark in front of or behind the page content.
 - Multiple-pages-per-sheet output with margins, headers/footers and watermarks.
 
 ## Forms
 
-- Create text, checkbox, radio, dropdown, list, button, image, date and signature fields.
+- Choose **Forms → Fields** for text fields, check boxes, radio buttons, dropdowns, list boxes and buttons. Add image, date and signature fields directly from the toolbar.
 - Move, resize and style fields; configure names, tooltips, requirements, choices and defaults.
 - Fill forms, clear values and flatten supported form fields.
 - Apply [sandboxed JavaScript field rules](docs/form-javascript.md) for calculations, validation and number, currency, percentage, date and standard US digit formatting. Undo an input and its calculated results together.

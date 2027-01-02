@@ -3110,8 +3110,10 @@ fn floating_panels_move_resize_and_dock_independently() {
     check_toggle(&mut preview, &mut app, "Show Inspector · Pen", false);
     click(&mut preview, &mut app, "Edit");
     check_toggle(&mut preview, &mut app, "Show Inspector · Edit PDF", false);
+    click(&mut preview, &mut app, "Insert");
     click(&mut preview, &mut app, "Text");
     check_toggle(&mut preview, &mut app, "Show Inspector · Text", false);
+    click(&mut preview, &mut app, "Insert");
     click(&mut preview, &mut app, "Text");
     click(&mut preview, &mut app, "Show Navigation · Pages");
     assert!(app.sidebar && !app.inspector);
@@ -3123,8 +3125,10 @@ fn floating_panels_move_resize_and_dock_independently() {
     app.action("sidebar", &ctx);
     click(&mut preview, &mut app, "Forms");
     check_toggle(&mut preview, &mut app, "Show Inspector · Forms", false);
+    click(&mut preview, &mut app, "Fields");
     click(&mut preview, &mut app, "Check box");
     check_toggle(&mut preview, &mut app, "Show Inspector · Check box", false);
+    click(&mut preview, &mut app, "Fields");
     click(&mut preview, &mut app, "Check box");
     click(&mut preview, &mut app, "Show Inspector · Forms");
     check_toggle(&mut preview, &mut app, "Hide Inspector · Forms", true);

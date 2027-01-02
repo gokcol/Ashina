@@ -8,6 +8,7 @@ pub(super) struct StatusContext {
     mode: Mode,
     tool: Tool,
     redaction: bool,
+    link: bool,
     image: bool,
     area: bool,
     add: bool,
@@ -58,6 +59,7 @@ impl Viewer {
             mode: self.editor.mode,
             tool: self.editor.tool,
             redaction: self.redaction.active,
+            link: self.content.link.is_some(),
             image: self.content.image_mode,
             area: self.content.area_mode,
             add: self.content.add_target.is_some(),
@@ -99,6 +101,9 @@ impl Viewer {
         }
         match self.editor.mode {
             Mode::Read => "Select text to copy or annotate · ↑ / ↓ navigate pages",
+            Mode::Edit if self.content.link.is_some() => {
+                "Click a word or drag an area to add a link · Esc cancels"
+            }
             Mode::Edit if self.redaction.active => {
                 "Mark areas to redact · Nothing is removed until you apply"
             }
@@ -142,7 +147,7 @@ impl Viewer {
                 Tool::Eraser => self.editor.eraser.hint(),
                 _ => "Drag on the page to draw · Esc cancels",
             },
-            Mode::Forms => "Fill a field or choose Design to add and arrange fields",
+            Mode::Forms => "Fill a field or choose Fields to add one",
             Mode::Sign if self.reviewing_placement() => "Your original PDF stays unchanged",
             Mode::Sign => "Choose a signature or request one",
             Mode::Pages => "Select pages to reorder, rotate, extract or delete",

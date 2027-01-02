@@ -1,7 +1,7 @@
 //! Moving around a PDF: its outline, page links and push-button actions.
 use crate::form_design::{self, Action};
-use anyhow::Result;
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use anyhow::{Context, Result, ensure};
+use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
 use std::collections::{HashMap, HashSet};
 
 /// One entry of the document's outline.
@@ -24,10 +24,107 @@ pub enum Target {
 /// A link area on a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
+    /// Source page, from 0.
     pub page: usize,
     /// Displayed page coordinates: left, top, right, bottom.
     pub rect: [f32; 4],
     pub target: Target,
+}
+
+/// Validate a new destination locally. Link creation never contacts the target.
+pub fn valid_link_uri(uri: &str) -> bool {
+    if !form_design::valid_button_uri(uri) || uri.contains('\\') {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(uri) else {
+        return false;
+    };
+    match url.scheme() {
+        "http" | "https" => {
+            url.has_host()
+                && uri
+                    .split_once("://")
+                    .is_some_and(|(_, rest)| !rest.starts_with('/'))
+        }
+        "mailto" => {
+            url.cannot_be_a_base()
+                && url.path().split(',').all(|address| {
+                    address.split_once('@').is_some_and(|(name, domain)| {
+                        !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+// An indirect annotation array can belong to several pages. Replace just the
+// affected page's array, preserving the original entries and their order.
+pub(crate) fn page_annotations(doc: &Document, id: ObjectId) -> Result<Vec<Object>> {
+    match doc.get_dictionary(id)?.get(b"Annots") {
+        Ok(obj) => Ok(doc.dereference(obj)?.1.as_array()?.clone()),
+        Err(_) => Ok(vec![]),
+    }
+}
+
+/// Add a standard, borderless PDF link without changing the page artwork.
+pub fn add_link(bytes: &[u8], link: &Link) -> Result<Vec<u8>> {
+    let mut doc = crate::content::editable(bytes)?;
+    let pages: Vec<_> = doc.get_pages().into_values().collect();
+    let page = *pages.get(link.page).context("Choose a page for the link")?;
+    let mut annot = dictionary! {
+        "Type" => "Annot", "Subtype" => "Link", "Border" => vec![0.into(), 0.into(), 0.into()]
+    };
+    match &link.target {
+        Target::Uri(uri) => {
+            ensure!(
+                valid_link_uri(uri),
+                "Enter an HTTP, HTTPS or mailto address"
+            );
+            annot.set(
+                "A",
+                dictionary! {"S" => "URI", "URI" => Object::string_literal(uri.as_str())},
+            );
+        }
+        Target::Page(index) => {
+            let to = *pages.get(*index).context("Choose a destination page")?;
+            annot.set(
+                "Dest",
+                vec![Object::Reference(to), Object::Name(b"Fit".to_vec())],
+            );
+        }
+    }
+    let (bounds, inverse) = crate::annotations::page_geometry(bytes)?
+        .get(link.page)
+        .copied()
+        .context("Missing page geometry")?;
+    let [l, t, r, b] = link.rect;
+    ensure!(
+        link.rect.iter().all(|n| n.is_finite())
+            && l >= 0.
+            && t >= 0.
+            && r - l >= 1.
+            && b - t >= 1.
+            && r <= bounds[2] + 0.01
+            && b <= bounds[3] + 0.01,
+        "The link area must fit inside the page"
+    );
+    let rect = form_design::page_transform(inverse)?.transform_rect_bbox(hayro::kurbo::Rect::new(
+        l.into(),
+        t.into(),
+        r.into(),
+        b.into(),
+    ));
+    let coords = [rect.x0, rect.y0, rect.x1, rect.y1].map(|v| v as f32);
+    ensure!(
+        coords.iter().all(|n| n.is_finite()) && coords[0] < coords[2] && coords[1] < coords[3],
+        "Invalid page geometry"
+    );
+    annot.set("Rect", coords.map(Object::Real).to_vec());
+    let mut entries = page_annotations(&doc, page)?;
+    entries.push(Object::Reference(doc.add_object(annot)));
+    doc.get_dictionary_mut(page)?.set("Annots", entries);
+    crate::content::serialize(&mut doc)
 }
 
 /// A PDF push button and its rectangle in displayed page coordinates.
@@ -323,4 +420,154 @@ pub fn page_actions(bytes: &[u8]) -> Result<PageActions> {
         }
     }
     Ok(actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{content, convert, pages};
+
+    #[test]
+    fn web_and_mail_links_round_trip_in_display_coordinates() -> Result<()> {
+        let blank = convert::blank(400., 600.)?;
+        for rotation in [0, 90, 180, 270] {
+            let mut doc = content::editable(&blank)?;
+            let page = doc.get_pages()[&1];
+            let page = doc.get_dictionary_mut(page)?;
+            page.set("Rotate", rotation);
+            page.set(
+                "CropBox",
+                vec![20.into(), 30.into(), 350.into(), 510.into()],
+            );
+            let mut bytes = content::serialize(&mut doc)?;
+            let expected = [
+                Link {
+                    page: 0,
+                    rect: [0., 30.25, 125.5, 48.75],
+                    target: Target::Uri("https://example.org/a?x=1&y=2#part".into()),
+                },
+                Link {
+                    page: 0,
+                    rect: [77., 101., 176., 122.],
+                    target: Target::Uri("mailto:team@example.org?subject=PDF%20review".into()),
+                },
+            ];
+            for link in &expected {
+                bytes = add_link(&bytes, link)?;
+            }
+            assert_eq!(links(&bytes)?, expected, "page rotation {rotation}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn page_link_keeps_existing_annotations_and_shared_arrays_isolated() -> Result<()> {
+        let bytes = pages::apply(
+            &convert::blank(400., 600.)?,
+            &pages::Operation::InsertBlank {
+                at: 1,
+                width: 400.,
+                height: 600.,
+            },
+        )?;
+        let mut doc = content::editable(&bytes)?;
+        let note = doc.add_object(dictionary! {
+            "Type"=>"Annot","Subtype"=>"Text","Rect"=>vec![0.into(),0.into(),15.into(),15.into()]
+        });
+        let array = doc.add_object(vec![Object::Reference(note)]);
+        for page in doc.get_pages().into_values() {
+            doc.get_dictionary_mut(page)?.set("Annots", array);
+        }
+        let link = Link {
+            page: 1,
+            rect: [12., 35., 163., 55.],
+            target: Target::Page(0),
+        };
+        let bytes = add_link(&content::serialize(&mut doc)?, &link)?;
+        assert_eq!(links(&bytes)?, [link]);
+        let doc = content::editable(&bytes)?;
+        let pages = doc.get_pages();
+        let first = page_annotations(&doc, pages[&1])?;
+        let second = page_annotations(&doc, pages[&2])?;
+        assert_eq!(first, [Object::Reference(note)]);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0], first[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_link_inputs_and_protected_documents_are_rejected() -> Result<()> {
+        let bytes = convert::blank(400., 600.)?;
+        let link = Link {
+            page: 0,
+            rect: [15., 10., 142., 40.],
+            target: Target::Page(0),
+        };
+        for uri in [
+            "javascript:alert(1)",
+            "file:///tmp/doc.pdf",
+            "https://",
+            "https:///x",
+            "http://a.example/\n",
+            "mailto:",
+            "mailto:user@",
+            "mailto:no-domain",
+        ] {
+            assert!(!valid_link_uri(uri), "{uri}");
+            assert!(
+                add_link(
+                    &bytes,
+                    &Link {
+                        target: Target::Uri(uri.into()),
+                        ..link
+                    }
+                )
+                .is_err()
+            );
+        }
+        for rect in [
+            [-1., 5., 20., 10.],
+            [1., 0., 2., 601.],
+            [40., 10., 20., 30.],
+            [0., 0., f32::NAN, 25.],
+        ] {
+            assert!(
+                add_link(
+                    &bytes,
+                    &Link {
+                        rect,
+                        ..link.clone()
+                    }
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            add_link(
+                &bytes,
+                &Link {
+                    page: 1,
+                    ..link.clone()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            add_link(
+                &bytes,
+                &Link {
+                    target: Target::Page(1),
+                    ..link
+                }
+            )
+            .is_err()
+        );
+        let mut doc = content::editable(&bytes)?;
+        let sig = doc.add_object(dictionary! {"Type"=>"Sig"});
+        doc.catalog_mut()?.set("TestSignature", sig);
+        let signed = content::serialize(&mut doc)?;
+        assert!(add_link(&signed, &link).is_err());
+        assert!(add_link(&crate::security::protect(&bytes, "test-password")?, &link).is_err());
+        Ok(())
+    }
 }

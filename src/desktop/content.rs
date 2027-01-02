@@ -21,6 +21,8 @@ mod text_commit;
 pub(super) use image_drag::ImageLayer;
 #[path = "image_effects.rs"]
 mod image_effects;
+#[path = "link_tool.rs"]
+mod link_tool;
 #[path = "image_region.rs"]
 mod region;
 #[path = "script_preview.rs"]
@@ -254,6 +256,7 @@ type Change = Result<AppliedChange, String>;
 type Output = Result<(String, Option<PathBuf>), String>;
 #[derive(Clone)]
 pub(super) enum Edit {
+    AddLink(navigation::Link),
     Metadata(mypdf_milestone0::properties::Metadata),
     Navigation {
         bookmarks: Option<Vec<mypdf_milestone0::navigation_edit::Bookmark>>,
@@ -380,6 +383,7 @@ struct ImageReselect {
 }
 
 pub(super) struct ContentState {
+    pub(super) link: Option<link_tool::LinkTool>,
     pub(super) hide_guides: bool,
     pub(super) context: context::State,
     change_page: usize,
@@ -690,6 +694,14 @@ impl ContentState {
             _ => None,
         }
     }
+    // Insert places one block. Leave the tool only after its write succeeds.
+    fn arm_text_insertion(&mut self, target: (u64, usize)) {
+        self.add_target = Some(target);
+        self.new_placed = false;
+        self.clear_new_text();
+        self.exit_text_tool = true;
+    }
+
     fn clear_new_text(&mut self) {
         self.new_size = self.next_text_size();
         self.fitted_size = None;
@@ -1141,6 +1153,7 @@ impl ContentState {
         let (inspect_tx, inspect_rx) = mpsc::channel();
         let (output_tx, output_rx) = mpsc::channel();
         Self {
+            link: None,
             hide_guides: false,
             context: Default::default(),
             change_page: 0,
@@ -1666,6 +1679,7 @@ impl Viewer {
         let tx = self.content.tx.clone();
         let wake = ctx.clone();
         self.content.change_name = match &edit {
+            Edit::AddLink(_) => "Add link",
             Edit::Metadata(_) => "Edit document properties",
             Edit::AddText { .. } => "Add text",
             Edit::Text { .. } | Edit::Block { .. } => "Edit text",
@@ -1722,6 +1736,10 @@ impl Viewer {
                         None
                     };
                     let result = match edit {
+                        Edit::AddLink(link) => {
+                            note = Some("Link added · Click it in Read mode to test it".into());
+                            navigation::add_link(&bytes, &link)?
+                        }
                         Edit::Metadata(metadata) => {
                             note = Some("Document properties updated • Save to keep changes • Undo is available".into());
                             mypdf_milestone0::properties::update(&bytes, &metadata)?
@@ -2307,6 +2325,7 @@ impl Viewer {
         }
     }
     pub(super) fn automatic_edit(&mut self, ctx: &egui::Context) {
+        self.content.link = None;
         self.editor.mode = editing::Mode::Edit;
         self.redaction.active = false;
         self.content.area_mode = false;
@@ -2323,6 +2342,91 @@ impl Viewer {
             self.content.new_placed = false;
         }
         panels::reveal_tool_properties(ctx, &mut self.inspector);
+    }
+
+    fn start_text_insertion(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| !t.pages.is_empty()) else {
+            return;
+        };
+        let target = (tab.id, tab.page);
+        self.content.link = None;
+        self.redaction.active = false;
+        self.content.area_mode = false;
+        self.content.marquee = None;
+        if self.content.existing.is_some() {
+            self.content.new_commit = true;
+            self.content.add_after_existing = Some(target);
+        } else if self.content.pending_text().is_none() {
+            self.content.arm_text_insertion(target);
+        }
+        panels::reveal_tool_properties(ctx, &mut self.inspector);
+    }
+
+    fn edit_insert_menu(&mut self, ui: &mut egui::Ui, text: bool, table: bool) {
+        ui::menu_spacing(ui);
+        let ctx = ui.ctx().clone();
+        let width = 192.;
+        let item = |icon, label| ui::MenuItem::new(icon, label).width(width);
+        if ui
+            .add(item(Icon::Text, "Text").selected(text).tooltip(if text {
+                "Finish adding text"
+            } else {
+                "Click blank space to add text or click existing text to edit it"
+            }))
+            .clicked()
+        {
+            ui.close();
+            if text {
+                self.finish_content_selection(&ctx);
+            } else {
+                self.start_text_insertion(&ctx);
+            }
+        }
+        if ui
+            .add(
+                item(Icon::Table, "Table")
+                    .selected(table)
+                    .tooltip(if table {
+                        "Finish editing the table"
+                    } else {
+                        "Place a table or edit bordered tables on this page"
+                    }),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.content.link = None;
+            if table {
+                self.finish_table_selection(&ctx);
+            } else {
+                self.redaction.active = false;
+                self.choose_table();
+            }
+        }
+        if ui
+            .add(item(Icon::FieldImage, "Image"))
+            .on_hover_text(format!(
+                "Place a PNG or JPEG on this page (or paste one with {})",
+                ui::shortcut_label(command::shortcut("paste").unwrap())
+            ))
+            .clicked()
+        {
+            ui.close();
+            self.add_image_file(&ctx);
+        }
+        self.link_menu_item(ui, width);
+        ui.separator();
+        self.header_footer_menu(ui, width);
+        if ui
+            .add(
+                item(Icon::Watermark, "Watermark")
+                    .tooltip("Place text or an image across one or more pages"),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.open_watermark();
+        }
     }
 
     pub(super) fn content_tools(&mut self, ctx: &egui::Context) {
@@ -2351,85 +2455,46 @@ impl Viewer {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 630.) / 2.).max(0.));
-                    if ui
-                        .add_enabled(
-                            editable,
-                            ActionButton::new(Icon::Text, "Text")
-                                .selected(self.content.add_target.is_some()),
+                    let text = self.content.add_target.is_some();
+                    let table = self.table.chooser
+                        || self.table.placing
+                        || self
+                            .tabs
+                            .get(self.active)
+                            .is_some_and(|tab| self.table.has_editor(tab.id));
+                    let (icon, hint) = if self.content.link.is_some() {
+                        (Icon::Link, "Link active · Click a word or drag an area")
+                    } else if table {
+                        (Icon::Table, "Table active · Choose Table again to finish")
+                    } else if text {
+                        (Icon::Text, "Text active · Choose Text again to finish")
+                    } else {
+                        (
+                            Icon::Plus,
+                            "Insert text, tables, images, links, headers, footers or watermarks",
                         )
-                        .clicked()
-                        && let Some(t) = self.tabs.get(self.active)
-                        && !t.pages.is_empty()
+                    };
+                    let insert = ActionButton::new(icon, "Insert")
+                        .selected(text || table || self.content.link.is_some())
+                        .dropdown();
+                    let redact =
+                        ActionButton::new(Icon::Redact, "Redact").selected(self.redaction.active);
+                    let gap = ui::control_gap(ui.spacing().item_spacing.x);
+                    let width = insert.width(ui) + redact.width(ui) + 6. + 2. * gap;
+                    ui.add_space(((ui.available_width() - width) / 2.).max(0.));
+                    let response = ui.add_enabled(editable, insert);
+                    if editable
+                        && egui::Popup::menu(&response)
+                            .show(|ui| {
+                                self.edit_insert_menu(ui, text, table);
+                            })
+                            .is_none()
                     {
-                        if self.content.add_target.is_some() {
-                            self.finish_content_selection(ctx);
-                        } else {
-                            self.redaction.active = false;
-                            self.content.area_mode = false;
-                            self.content.marquee = None;
-                            if self.content.existing.is_some() {
-                                self.content.new_commit = true;
-                                self.content.add_after_existing = Some((t.id, t.page));
-                            } else if self.content.pending_text().is_none() {
-                                self.content.add_target = Some((t.id, t.page));
-                                self.content.new_placed = false;
-                                self.content.clear_new_text();
-                            }
-                            panels::reveal_tool_properties(ctx, &mut self.inspector);
-                        }
+                        response.on_hover_text(hint);
                     }
                     ui.separator();
                     if ui
-                        .add_enabled(
-                            editable,
-                            ActionButton::new(Icon::Table, "Table").selected(
-                                self.table.chooser
-                                    || self.table.placing
-                                    || self.table.has_editor(
-                                        self.tabs.get(self.active).map_or(0, |tab| tab.id),
-                                    ),
-                            ),
-                        )
-                        .on_hover_text("Place a table or edit bordered tables on this page")
-                        .clicked()
-                    {
-                        if self.table.chooser
-                            || self.table.placing
-                            || self
-                                .table
-                                .has_editor(self.tabs.get(self.active).map_or(0, |tab| tab.id))
-                        {
-                            self.finish_table_selection(ctx);
-                        } else {
-                            self.choose_table();
-                        }
-                    }
-                    if ui
-                        .add_enabled(editable, ActionButton::new(Icon::FieldImage, "Image"))
-                        .on_hover_text(format!(
-                            "Place a PNG or JPEG on this page (or paste one with {})",
-                            ui::shortcut_label(command::shortcut("paste").unwrap())
-                        ))
-                        .clicked()
-                    {
-                        self.add_image_file(ctx);
-                    }
-                    ui.separator();
-                    self.header_footer_menu(ui, editable);
-                    if ui
-                        .add_enabled(editable, ActionButton::new(Icon::Watermark, "Watermark"))
-                        .on_hover_text("CONFIDENTIAL, DRAFT or a picture across each page")
-                        .clicked()
-                    {
-                        self.open_watermark();
-                    }
-                    if ui
-                        .add_enabled(
-                            editable,
-                            ActionButton::new(Icon::Redact, "Redact")
-                                .selected(self.redaction.active),
-                        )
+                        .add_enabled(editable, redact)
                         .on_hover_text("Mark text, images or areas and remove them for good")
                         .clicked()
                     {
@@ -2508,6 +2573,8 @@ impl Viewer {
                     self.content.clear_new_text();
                     self.content.new_placed = false;
                     self.content.next_text = None;
+                    self.content.add_target = None;
+                    self.content.exit_text_tool = false;
                 }
             } else {
                 let (sample, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), egui::Sense::hover());
@@ -3188,9 +3255,7 @@ impl Viewer {
 
     fn begin_add_after_existing(&mut self) {
         if let Some(target) = self.content.add_after_existing.take() {
-            self.content.add_target = Some(target);
-            self.content.new_placed = false;
-            self.content.clear_new_text();
+            self.content.arm_text_insertion(target);
         }
     }
     fn finish_existing_text(&mut self, ctx: &egui::Context) {
@@ -3353,9 +3418,9 @@ impl Viewer {
         }
         Some(
             if info.images.as_ref().is_ok_and(|images| !images.is_empty()) {
-                "Choose Text to type over an image. To search a scan, use Recognize Text."
+                "Choose Insert → Text to type over an image. To search a scan, use Recognize Text."
             } else {
-                "Choose Text, then click where you want to type."
+                "Choose Insert → Text, then click where you want to type."
             },
         )
     }
@@ -3387,6 +3452,13 @@ impl Viewer {
             .frame(egui::Frame::new().fill(theme::paper()).inner_margin(18.))
             .show(ctx, |ui| {
                 let editing = !self.content.replacing_text && self.content.existing.as_ref().is_some_and(|draft| current == Some((draft.key.0, draft.key.2)));
+                if self.content.link.is_some() {
+                    self.text_inspector_heading(ui, "Add link");
+                    ui.add_space(8.);
+                    ui.label("Click a word or drag over an area, then choose a website, email address or page.");
+                    ui.weak("Press Esc to cancel.");
+                    return;
+                }
                 self.text_inspector_heading(ui, if editing { "Edit text" } else { "Edit PDF" });
                 if editing {
                     cancel = self.text_edit_actions(ui, !self.content.busy);
@@ -3478,13 +3550,13 @@ impl Viewer {
                         } else if let Some(hint) = empty_hint {
                             ui.label(RichText::new("No editable text on this page.").size(15.).color(theme::ink()));
                             ui.label(RichText::new(hint).color(theme::muted()));
-                            add_text = ui.add_enabled(editable, ActionButton::new(Icon::Text, "Text").primary()).clicked();
+                            add_text = ui.add_enabled(editable, ActionButton::new(Icon::Text, "Text").primary().tooltip("Add text to this page")).clicked();
                         } else if self.content.area_mode {
                             ui.label("Drag around the lines you want to edit together.");
                         } else if editable {
                             ui.label(RichText::new("Click text or an image to edit it.").size(15.).color(theme::ink()));
                             ui.add_space(12.);
-                            ui.label(RichText::new("Drag around several lines to edit them together. Choose Text to add new text.").color(theme::muted()));
+                            ui.label(RichText::new("Drag around several lines to edit them together. Choose Insert → Text to add new text.").color(theme::muted()));
                         } else if !self.content.busy && !self.organizer.busy {
                             ui.weak("This PDF is read-only.");
                         }
@@ -3493,18 +3565,8 @@ impl Viewer {
                     if self.content.busy { ui.spinner(); ui.label("Applying text…"); }
                 });
             });
-        if add_text && let Some((id, page)) = current {
-            self.redaction.active = false;
-            self.content.area_mode = false;
-            self.content.marquee = None;
-            if self.content.existing.is_some() {
-                self.content.new_commit = true;
-                self.content.add_after_existing = Some((id, page));
-            } else if self.content.pending_text().is_none() {
-                self.content.add_target = Some((id, page));
-                self.content.new_placed = false;
-                self.content.clear_new_text();
-            }
+        if add_text {
+            self.start_text_insertion(ctx);
             self.status = Some(("Click anywhere on the page to add text.".into(), false));
         }
         if cancel {
@@ -11228,7 +11290,7 @@ mod tests {
             fields: Ok(vec![]),
             designed: Ok(vec![]),
         });
-        assert!(app.empty_page_hint().unwrap().contains("Choose Text"));
+        assert!(app.empty_page_hint().unwrap().contains("Insert → Text"));
         let info = app.content.inspection.as_mut().unwrap();
         info.images = Ok(vec![content::ImageObject {
             index: 0,
@@ -11311,50 +11373,32 @@ mod tests {
                 |ctx| app.content_tools(ctx),
             )
         };
-        let find = |app: &mut Viewer, label: &str| {
+        let click = |app: &mut Viewer, label: &str| {
             for _ in 0..3 {
                 frame(app, vec![]);
             }
-            let output = frame(app, vec![]);
-            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-            let r = nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    (node.label() == Some(label))
-                        .then(|| node.bounds())
-                        .flatten()
-                })
-                .unwrap();
-            pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32)
-        };
-        let click = |app: &mut Viewer, at| {
+            let point = crate::desktop::tests::test_button_center(&frame(app, vec![]), label);
             for pressed in [true, false] {
-                frame(
-                    app,
-                    vec![
-                        egui::Event::PointerMoved(at),
-                        egui::Event::PointerButton {
-                            pos: at,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
+                frame(app, crate::desktop::tests::click_event(point, pressed));
             }
         };
-        let at = find(&mut app, "Text");
-        click(&mut app, at);
+        let choose = |app: &mut Viewer, label: &str| {
+            if label != "Redact" {
+                click(app, "Insert");
+            }
+            click(app, label);
+        };
+        choose(&mut app, "Text");
         assert!(app.content.add_target.is_some());
-        click(&mut app, at);
+        choose(&mut app, "Text");
         assert!(app.content.add_target.is_none());
         assert!(app.editor.mode == editing::Mode::Edit);
-        click(&mut app, at);
+        choose(&mut app, "Text");
         app.content.new_text = "Preserved by tool reclick".into();
         app.content.new_rect = [30., 170., 250., 24.];
         app.content.new_size = 12.;
         app.content.new_placed = true;
-        click(&mut app, at);
+        choose(&mut app, "Text");
         keyboard_wait(&mut app, &ctx);
         assert!(app.content.add_target.is_none(), "{:?}", app.status);
         let text = lopdf::Document::load_mem(&app.tabs[0].session.as_ref().unwrap().source)
@@ -11363,17 +11407,30 @@ mod tests {
             .unwrap();
         assert!(text.contains("Preserved by tool reclick"));
         for label in ["Table", "Redact"] {
-            let at = find(&mut app, label);
-            click(&mut app, at);
+            choose(&mut app, label);
             if label == "Table" {
                 assert!(app.table.chooser);
             } else {
                 assert!(app.redaction.active);
             }
-            click(&mut app, at);
+            choose(&mut app, label);
             assert!(!app.table.chooser && !app.table.placing && !app.redaction.active);
             assert!(app.editor.mode == editing::Mode::Edit);
         }
+        choose(&mut app, "Text");
+        app.content
+            .place_text(app.tabs[0].id, 0, [40., 170.], app.tabs[0].pages[0]);
+        app.content.new_text = "One block".into();
+        app.content.new_commit = true;
+        app.finish_new_text(&ctx);
+        keyboard_wait(&mut app, &ctx);
+        assert!(
+            app.content.add_target.is_none(),
+            "return to regular editing after insertion"
+        );
+        choose(&mut app, "Watermark");
+        assert!(app.watermark.is_some());
+        assert!(app.content.add_target.is_none());
     }
 }
 

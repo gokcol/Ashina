@@ -3485,11 +3485,12 @@ impl Viewer {
                                     if matches!(tool, Tool::Highlight | Tool::Pen | Tool::Rectangle) {
                                         ui.separator();
                                     }
+                                    let selected = self.editor.tool == tool && !self.editor.library_open;
                                     let mut button = if self.editor.mode == Mode::Annotate {
                                         annotation_button(tool, labels)
                                     } else {
                                         ActionButton::new(tool.icon(), tool.label()).compact()
-                                    }.selected(self.editor.tool == tool && !self.editor.library_open);
+                                    }.selected(selected);
                                     if !matches!(tool, Tool::Select | Tool::Lasso | Tool::Eraser) {
                                         if self.editor.mode == Mode::Draw {
                                             button = button.drawing_ink(color(self.editor.draft.as_ref().map_or(self.editor.style.color, |a| a.style.color), 1.));
@@ -3498,6 +3499,16 @@ impl Viewer {
                                         }
                                     }
                                     let response = ui.add(match tool {
+                                        Tool::Highlight => button.tooltip(if selected {
+                                            "Stop highlighting and return to Select"
+                                        } else {
+                                            "Drag across text to highlight it"
+                                        }),
+                                        Tool::Pen if self.editor.mode == Mode::Annotate => button.tooltip(if selected {
+                                            "Turn off the pen and return to Select"
+                                        } else {
+                                            "Draw freehand on the page with the pen"
+                                        }),
                                         Tool::Text => button.tooltip("Text box: visible text on the page. Double-click an existing box to type; drag to move it."),
                                         Tool::Note => button.tooltip("Comment: place a note marker. Click it for a popover; open the panel for longer notes."),
                                         Tool::Callout => button.tooltip("Callout: visible text in a box with a leader pointing to a detail."),
@@ -8211,6 +8222,44 @@ mod tests {
     }
 
     #[test]
+    fn annotate_highlight_and_pen_show_one_hint_with_or_without_labels() {
+        let (ctx, mut app) = ready_ribbon();
+        app.editor.mode = Mode::Annotate;
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+        for width in [1400., 480.] {
+            for (tool, start, stop) in [
+                (
+                    Tool::Highlight,
+                    "Drag across text to highlight it",
+                    "Stop highlighting and return to Select",
+                ),
+                (
+                    Tool::Pen,
+                    "Draw freehand on the page with the pen",
+                    "Turn off the pen and return to Select",
+                ),
+            ] {
+                for (active, expected) in [(Tool::Select, start), (tool, stop)] {
+                    app.editor.select_tool(active);
+                    let mut frame = |events| ribbon_frame(&mut app, &ctx, events, width);
+                    frame(vec![egui::Event::PointerMoved(pos2(10., 300.))]);
+                    let idle = frame(vec![]);
+                    let baseline = preview::rendered_text(&idle);
+                    let point = crate::desktop::tests::test_button_center(&idle, tool.label());
+                    frame(vec![egui::Event::PointerMoved(point)]);
+                    // Let the pointer settle after moving from the page to the ribbon.
+                    for _ in 0..12 {
+                        frame(vec![]);
+                    }
+                    let mut hints = preview::rendered_text(&frame(vec![]));
+                    hints.retain(|text| !baseline.contains(text));
+                    assert_eq!(hints, [expected], "{} at width {width}", tool.label());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn annotation_ribbon_labels_adapt_to_width_and_density_without_wrapping() {
         let (ctx, mut app) = ready_ribbon();
         let _restore = RestoreDensity(theme::density());
@@ -9092,7 +9141,43 @@ mod tests {
     }
 
     #[test]
+    fn form_ribbon_keeps_its_actions_in_one_row_when_resized() {
+        let (ctx, mut app) = ready_ribbon();
+        let _restore = RestoreDensity(theme::density());
+        app.editor.mode = Mode::Forms;
+        for density in theme::Density::ALL {
+            theme::set_density(density);
+            for width in [1400., 720., 1050.] {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 700.))),
+                        ..Default::default()
+                    },
+                    |ctx| app.form_ribbon(ctx),
+                );
+                let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                let buttons: Vec<_> = nodes
+                    .iter()
+                    .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                    .filter_map(|(_, node)| node.bounds())
+                    .collect();
+                assert_eq!(buttons.len(), 11);
+                for rect in &buttons {
+                    assert!(
+                        rect.x0 >= 0. && rect.x1 <= f64::from(width),
+                        "{density:?} {width}: {rect:?}"
+                    );
+                    assert_eq!(rect.y0, buttons[0].y0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn form_field_tools_reclick_to_neutral_without_leaving_forms_mode() {
+        use crate::desktop::tests::{click_event, tap, test_button_center};
+        use mypdf_milestone0::form_design::FieldType;
+
         let (ctx, mut app) = ready_ribbon();
         app.editor.mode = Mode::Forms;
         let frame = |app: &mut Viewer, events| {
@@ -9105,38 +9190,45 @@ mod tests {
                 |ctx| app.form_ribbon(ctx),
             )
         };
-        for kind in mypdf_milestone0::form_design::FieldType::ALL {
-            for _ in 0..3 {
-                frame(&mut app, vec![]);
-            }
-            let output = frame(&mut app, vec![]);
-            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-            let r = nodes
-                .iter()
-                .find_map(|(_, node)| {
-                    (node.label() == Some(kind.label()))
-                        .then(|| node.bounds())
-                        .flatten()
-                })
-                .unwrap();
-            let at = pos2(((r.x0 + r.x1) / 2.) as f32, ((r.y0 + r.y1) / 2.) as f32);
-            for selected in [true, false] {
+        let choose = |app: &mut Viewer, label: &str, touch: bool| {
+            frame(app, vec![]);
+            let at = test_button_center(&frame(app, vec![]), label);
+            if touch {
+                tap(at, |events| {
+                    frame(app, events);
+                });
+            } else {
                 for pressed in [true, false] {
-                    frame(
-                        &mut app,
-                        vec![
-                            egui::Event::PointerMoved(at),
-                            egui::Event::PointerButton {
-                                pos: at,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                    );
+                    frame(app, click_event(at, pressed));
                 }
-                assert_eq!(app.forms.tool, selected.then_some(kind));
-                assert!(app.editor.mode == Mode::Forms);
+            }
+        };
+        for touch in [false, true] {
+            for kind in FieldType::ALL {
+                let grouped = !matches!(
+                    kind,
+                    FieldType::Image | FieldType::Date | FieldType::Signature
+                );
+                for selected in [true, false] {
+                    let output = frame(&mut app, vec![]);
+                    let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+                    let group = nodes
+                        .iter()
+                        .find(|(_, node)| node.label() == Some("Fields"))
+                        .expect("Fields dropdown");
+                    assert_eq!(group.1.toggled(), Some((grouped && !selected).into()));
+                    assert_eq!(
+                        nodes.iter().any(|(_, n)| n.label() == Some(kind.label())),
+                        !grouped,
+                        "Only the three standalone fields belong on the closed ribbon"
+                    );
+                    if grouped {
+                        choose(&mut app, "Fields", touch);
+                    }
+                    choose(&mut app, kind.label(), touch);
+                    assert_eq!(app.forms.tool, selected.then_some(kind));
+                    assert!(app.editor.mode == Mode::Forms);
+                }
             }
         }
         assert!(app.tabs[0].session.as_ref().unwrap().annotations.is_empty());

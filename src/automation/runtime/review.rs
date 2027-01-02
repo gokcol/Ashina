@@ -1,9 +1,11 @@
 use super::*;
 use crate::{
     annotations::{self, Annotation, Kind, Style},
-    forms, navigation_edit as nav, review, review_tools, sanitize,
+    forms,
+    navigation::{self, Link, Target},
+    navigation_edit as nav, review, review_tools, sanitize,
 };
-use lopdf::{Object, ObjectId, dictionary};
+use lopdf::Object;
 
 impl Document {
     pub(super) fn field_name(&self, index: i64) -> Result<String> {
@@ -181,52 +183,28 @@ impl Document {
     }
 
     pub(super) fn web_link(&mut self, page: i64, area: [i64; 4], url: &str) -> Result<()> {
-        ensure!(
-            crate::form_design::valid_button_uri(url),
-            "Enter an HTTP, HTTPS or mailto address"
-        );
-        self.link(page, area, LinkTarget::Web(url))
+        self.link(page, area, Target::Uri(url.to_owned()))
     }
 
     pub(super) fn page_link(&mut self, page: i64, area: [i64; 4], to: i64) -> Result<()> {
-        self.link(page, area, LinkTarget::Page(self.page(to)?))
+        self.link(page, area, Target::Page(Self::index(to, self.count)?))
     }
 
-    fn link(&mut self, page: i64, area: [i64; 4], target: LinkTarget<'_>) -> Result<()> {
-        let [x, y, r, b] = self.rect(page, area)?;
-        let transform = hayro::kurbo::Affine::new(self.geometry(page)?.1);
-        let rect = transform.transform_rect_bbox(hayro::kurbo::Rect::new(
-            x.into(),
-            y.into(),
-            r.into(),
-            b.into(),
-        ));
-        let coords = [rect.x0, rect.y0, rect.x1, rect.y1].map(|n| Object::Real(n as f32));
-        let mut doc = content::editable(&self.bytes)?;
-        let pages = doc.get_pages();
-        let id = pages[&self.page(page)?];
-        let mut link = dictionary! {"Type"=>"Annot","Subtype"=>"Link","Rect"=>coords.to_vec(),"Border"=>vec![0.into(),0.into(),0.into()]};
-        match target {
-            LinkTarget::Web(url) => link.set(
-                "A",
-                dictionary! {"S"=>"URI","URI"=>Object::string_literal(url)},
-            ),
-            LinkTarget::Page(p) => link.set(
-                "Dest",
-                vec![Object::Reference(pages[&p]), Object::Name(b"Fit".to_vec())],
-            ),
-        }
-        let mut entries = page_annotations(&doc, id)?;
-        entries.push(Object::Reference(doc.add_object(link)));
-        doc.get_dictionary_mut(id)?.set("Annots", entries);
-        self.change("Added link", content::serialize(&mut doc)?)
+    fn link(&mut self, page: i64, area: [i64; 4], target: Target) -> Result<()> {
+        let [x, y, w, h] = area.map(|n| n as f32);
+        let link = Link {
+            page: Self::index(page, self.count)?,
+            rect: [x, y, x + w, y + h],
+            target,
+        };
+        self.change("Added link", navigation::add_link(&self.bytes, &link)?)
     }
 
     pub(super) fn remove_links(&mut self) -> Result<()> {
         let mut doc = content::editable(&self.bytes)?;
         for id in doc.get_pages().into_values() {
             self.check()?;
-            let mut entries = page_annotations(&doc, id)?;
+            let mut entries = navigation::page_annotations(&doc, id)?;
             let before = entries.len();
             entries.retain(|entry| {
                 doc.dereference(entry)
@@ -241,18 +219,5 @@ impl Document {
             }
         }
         self.change("Removed links", content::serialize(&mut doc)?)
-    }
-}
-enum LinkTarget<'a> {
-    Web(&'a str),
-    Page(u32),
-}
-
-// Page arrays may be indirect or shared. Always write a fresh array to the
-// target page so adding a link cannot change another page's annotations.
-fn page_annotations(doc: &lopdf::Document, id: ObjectId) -> Result<Vec<Object>> {
-    match doc.get_dictionary(id)?.get(b"Annots") {
-        Ok(obj) => Ok(doc.dereference(obj)?.1.as_array()?.clone()),
-        Err(_) => Ok(vec![]),
     }
 }

@@ -3760,33 +3760,25 @@ mod tests {
     fn table_controls_stay_inside_a_compact_edit_ribbon() {
         let (mut app, ctx) = fixture();
         ctx.enable_accesskit();
-        for _ in 0..4 {
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
-                    ..Default::default()
-                },
-                |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
-            );
-        }
-        let out = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 760.))),
-                ..Default::default()
-            },
-            |ctx| app.update(ctx, &mut eframe::Frame::_new_kittest()),
-        );
+        let out = super::super::tests::open_edit_insert(&mut app, &ctx);
         let nodes = out.platform_output.accesskit_update.unwrap().nodes;
-        for label in ["Text", "Image", "Table"] {
+        for label in [
+            "Text",
+            "Table",
+            "Image",
+            "Link",
+            "Header & Footer",
+            "Watermark",
+        ] {
             let node = nodes
                 .iter()
-                .find(|(_, n)| n.label() == Some(label) && n.bounds().is_some())
-                .unwrap()
-                .1
-                .clone();
-            let r = node.bounds().unwrap();
+                .filter(|(_, n)| n.label() == Some(label) && n.bounds().is_some())
+                // Blank documents also offer a plain Text button in the Inspector.
+                .min_by_key(|(_, n)| n.toggled().is_none())
+                .unwrap_or_else(|| panic!("Missing Insert item {label}"));
+            let r = node.1.bounds().unwrap();
             assert!(
-                r.x0 >= 0. && r.x1 <= 1100. && r.y1 <= 760.,
+                r.x0 >= 0. && r.y0 >= 0. && r.x1 <= 1100. && r.y1 <= 760.,
                 "{label}: {r:?}"
             );
         }

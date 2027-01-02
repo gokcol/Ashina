@@ -1,4 +1,4 @@
-//! Edit → Header & Footer: page numbers, Bates numbers and text in the page
+//! Edit → Insert → Header & Footer: page numbers, Bates numbers and text in the page
 //! margins, with a live page preview and a history of recent text.
 use super::*;
 use mypdf_milestone0::header_footer::{Kind, Position, Stamp, Summary};
@@ -176,6 +176,7 @@ impl Viewer {
         if stamp.font.as_ref().is_some_and(|f| !f.is_file()) {
             stamp.font = None;
         }
+        self.content.link = None;
         self.header_footer.dialog = Some(Dialog {
             tab: tab.id,
             stamp,
@@ -226,26 +227,31 @@ impl Viewer {
         None
     }
 
-    /// The Header & Footer menu in the Edit ribbon.
-    pub(super) fn header_footer_menu(&mut self, ui: &mut egui::Ui, enabled: bool) {
-        let response = ui.add_enabled(
-            enabled,
-            ActionButton::new(Icon::HeaderFooter, "Header & Footer").dropdown(),
+    /// Open the submenu on hover, click or tap. Only inspect the PDF once it opens.
+    pub(super) fn header_footer_menu(&mut self, ui: &mut egui::Ui, width: f32) {
+        let response =
+            ui.add(ui::MenuItem::new(Icon::HeaderFooter, "Header & Footer").width(width));
+        ui::draw_icon(
+            ui.painter(),
+            Rect::from_center_size(response.rect.right_center() - vec2(14., 0.), vec2(13., 13.)),
+            Icon::Right,
+            ui.visuals().text_color(),
         );
         let ctx = ui.ctx().clone();
         let mut chosen = None;
-        let mut summary = None;
-        if egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&response)) {
-            summary = self.header_footer_summary(&ctx);
-        }
-        egui::Popup::menu(&response).show(|ui| {
-            ui.set_min_width(220.);
+        egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
+            let summary = self.header_footer_summary(&ctx);
+            ui::menu_spacing(ui);
+            let width = 208.;
             for (kind, icon, label) in [
                 (Kind::PageNumber, Icon::Document, "Add Page Numbers…"),
                 (Kind::Bates, Icon::Document, "Add Bates Numbers…"),
                 (Kind::Text, Icon::Text, "Add Text…"),
             ] {
-                if ui.add(ActionButton::new(icon, label)).clicked() {
+                if ui
+                    .add(ui::MenuItem::new(icon, label).width(width))
+                    .clicked()
+                {
                     chosen = Some(Ok(kind));
                     ui.close();
                 }
@@ -255,7 +261,7 @@ impl Viewer {
             if ui
                 .add_enabled(
                     numbered,
-                    ActionButton::new(Icon::Trash, "Remove Page Numbers…"),
+                    ui::MenuItem::new(Icon::Trash, "Remove Page Numbers…").width(width),
                 )
                 .on_disabled_hover_text(if summary.is_none() {
                     "Checking this document…"
@@ -270,7 +276,7 @@ impl Viewer {
             if ui
                 .add_enabled(
                     summary.is_some_and(|s| s.any()),
-                    ActionButton::new(Icon::Trash, "Remove All Text"),
+                    ui::MenuItem::new(Icon::Trash, "Remove All Text").width(width),
                 )
                 .on_hover_text("Remove every header and footer that Ashina added")
                 .clicked()

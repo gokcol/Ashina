@@ -846,7 +846,48 @@ impl Viewer {
             .filter(|i| i.key.0 == tab.id && i.key.1 == revision)
     }
 
-    /// The Forms toolbar: a tool for each field type, then form-wide actions.
+    fn add_field_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        editable: bool,
+        kinds: &[FieldType],
+        trigger: ActionButton<'_>,
+    ) {
+        let active = self.forms.tool.filter(|kind| kinds.contains(kind));
+        let button = ui.add_enabled(editable, trigger);
+        let menu = egui::Popup::menu(&button).show(|ui| {
+            ui::menu_spacing(ui);
+            for &kind in kinds {
+                let selected = active == Some(kind);
+                let item = ui::MenuItem::new(icon(kind), kind.label())
+                    .width(180.)
+                    .selected(selected)
+                    .tooltip(if selected {
+                        "Stop placing this field"
+                    } else {
+                        "Click the page to place a field or drag to set its size"
+                    });
+                if ui.add_enabled(editable, item).clicked() {
+                    self.choose_field_tool(ui.ctx(), (!selected).then_some(kind));
+                    ui.close();
+                }
+            }
+        });
+        if menu.is_none() {
+            if let Some(kind) = active {
+                button.on_hover_text(format!(
+                    "{} · Click or drag on the page to place it, or press Esc to cancel",
+                    kind.label()
+                ));
+            } else {
+                button.on_hover_text(
+                    "Add a text field, check box, radio button, dropdown, list box or button",
+                );
+            }
+        }
+    }
+
+    /// Group the six standard controls and keep Image, Date and Signature one click away.
     pub(super) fn form_ribbon(&mut self, ctx: &egui::Context) {
         if self.editor.mode != editing::Mode::Forms {
             return;
@@ -865,9 +906,36 @@ impl Viewer {
                     .inner_margin(egui::Margin::symmetric(16, 7)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 1160.) / 2.).max(0.));
-                    for kind in FieldType::ALL {
+                let (grouped, direct) = FieldType::ALL.split_at(6);
+                let active = self.forms.tool.filter(|kind| grouped.contains(kind));
+                let fields = ActionButton::new(active.map_or(Icon::Plus, icon), "Fields")
+                    .selected(active.is_some())
+                    .dropdown();
+                let available = ui.available_width();
+                let gap = ui::control_gap(ui.spacing().item_spacing.x);
+                // Keep Fields visible, then preserve labels from left to right as space allows.
+                // Measure once before drawing so switching modes doesn't shift the row.
+                let fixed = fields.width(ui) + direct.len() as f32 * ui::target_size(32.) + 6.;
+                let mut remaining = available - fixed - gap * (direct.len() + 8) as f32;
+                let mut tools = [
+                    ActionButton::new(Icon::Form, "Layouts").dropdown(),
+                    ActionButton::new(Icon::Person, "My details").dropdown(),
+                    ActionButton::new(Icon::Sparkle, "Detect fields"),
+                    ActionButton::new(Icon::TabOrder, "Tab order").dropdown(),
+                    ActionButton::new(Icon::Export, "Form data").dropdown(),
+                    ActionButton::new(Icon::Close, "Clear"),
+                    ActionButton::new(Icon::Flatten, "Flatten"),
+                ];
+                remaining -= tools.iter().map(|button| button.width(ui)).sum::<f32>();
+                for button in tools.iter_mut().rev() {
+                    if remaining >= 0. { break; }
+                    remaining += button.compact_label(ui);
+                }
+                let [layouts, mine, detect, order, data, clear, flatten] = tools;
+                egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(|ui| {
+                    ui.add_space((remaining / 2.).max(0.));
+                    self.add_field_menu(ui, editable, grouped, fields);
+                    for &kind in direct {
                         let selected = self.forms.tool == Some(kind);
                         if ui
                             .add_enabled(
@@ -885,10 +953,7 @@ impl Viewer {
                             self.choose_field_tool(ctx, (!selected).then_some(kind));
                         }
                     }
-                    let layouts = ui.add_enabled(
-                        editable,
-                        ActionButton::new(Icon::Form, "Layouts").dropdown(),
-                    );
+                    let layouts = ui.add_enabled(editable, layouts);
                     egui::Popup::menu(&layouts).show(|ui| {
                         ui.set_min_width(230.);
                         for (icon, layout) in [
@@ -913,7 +978,7 @@ impl Viewer {
                         }
                     });
                     ui.separator();
-                    let mine = ui.add(ActionButton::new(Icon::Person, "My details").dropdown());
+                    let mine = ui.add(mine);
                     egui::Popup::menu(&mine).show(|ui| {
                         ui.set_min_width(230.);
                         if ui
@@ -936,16 +1001,12 @@ impl Viewer {
                         }
                     });
                     if ui
-                        .add_enabled(editable, ActionButton::new(Icon::Sparkle, "Detect fields"))
-                        .on_hover_text("Find blanks, boxes and lines on every page and turn them into fields")
+                        .add_enabled(editable, detect.tooltip("Detect fields · Turn blanks, boxes and lines into form fields"))
                         .clicked()
                     {
                         command = Some("form_detect");
                     }
-                    let order = ui.add_enabled(
-                        editable && has_fields,
-                        ActionButton::new(Icon::TabOrder, "Tab order").dropdown(),
-                    );
+                    let order = ui.add_enabled(editable && has_fields, order);
                     egui::Popup::menu(&order).show(|ui| {
                         ui.set_min_width(220.);
                         for (label, key) in [
@@ -960,10 +1021,7 @@ impl Viewer {
                         ui.separator();
                         ui.checkbox(&mut self.forms.show_order, "Show tab order numbers");
                     });
-                    let data = ui.add_enabled(
-                        has_fields,
-                        ActionButton::new(Icon::Export, "Form data").dropdown(),
-                    );
+                    let data = ui.add_enabled(has_fields, data);
                     egui::Popup::menu(&data).show(|ui| {
                         ui.set_min_width(200.);
                         if ui
@@ -984,20 +1042,18 @@ impl Viewer {
                         }
                     });
                     if ui
-                        .add_enabled(editable && has_fields, ActionButton::new(Icon::Close, "Clear"))
-                        .on_hover_text("Reset every field to its default value")
+                        .add_enabled(editable && has_fields, clear.tooltip("Clear · Reset every field to its default value"))
                         .clicked()
                     {
                         command = Some("form_clear");
                     }
                     if ui
-                        .add_enabled(editable && has_fields, ActionButton::new(Icon::Flatten, "Flatten"))
-                        .on_hover_text("Make the fields part of the page, so they can no longer change")
+                        .add_enabled(editable && has_fields, flatten.tooltip("Flatten · Make fields part of the page so they can no longer change"))
                         .clicked()
                     {
                         command = Some("form_flatten");
                     }
-                });
+                }));
             });
         if let Some(command) = command {
             self.form_command(command, ctx);
@@ -1615,7 +1671,7 @@ impl Viewer {
             ui::tip(
                 ui,
                 "Build a form",
-                "Choose a field type in the toolbar, then drag on the page. Or let Ashina find the blanks, boxes and lines for you.",
+                "Choose a tool under Fields, then click or drag on the page. Or let Ashina detect the fields for you.",
             );
             if ui
                 .add_enabled(

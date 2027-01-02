@@ -421,6 +421,7 @@ pub(super) enum Icon {
     Import,
     Export,
     Share,
+    Link,
     Crop,
     Extract,
     Split,
@@ -992,6 +993,23 @@ fn draw_icon_impl(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             ]);
             line(&[[0.5, 0.6], [0.5, 0.06]]);
             line(&[[0.33, 0.22], [0.5, 0.06], [0.67, 0.22]]);
+        }
+        Icon::Link => {
+            // Two interlocking U-shaped ends and the shared diagonal.
+            for flip in [false, true] {
+                let end = [
+                    [0.55, 0.25],
+                    [0.66, 0.14],
+                    [0.77, 0.10],
+                    [0.86, 0.14],
+                    [0.90, 0.23],
+                    [0.86, 0.34],
+                    [0.68, 0.52],
+                    [0.58, 0.56],
+                ];
+                line(&end.map(|[x, y]| if flip { [1. - x, 1. - y] } else { [x, y] }));
+            }
+            line(&[[0.34, 0.66], [0.66, 0.34]]);
         }
         Icon::Share => {
             line(&[[0.32, 0.42], [0.66, 0.25]]);
@@ -2021,6 +2039,13 @@ impl<'a> ActionButton<'a> {
         // Show the label on hover when the button only displays an icon.
         self.tooltip.get_or_insert(self.label);
         self
+    }
+    /// Keep the accessible name and return the horizontal space saved.
+    pub fn compact_label(&mut self, ui: &egui::Ui) -> f32 {
+        let full = self.width(ui);
+        self.compact = true;
+        self.tooltip.get_or_insert(self.label);
+        full - self.width(ui)
     }
     /// Replace the icon hint without changing the visible or accessible name.
     pub fn tooltip(mut self, text: &'a str) -> Self {
